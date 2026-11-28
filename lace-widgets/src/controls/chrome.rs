@@ -47,7 +47,7 @@ struct SplitUi {
 
 /// Room beyond the threshold a restacked splitter needs before it turns
 /// back, px (Weave's `RESTACK_HYSTERESIS`).
-pub const RESTACK_HYSTERESIS: f32 = 40.0;
+pub const RESTACK_HYSTERESIS: f32 = 30.0;
 
 /// Whether a splitter `extent` px long along its own axis stands restacked,
 /// given whether it was: below `threshold` it restacks; it returns only at
@@ -61,6 +61,20 @@ pub fn restacked(extent: f32, was: bool, threshold: f32, hysteresis: f32) -> boo
     }
 }
 
+/// [`restacked`] for a stacked splitter whose panes need `across` px side
+/// by side (Weave's `_needed_across`): it never turns them side by side
+/// where they do not fit across its `width`, and a restacked one turns
+/// back once it is `hysteresis` px narrower than that. Stacking is never
+/// refused: it only asks for height.
+pub fn restacked_across(extent: f32, width: f32, was: bool, threshold: f32, across: f32, hysteresis: f32) -> bool {
+    let now = restacked(extent, was, threshold, hysteresis);
+    if was {
+        now && width >= across - hysteresis
+    } else {
+        now && width >= across
+    }
+}
+
 /// A `QSplitter` over any number of panes: each handle is
 /// [`SPLITTER_WIDTH`] px with a rounded grip that turns accent and thickens
 /// on hover or drag.
@@ -71,13 +85,22 @@ pub struct Splitter {
     panes: Vec<(AnyElement, f32)>,
     forced: Option<State>,
     restack: Option<f32>,
+    across: Option<f32>,
     hysteresis: f32,
 }
 
 impl Splitter {
     /// Panes side by side (`Qt::Horizontal`).
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), vertical: false, panes: Vec::new(), forced: None, restack: None, hysteresis: RESTACK_HYSTERESIS }
+        Self {
+            id: id.into(),
+            vertical: false,
+            panes: Vec::new(),
+            forced: None,
+            restack: None,
+            across: None,
+            hysteresis: RESTACK_HYSTERESIS,
+        }
     }
 
     /// Panes stacked (`Qt::Vertical`).
@@ -104,6 +127,16 @@ impl Splitter {
     /// the pane sizes the user last gave it.
     pub fn restack(mut self, threshold: f32) -> Self {
         self.restack = Some(threshold.max(0.0));
+        self
+    }
+
+    /// For a stacked splitter that restacks: the width, px, its panes need
+    /// side by side. Too short but narrower than this, it stays stacked
+    /// (Weave's rule: width is the axis nothing should overflow), and a
+    /// restacked one turns back once narrower than this less the
+    /// hysteresis ([`restacked_across`]).
+    pub fn restack_across(mut self, px: f32) -> Self {
+        self.across = Some(px.max(0.0));
         self
     }
 
@@ -156,7 +189,11 @@ impl RenderOnce for Splitter {
             let (w, h) = ui.read(cx).size;
             let extent = if preferred { h } else { w };
             let was = ui.read(cx).restacked;
-            if extent > 0.0 && restacked(extent, was, threshold, self.hysteresis) != was {
+            let now = match self.across.filter(|_| preferred) {
+                Some(across) => restacked_across(extent, w, was, threshold, across, self.hysteresis),
+                None => restacked(extent, was, threshold, self.hysteresis),
+            };
+            if extent > 0.0 && now != was {
                 ui.update(cx, |u, _| {
                     u.restacked = !was;
                     u.drag = None;
@@ -646,14 +683,25 @@ pub fn size_grip(style: &LaceStyle, s: State) -> Div {
 
 #[cfg(test)]
 mod restack_tests {
-    use super::restacked;
+    use super::{restacked, restacked_across, RESTACK_HYSTERESIS};
 
     #[test]
     fn restacks_below_and_returns_past_the_hysteresis() {
-        assert!(!restacked(600.0, false, 500.0, 40.0));
-        assert!(restacked(499.0, false, 500.0, 40.0));
-        // Restacked: 500..540 holds it.
-        assert!(restacked(520.0, true, 500.0, 40.0));
-        assert!(!restacked(540.0, true, 500.0, 40.0));
+        assert_eq!(RESTACK_HYSTERESIS, 30.0);
+        assert!(!restacked(600.0, false, 500.0, 30.0));
+        assert!(restacked(499.0, false, 500.0, 30.0));
+        // Restacked: 500..530 holds it.
+        assert!(restacked(520.0, true, 500.0, 30.0));
+        assert!(!restacked(530.0, true, 500.0, 30.0));
+    }
+
+    #[test]
+    fn a_stacked_splitter_turns_side_by_side_only_where_its_panes_fit_across() {
+        // Too short, but only 300 wide for panes that need 400 across.
+        assert!(!restacked_across(100.0, 300.0, false, 200.0, 400.0, 30.0));
+        assert!(restacked_across(100.0, 400.0, false, 200.0, 400.0, 30.0));
+        // Restacked: it holds down to 370 wide, then turns back.
+        assert!(restacked_across(100.0, 380.0, true, 200.0, 400.0, 30.0));
+        assert!(!restacked_across(100.0, 369.0, true, 200.0, 400.0, 30.0));
     }
 }
