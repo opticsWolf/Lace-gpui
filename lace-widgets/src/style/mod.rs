@@ -269,6 +269,19 @@ impl LaceStyle {
         }
     }
 
+    /// This style with *accent* as its `Accent` and `Highlight` roles, the
+    /// disabled group's 60 % toward the window as [`Palette::disabled`]
+    /// derives them (Weave's `build_theme_palette` with a node's header).
+    pub fn accented(&self, accent: Rgba) -> Self {
+        let mut out = self.clone();
+        out.active.accent = accent;
+        out.active.highlight = accent;
+        let faded = color::mix(accent, out.disabled.window, 0.6);
+        out.disabled.accent = faded;
+        out.disabled.highlight = faded;
+        out
+    }
+
     /// LaceStyle for one of Lace's curated presets, by name.
     pub fn preset(name: &str) -> Option<Self> {
         let spec = lace_gpui::themes::by_name(name)?;
@@ -371,25 +384,53 @@ pub fn set_font_scale(scale: f32, cx: &mut App) {
 /// widgets in it use the installed style at that scale, and the kit's at the
 /// matching rem. A canvas draws a zoomed form this way, at its zoom.
 pub fn with_font_scale(scale: f32, child: impl IntoElement) -> FontScaled {
-    FontScaled { scale, child: child.into_any_element() }
+    FontScaled { scale: Some(scale), accent: None, child: child.into_any_element() }
 }
 
-/// The element [`with_font_scale`] returns. It adds no layout node of its
-/// own, so the child keeps its own position.
+/// Draw *child* with *accent* as its `Accent` and `Highlight` roles (Qt's
+/// palette set on one widget and its children): checked boxes, focus rings,
+/// slider and progress fills, selections. Weave gives a node's widgets its
+/// header colour this way.
+pub fn with_accent(accent: Rgba, child: impl IntoElement) -> FontScaled {
+    FontScaled { scale: None, accent: Some(accent), child: child.into_any_element() }
+}
+
+/// The element [`with_font_scale`] and [`with_accent`] return. It adds no
+/// layout node of its own, so the child keeps its own position.
 pub struct FontScaled {
-    scale: f32,
+    scale: Option<f32>,
+    accent: Option<Rgba>,
     child: AnyElement,
 }
 
 impl FontScaled {
+    /// Draw the child with *accent* too (see [`with_accent`]).
+    pub fn accent(mut self, accent: Rgba) -> Self {
+        self.accent = Some(accent);
+        self
+    }
+
     /// Run *f* under this element's style and rem, then put both back.
-    fn under<R>(scale: f32, window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
-        let rem = window.rem_size() * (scale / font_scale(cx));
+    fn under<R>(
+        scale: Option<f32>,
+        accent: Option<Rgba>,
+        window: &mut Window,
+        cx: &mut App,
+        f: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> R {
+        let rem = scale.map(|k| window.rem_size() * (k / font_scale(cx)));
         let saved = cx.has_global::<LaceStyle>().then(|| cx.lace().clone());
         if let Some(s) = &saved {
-            cx.set_global(s.scaled(scale));
+            let mut style = scale.map_or_else(|| s.clone(), |k| s.scaled(k));
+            if let Some(a) = accent {
+                style = style.accented(a);
+            }
+            cx.set_global(style);
         }
-        let out = window.with_rem_size(Some(rem), |window| f(window, cx));
+        let out = match rem {
+            Some(rem) => window.with_rem_size(Some(rem), |window| f(window, cx)),
+            None => f(window, cx),
+        };
         if let Some(s) = saved {
             cx.set_global(s);
         }
@@ -425,7 +466,7 @@ impl Element for FontScaled {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let child = &mut self.child;
-        (Self::under(self.scale, window, cx, |window, cx| child.request_layout(window, cx)), ())
+        (Self::under(self.scale, self.accent, window, cx, |window, cx| child.request_layout(window, cx)), ())
     }
 
     fn prepaint(
@@ -438,7 +479,7 @@ impl Element for FontScaled {
         cx: &mut App,
     ) {
         let child = &mut self.child;
-        Self::under(self.scale, window, cx, |window, cx| child.prepaint(window, cx));
+        Self::under(self.scale, self.accent, window, cx, |window, cx| child.prepaint(window, cx));
     }
 
     fn paint(
@@ -452,7 +493,7 @@ impl Element for FontScaled {
         cx: &mut App,
     ) {
         let child = &mut self.child;
-        Self::under(self.scale, window, cx, |window, cx| child.paint(window, cx));
+        Self::under(self.scale, self.accent, window, cx, |window, cx| child.paint(window, cx));
     }
 }
 
@@ -488,6 +529,16 @@ pub fn hsla(c: Rgba) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_accented_style_takes_the_accent_and_fades_it_when_disabled() {
+        let base = LaceStyle::preset("dark").expect("a preset");
+        let red = [200, 40, 40, 255];
+        let s = base.accented(red);
+        assert_eq!((s.active.accent, s.active.highlight), (red, red));
+        assert_eq!(s.disabled.accent, color::mix(red, base.disabled.window, 0.6));
+        assert_eq!((s.active.base, s.font_size), (base.active.base, base.font_size), "nothing else changes");
+    }
 
     #[test]
     fn a_style_scales_from_whatever_scale_it_is_at() {
