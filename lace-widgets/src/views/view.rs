@@ -21,7 +21,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::AppContext;
 use gpui_kit::gpui::{
     canvas, div, point, ClickEvent, prelude::FluentBuilder, px, uniform_list, AnyElement, App, Context,
-    DispatchPhase, ElementId, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
+    DispatchPhase, Div, ElementId, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
     ScrollStrategy, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription,
     TextRun, UniformListScrollHandle, Window,
@@ -107,6 +107,73 @@ pub enum Align {
     Center,
     /// Right.
     Right,
+}
+
+/// Which edge of the viewport anchors a pinned column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pin {
+    /// Before the scrolling columns.
+    Left,
+    /// After the scrolling columns.
+    Right,
+}
+
+struct ColumnLayout {
+    center: Range<usize>,
+    left_width: f32,
+    center_width: f32,
+    right_width: f32,
+    scroll_max: f32,
+}
+
+impl ColumnLayout {
+    fn new(edges: &[f32], viewport: f32, pin: impl Fn(usize) -> Option<Pin>) -> Self {
+        let count = edges.len() - 1;
+        let left = (0..count).take_while(|&c| pin(c) == Some(Pin::Left)).count();
+        let right = (left..count).rev().take_while(|&c| pin(c) == Some(Pin::Right)).count();
+        let center = left..count - right;
+        let left_width = edges[left].min(viewport);
+        let right_width = (edges[count] - edges[center.end]).min(viewport - left_width);
+        let center_width = viewport - left_width - right_width;
+        let scroll_max = if center_width > 0.0 {
+            (edges[center.end] - edges[left] - center_width).max(0.0)
+        } else {
+            0.0
+        };
+        Self { center, left_width, center_width, right_width, scroll_max }
+    }
+
+    fn rendered(&self, edges: &[f32], scroll: f32) -> Range<usize> {
+        if self.center_width <= 0.0 {
+            return self.center.start..self.center.start;
+        }
+        let x = edges[self.center.start] + scroll;
+        let range = intersecting_columns(edges, x - COLUMN_OVERSCAN, x + self.center_width + COLUMN_OVERSCAN);
+        range.start.max(self.center.start)..range.end.min(self.center.end)
+    }
+
+    fn groups(
+        &self,
+        count: usize,
+        (center, offset): (Range<usize>, f32),
+        separator: Hsla,
+        mut cell: impl FnMut(usize) -> AnyElement,
+    ) -> [Div; 3] {
+        let content = |width| div().flex().flex_none().relative().w(px(width)).h_full().overflow_hidden();
+        let left = content(self.left_width)
+            .children((0..self.center.start).map(&mut cell))
+            .when(self.center.start > 0, |d| d.child(Self::separator(separator).right_0()));
+        let middle = content(self.center_width)
+            .child(div().relative().left(px(offset)).flex().flex_none().h_full().children(center.map(&mut cell)));
+        let right = content(self.right_width).justify_end()
+            .children((self.center.end..count).map(cell))
+            .when(self.center.end < count, |d| d.child(Self::separator(separator).left_0()));
+        [left, middle, right]
+    }
+
+    fn separator(color: Hsla) -> Div {
+        div().absolute().top_0().bottom_0().w(px(1.)).bg(color)
+    }
 }
 
 /// What a custom delegate gets to paint a cell.
@@ -234,11 +301,13 @@ pub struct Column {
     /// Margin of the editor or button delegate inside the cell; `None`
     /// takes the view's (see [`ItemView::delegate_margins`]).
     pub margin: Option<Margin>,
+    /// Pinned edge. See the pin builder for the required ordering.
+    pub pin: Option<Pin>,
 }
 
 impl Default for Column {
     fn default() -> Self {
-        Self { resize: Resize::Interactive(120.0), delegate: Delegate::Text, align: Align::Auto, margin: None }
+        Self { resize: Resize::Interactive(120.0), delegate: Delegate::Text, align: Align::Auto, margin: None, pin: None }
     }
 }
 
@@ -273,6 +342,13 @@ impl Column {
     /// one number for all sides, `(h, v)`, or `[left, top, right, bottom]`.
     pub fn margin(mut self, margin: impl Into<Margin>) -> Self {
         self.margin = Some(margin.into());
+        self
+    }
+
+    /// Pin this column. Left pins must form a prefix and right pins a suffix
+    /// of the model's column order. Pins outside these runs scroll normally.
+    pub fn pin(mut self, side: Pin) -> Self {
+        self.pin = Some(side);
         self
     }
 }
@@ -363,7 +439,7 @@ pub struct ItemView {
     editing: Option<(NodeId, usize)>,
     editor: Option<Entity<InputState>>,
     editor_sub: Option<Subscription>,
-    resizing: Option<(usize, f32, f32)>,
+    resizing: Option<(usize, f32, f32, bool)>,
     hovered: Option<NodeId>,
     focus: FocusHandle,
     row_height: f32,
@@ -740,16 +816,14 @@ impl ItemView {
         (self.viewport.0 - if self.needs_vbar() { self.bar_gutter(style) } else { 0.0 }).max(0.0)
     }
 
-    fn rendered_columns(&self, style: &LaceStyle) -> Range<usize> {
-        // The viewport is measured after the initial render.
-        if self.viewport.0 == 0.0 {
-            return 0..self.widths.len().min(1);
-        }
-        intersecting_columns(
-            &self.column_edges,
-            self.hscroll - COLUMN_OVERSCAN,
-            self.hscroll + self.body_width(style) + COLUMN_OVERSCAN,
-        )
+    fn column_layout(&self, style: &LaceStyle) -> ColumnLayout {
+        ColumnLayout::new(&self.column_edges, self.body_width(style), |c| self.columns.get(c).and_then(|c| c.pin))
+    }
+
+    fn scrolling_columns(&self, layout: &ColumnLayout) -> (Range<usize>, f32) {
+        let range = layout.rendered(&self.column_edges, self.hscroll);
+        let offset = self.column_edges[range.start] - self.column_edges[layout.center.start] - self.hscroll;
+        (range, offset)
     }
 
     // ------------------------------------------------------------- selection
@@ -1053,8 +1127,8 @@ impl ItemView {
         let pal = style.pal(State::NORMAL).clone();
         let grid = hsla(rules::frame_line(&style, State::NORMAL));
         let focused = self.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
-        let total = self.column_edges[self.widths.len()];
-        let cols = self.rendered_columns(&style);
+        let layout = self.column_layout(&style);
+        let cols = self.scrolling_columns(&layout);
         self.fetch_rows(range.clone(), cx);
         let data = self.row_data(range, cx);
         let mut out = Vec::with_capacity(data.len());
@@ -1068,15 +1142,13 @@ impl ItemView {
                 ..State::NORMAL
             };
             let (fill, _) = rules::item_row(&style, s);
-            let mut row = item_row_div(&style, s)
+            let row = item_row_div(&style, s)
                 .id(ElementId::NamedInteger(self.id_name(), r.id as u64))
                 .h(px(self.row_h()))
-                .w(px(total.max(self.viewport.0)))
+                .w_full()
                 .flex_none()
                 .relative()
-                .left(px(-self.hscroll))
                 .when(fill.is_none() && self.alternating && r.ix % 2 == 1, |d| d.bg(hsla(pal.alternate_base)))
-                .child(div().w(px(self.column_edges[cols.start])).flex_none())
                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                     if *h {
                         this.hovered = Some(r.id);
@@ -1085,10 +1157,10 @@ impl ItemView {
                     }
                     cx.notify();
                 }));
-            for c in cols.clone() {
-                row = row.child(self.render_cell(&r, c, self.widths[c], s, &style, grid, window, cx));
-            }
-            out.push(row.into_any_element());
+            let groups = layout.groups(self.widths.len(), cols.clone(), grid, |c| {
+                self.render_cell(&r, c, self.widths[c], s, &style, grid, window, cx)
+            });
+            out.push(row.children(groups).into_any_element());
         }
         out
     }
@@ -1414,11 +1486,11 @@ impl ItemView {
     }
 
     fn render_header(&mut self, style: &LaceStyle, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let cols = self.rendered_columns(style);
-        let mut row = div().flex().flex_none().relative().left(px(-self.hscroll))
-            .child(div().w(px(self.column_edges[cols.start])).flex_none());
-        for c in cols {
+        let layout = self.column_layout(style);
+        let line = hsla(rules::header(style, State::NORMAL).line);
+        let groups = layout.groups(self.widths.len(), self.scrolling_columns(&layout), line, |c| {
             let w = self.widths[c];
+            let pinned_right = c >= layout.center.end;
             let sid = ElementId::NamedInteger(SharedString::from(format!("{}-h", self.id_name())), c as u64);
             let ix = Interaction::new(sid.clone(), window, cx);
             let mut s = ix.state(window, cx);
@@ -1455,22 +1527,22 @@ impl ItemView {
                             .absolute()
                             .top_0()
                             .bottom_0()
-                            .right(px(-GRIP / 2.0))
+                            .when_else(pinned_right, |d| d.left_0(), |d| d.right_0())
                             .w(px(GRIP))
                             .cursor_col_resize()
                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 let w = this.widths.get(c).copied().unwrap_or(100.0);
-                                this.resizing = Some((c, f32::from(ev.position.x), w));
+                                this.resizing = Some((c, f32::from(ev.position.x), w, pinned_right));
                             })),
                     )
                 });
-            row = row.child(ix.bind(section, !self.sorting));
-        }
-        // An empty section runs on to the right edge, over the scrollbar's
-        // gutter too, so the header leaves no hole above the bar.
-        let filler = header_section(style, State::NORMAL, SharedString::default(), None).flex_none().w(px(4000.));
-        div().w_full().min_w_0().overflow_hidden().flex_none().child(row.child(filler)).into_any_element()
+            ix.bind(section, !self.sorting).into_any_element()
+        });
+        div().relative().w_full().h(px(style.control_height)).min_w_0().overflow_hidden().flex_none().flex()
+            .child(header_section(style, State::NORMAL, SharedString::default(), None).absolute().inset_0())
+            .children(groups)
+            .into_any_element()
     }
 }
 
@@ -1491,10 +1563,10 @@ impl Render for ItemView {
             }
         };
         self.layout_columns(n, window, &style, cx);
-        let total = self.column_edges[self.widths.len()];
         let extent = self.bar_extent(&style);
         let gutter = self.bar_gutter(&style);
-        let max_h = (total - self.body_width(&style)).max(0.0);
+        let layout = self.column_layout(&style);
+        let max_h = layout.scroll_max;
         self.hscroll = self.hscroll.clamp(0.0, max_h);
 
         let rows = self.rows.len();
@@ -1524,7 +1596,7 @@ impl Render for ItemView {
                 ElementId::Name(format!("{}-hsb", self.id_name()).into()),
                 self.hscroll as f64,
                 max_h as f64,
-                self.viewport.0 as f64,
+                layout.center_width as f64,
             )
             .width(extent)
             .on_scroll(cx.processor(|this, v: f64, _, cx| {
@@ -1539,7 +1611,8 @@ impl Render for ItemView {
                 .relative()
                 .flex_none()
                 .h(px(gutter))
-                .child(div().absolute().left_0().right_0().bottom_0().h(px(extent)).child(bar))
+                .child(div().absolute().left(px(layout.left_width)).w(px(layout.center_width))
+                    .bottom_0().h(px(extent)).child(bar))
         });
         let vbar = div()
             .relative()
@@ -1556,7 +1629,7 @@ impl Render for ItemView {
             .min_h_0()
             .flex()
             .child(div().flex_1().min_w_0().h_full().child(list))
-            .when(self.needs_vbar() && f32::from(max.y) > 0.5, |d| d.child(vbar))
+            .when(self.needs_vbar(), |d| d.child(vbar))
             .child(
                 canvas(
                     move |b, window, cx| {
@@ -1603,12 +1676,13 @@ impl Render for ItemView {
                         return;
                     }
                     let _ = mv.update(cx, |this, cx| {
-                        if let Some((c, x0, w0)) = this.resizing {
+                        if let Some((c, x0, w0, pinned_right)) = this.resizing {
                             if !ev.dragging() {
                                 this.resizing = None;
                                 return;
                             }
-                            let w = (w0 + f32::from(ev.position.x) - x0).max(MIN_COLUMN * this.scale);
+                            let dx = f32::from(ev.position.x) - x0;
+                            let w = (w0 + if pinned_right { -dx } else { dx }).max(MIN_COLUMN * this.scale);
                             if this.user_widths.len() <= c {
                                 this.user_widths.resize(c + 1, None);
                             }
@@ -1672,6 +1746,25 @@ mod tests {
         assert_eq!(intersecting_columns(&edges, 75., 75.), 2..2);
         assert_eq!(intersecting_columns(&edges, 200., 300.), 4..4);
         assert_eq!(intersecting_columns(&[0.], 0., 100.), 0..0);
+    }
+
+    #[test]
+    fn pins_reserve_space_at_the_edges_and_only_contiguous_pins_count() {
+        let edges = [0., 50., 150., 250., 350., 425.];
+        let pins = [Some(Pin::Left), None, Some(Pin::Left), None, Some(Pin::Right)];
+        let layout = ColumnLayout::new(&edges, 245., |c| pins[c]);
+        assert_eq!(layout.center, 1..4);
+        assert_eq!((layout.left_width, layout.center_width, layout.right_width), (50., 120., 75.));
+        assert_eq!(layout.scroll_max, 180.);
+        assert_eq!(layout.rendered(&edges, 0.), 1..3);
+        assert_eq!(layout.rendered(&edges, 180.), 2..4);
+
+        let narrow = ColumnLayout::new(&edges, 70., |c| pins[c]);
+        assert_eq!((narrow.left_width, narrow.center_width, narrow.right_width), (50., 0., 20.));
+        assert_eq!(narrow.rendered(&edges, 0.), 1..1);
+        let all_pinned = ColumnLayout::new(&edges, 500., |_| Some(Pin::Right));
+        assert!(all_pinned.rendered(&edges, 0.).is_empty());
+        assert_eq!(all_pinned.scroll_max, 0.);
     }
 }
 
