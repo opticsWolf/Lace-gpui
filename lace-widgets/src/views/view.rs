@@ -1227,8 +1227,18 @@ impl ItemView {
     }
 
     fn report_viewport(&mut self, style: &LaceStyle, cx: &mut Context<Self>) -> bool {
-        let scroll = self.scroll.0.borrow().base_handle.offset().y;
-        let row_height = f64::from(self.row_h());
+        let (scroll, measured) = {
+            let state = self.scroll.0.borrow();
+            (state.base_handle.offset().y, state.last_item_size)
+        };
+        // The list's measured content height over its row count is the row
+        // pitch it actually lays out; `row_h()` alone drifts from it on long
+        // tables (fractional scale, rounding), which offsets every range.
+        let row_height = measured
+            .filter(|_| !self.rows.is_empty())
+            .map(|size| size.contents.height.to_f64() / self.rows.len() as f64)
+            .filter(|h| *h > 0.0)
+            .unwrap_or_else(|| f64::from(self.row_h()));
         let top = (-scroll.to_f64()).max(0.0);
         let first = ((top / row_height).floor() as usize).min(self.rows.len());
         let end = if self.viewport.1 > 0.0 {
@@ -1268,6 +1278,10 @@ impl ItemView {
         let focused = has_focus && window.last_input_was_keyboard();
         let layout = self.column_layout(&style);
         let cols = self.scrolling_columns(&layout);
+        // Fetch exactly what the list draws. The viewport report estimates
+        // its range from the scroll offset; this one is authoritative, and
+        // the model's pending set keeps the two from double-fetching.
+        self.fetch_rows(range.clone(), cx);
         let data = self.row_data(range, cx);
         let mut out = Vec::with_capacity(data.len());
         for r in data {
