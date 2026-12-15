@@ -33,6 +33,7 @@ use gpui_kit::base::dock::{
     DockArea, DockPlacement, DropIndicator, NodeId, Panel as BasePanel, PanelId, PanelView,
 };
 use gpui_kit::base::Placement;
+use crate::restore::DockSpot;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::gpui::{
     div, point, prelude::FluentBuilder as _, px, AnyElement, App, Bounds, Context, Entity, Global,
@@ -251,6 +252,10 @@ pub struct FloatingPaneState {
     /// layer is rendered in.
     pub position: Point<Pixels>,
     pub size: Size<Pixels>,
+    /// Where the pane sat in the dock before it floated, so docking it puts
+    /// it back there. `None` docks it into the centre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<DockSpot>,
 }
 
 impl FloatingPaneState {
@@ -259,6 +264,7 @@ impl FloatingPaneState {
             key: key.into(),
             position,
             size,
+            home: None,
         }
     }
 }
@@ -319,6 +325,7 @@ pub struct PaneEntry {
     pub key: String,
     pub position: Point<Pixels>,
     pub size: Size<Pixels>,
+    pub home: Option<DockSpot>,
 }
 
 /// Assemble a [`FloatingPanesState`] from what the layer holds.
@@ -337,6 +344,7 @@ pub fn floating_panes_state(
             key: pane.key.clone(),
             position: pane.position,
             size: pane.size,
+            home: pane.home.clone(),
         })
         .collect();
     entries.extend(missing.iter().cloned());
@@ -363,6 +371,8 @@ struct Afloat {
     view: Arc<dyn PanelView>,
     position: Point<Pixels>,
     size: Size<Pixels>,
+    /// Where it sat in the dock, to dock back into.
+    home: Option<DockSpot>,
 }
 
 /// The panes lifted out of the dock, drawn over it.
@@ -399,12 +409,7 @@ impl FloatingLayer {
 
     /// Allow `panel` to float under `key`.
     pub fn floatable<P: BasePanel>(&mut self, panel: &Entity<P>, key: impl Into<String>) {
-        let weak = panel.downgrade();
-        let remove: Remover = Rc::new(move |area, window, cx| {
-            if let Some(panel) = weak.upgrade() {
-                area.remove_panel(panel, window, cx);
-            }
-        });
+        let remove = crate::restore::remover(panel);
         self.floatable.insert(
             key.into(),
             Floatable {
@@ -412,6 +417,51 @@ impl FloatingLayer {
                 remove,
             },
         );
+    }
+
+    /// Offer the panels the dock holds now for floating, for after a
+    /// `DockArea::load`, which hands back no handles.
+    ///
+    /// `choose` names each panel not yet offered, by `Panel::panel_name`,
+    /// with its key, or `None` to leave it alone. Only panels whose builder
+    /// called [`crate::restore::track`] can be offered. Returns how many were
+    /// adopted.
+    pub fn adopt(
+        &mut self,
+        cx: &App,
+        mut choose: impl FnMut(&'static str, PanelId) -> Option<String>,
+    ) -> usize {
+        let mut adopted = 0;
+        let docked = crate::restore::dock_panels(self.area.read(cx));
+        // Forget the entities a load threw away, so a key names only the
+        // panel that is here now.
+        let panes = &self.panes;
+        self.floatable.retain(|_, f| {
+            docked.iter().any(|(id, _)| *id == f.id) || panes.iter().any(|p| p.id == f.id)
+        });
+        for (id, view) in docked {
+            if self.floatable.values().any(|f| f.id == id) {
+                continue;
+            }
+            let Some(remove) = crate::restore::tracked(id) else {
+                continue;
+            };
+            let Some(key) = choose(view.panel_name(cx), id) else {
+                continue;
+            };
+            self.floatable.insert(key, Floatable { id, remove });
+            adopted += 1;
+        }
+        adopted
+    }
+
+    /// The panel `key` names, afloat or offered.
+    pub fn panel(&self, key: &str) -> Option<PanelId> {
+        self.panes
+            .iter()
+            .find(|pane| pane.key == key)
+            .map(|pane| pane.id)
+            .or_else(|| self.floatable.get(key).map(|f| f.id))
     }
 
     /// Whether `key` is afloat.
@@ -448,11 +498,13 @@ impl FloatingLayer {
         let (id, remove) = (floatable.id, floatable.remove.clone());
         // The view the dock holds for it, so the two never disagree about
         // which panel the key names.
-        let Some(view) = self.area.read(cx).panel(id).cloned() else {
+        let area = self.area.read(cx);
+        let Some(view) = area.panel(id).cloned() else {
             return false;
         };
+        let home = DockSpot::of(area, id);
         self.area.update(cx, |area, cx| remove(area, window, cx));
-        self.place(key.to_owned(), id, view, position, size);
+        self.place(key.to_owned(), id, view, position, size, home);
         cx.notify();
         true
     }
@@ -472,7 +524,7 @@ impl FloatingLayer {
         cx: &mut Context<Self>,
     ) -> bool {
         let id = view.panel_id(cx);
-        self.place(key.into(), id, view, position, size);
+        self.place(key.into(), id, view, position, size, None);
         cx.notify();
         true
     }
@@ -486,6 +538,7 @@ impl FloatingLayer {
         view: Arc<dyn PanelView>,
         position: Point<Pixels>,
         size: Size<Pixels>,
+        home: Option<DockSpot>,
     ) {
         if let Some(pane) = self.panes.iter_mut().find(|pane| pane.key == key) {
             pane.position = position;
@@ -498,18 +551,28 @@ impl FloatingLayer {
             view,
             position,
             size,
+            home,
         });
     }
 
-    /// Put a floating pane back into the dock's centre.
+    /// Put a floating pane back into the dock where it floated from, or the
+    /// group nearest that place when the layout has changed; into the centre
+    /// when it has no saved place.
     pub fn dock(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(ix) = self.panes.iter().position(|pane| pane.key == key) else {
             return false;
         };
         let pane = self.panes.remove(ix);
         self.area.update(cx, |area, cx| {
-            area.add_panel_view(pane.view.clone(), DockPlacement::Center, None, window, cx);
-            area.select_panel(pane.id, window, cx);
+            crate::restore::put_back(
+                area,
+                pane.view.clone(),
+                None,
+                pane.home.as_ref(),
+                DockPlacement::Center,
+                window,
+                cx,
+            );
         });
         cx.notify();
         true
@@ -525,6 +588,7 @@ impl FloatingLayer {
                 key: pane.key.clone(),
                 position: pane.position,
                 size: pane.size,
+                home: pane.home.clone(),
             })
             .collect();
         floating_panes_state(&panes, &self.missing)
@@ -563,6 +627,11 @@ impl FloatingLayer {
                 || resolve(&entry.key, window, cx).is_some_and(|view| {
                     self.float_view(entry.key.clone(), view, entry.position, size, cx)
                 });
+            if restored && entry.home.is_some() {
+                if let Some(pane) = self.panes.iter_mut().find(|pane| pane.key == entry.key) {
+                    pane.home = entry.home.clone();
+                }
+            }
             if !restored {
                 // Kept in place: a layout missing one pane is still the
                 // layout, and the entry comes back when the panel does.
@@ -932,6 +1001,7 @@ mod tests {
             key: "console".into(),
             position: point(px(120.), px(90.)),
             size: size(px(420.), px(300.)),
+            home: None,
         }];
         let missing = [FloatingPaneState::new(
             "ext.terminal",
@@ -961,6 +1031,7 @@ mod tests {
                 key: entry.key.clone(),
                 position: entry.position,
                 size: entry.size,
+                home: entry.home.clone(),
             })
             .collect();
         let saved_again = floating_panes_state(&panes, &missing);

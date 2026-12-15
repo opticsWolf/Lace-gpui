@@ -40,11 +40,11 @@
 //! runtime check, since a wrong element style only shows at runtime.
 //!
 //! Restoring a dock rebuilds its panels through the `PanelRegistry`, so the
-//! panes come back as new entities: a pane restored this way can be closed
-//! and its rail entry works, but re-pinning it needs the host to call
-//! `Sidebars::pinnable` for the new entity, which `DockArea::load` gives no
-//! handle for. The rails and floating panes rebuilt here do register their
-//! keys, since the demo builds those views itself.
+//! panes come back as new entities. Each builder calls
+//! `lace_gpui::restore::track`, and after the load `Sidebars::adopt` and
+//! `FloatingLayer::adopt` offer the rebuilt panes for pinning and floating
+//! again. Pinned and floating panes save where they sat in the dock, so
+//! unpinning or docking one after a restart puts it back in its group.
 
 use gpui_kit::TaskExt as _;
 use std::rc::Rc;
@@ -63,6 +63,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::*;
 
 use lace_gpui::dock_icons::tab_label;
+use lace_gpui::restore::DockSpot;
 use lace_gpui::geometry::{
     DockGeometryStyle, GeometryDockSkin, OutlineStyle, SplitterCap, SplitterColors,
     SplitterLength, SplitterStyle,
@@ -1447,6 +1448,9 @@ struct Workbench {
 }
 
 fn panel_view<P: Panel>(panel: Entity<P>) -> Arc<dyn BasePanelView> {
+    // Lets Lace take a registry-built panel out of the dock after a load,
+    // which is what `Sidebars::adopt` and `FloatingLayer::adopt` need.
+    lace_gpui::restore::track(&panel);
     Arc::new(PanelHandle::new(panel))
 }
 
@@ -1609,6 +1613,46 @@ impl Workbench {
                     let loaded = workbench.status.to_string();
                     workbench.save_layout(cx);
                     let resaved = workbench.status.to_string();
+                    // Across the restart, panes go back where they were:
+                    // unpin and dock each, and compare with the saved spot.
+                    let mut homes = Vec::new();
+                    let rails_state = workbench.sidebars.read(cx).save(cx);
+                    let pinned: Vec<(String, PanelId)> = workbench
+                        .sidebars
+                        .read(cx)
+                        .pinned_keys()
+                        .map(|(key, id)| (key.to_owned(), id))
+                        .collect();
+                    for (key, id) in pinned {
+                        let origin = rails_state.get(&key).map(|e| e.origin.clone());
+                        workbench.sidebars.update(cx, |rails, cx| rails.unpin(id, window, cx));
+                        let now = DockSpot::of(workbench.area.read(cx), id);
+                        let home = origin.is_some_and(|o| {
+                            now.as_ref().is_some_and(|n| n.placement == o.placement && n.path == o.path)
+                        });
+                        homes.push((key, home));
+                    }
+                    let floats = workbench.floating.read(cx).save();
+                    for entry in floats.entries {
+                        let Some(want) = entry.home.clone() else { continue };
+                        let id = workbench.floating.read(cx).panel(&entry.key);
+                        workbench.floating.update(cx, |layer, cx| layer.dock(&entry.key, window, cx));
+                        let now = id.and_then(|id| DockSpot::of(workbench.area.read(cx), id));
+                        let home = now.is_some_and(|n| n.placement == want.placement && n.path == want.path);
+                        homes.push((entry.key.clone(), home));
+                    }
+                    // A dock-restored pane can be pinned again.
+                    let explorer = workbench
+                        .sidebars
+                        .read(cx)
+                        .keyed_panel("explorer");
+                    let repinned = explorer.is_some_and(|id| {
+                        workbench.sidebars.update(cx, |rails, cx| {
+                            rails.pin(id, None, window, cx);
+                            rails.is_pinned(id)
+                        })
+                    });
+                    homes.push(("explorer re-pinned".into(), repinned));
                     // The theme file path too: import it with overrides on
                     // top and repaint both widget layers from the result.
                     workbench.load_theme_json(window, cx);
@@ -1621,15 +1665,17 @@ impl Workbench {
                         .map(|entry| entry.key.clone())
                         .collect();
                     let file = std::fs::read_to_string(layout_path()).unwrap_or_default();
-                    (saved, loaded, resaved, theme, rails, file)
+                    (saved, loaded, resaved, theme, rails, file, homes)
                 });
-                let Ok((saved, loaded, resaved, theme, rails, file)) = report else {
+                let Ok((saved, loaded, resaved, theme, rails, file, homes)) = report else {
                     std::process::exit(1);
                 };
                 println!("save:  {saved}");
                 println!("load:  {loaded}");
                 println!("save:  {resaved}");
                 println!("theme: {theme}");
+                println!("home:  {homes:?}");
+                let homes_ok = !homes.is_empty() && homes.iter().all(|(_, home)| *home);
                 let theme_ok = !theme.contains("failed");
                 let dock_kept = file.contains(MISSING_PANEL);
                 let rail_kept = file.contains(MISSING_RAIL);
@@ -1638,7 +1684,7 @@ impl Workbench {
                     "kept: dock placeholder {dock_kept}, rail entry {rail_kept}, \
                      rail placeholder {rail_missing}, rails {rails:?}"
                 );
-                if dock_kept && rail_kept && rail_missing && theme_ok {
+                if dock_kept && rail_kept && rail_missing && theme_ok && homes_ok {
                     println!("selfcheck: ok");
                     cx.update(|_, cx| cx.quit()).ok();
                 } else {
@@ -1675,7 +1721,7 @@ impl Workbench {
     /// placeholder path is exercised.
     fn save_layout(&mut self, cx: &mut App) {
         let dock = with_missing_panel(self.area.read(cx).dump(cx));
-        let mut sidebars = self.sidebars.read(cx).save();
+        let mut sidebars = self.sidebars.read(cx).save(cx);
         // ...and one sidebar entry for an extension that is not installed. A
         // restored layout already carries it, so only a fresh one gets it.
         if !sidebars.entries.iter().any(|entry| entry.key == MISSING_RAIL) {
@@ -1735,6 +1781,21 @@ impl Workbench {
         self.area.update(cx, |area, cx| {
             area.load(dock, window, cx).ok();
         });
+        // The load rebuilt every docked pane as a new entity: offer those
+        // for pinning and floating again, by the key their name maps to.
+        let adopted = self.sidebars.update(cx, |rails, cx| {
+            rails.adopt(cx, |name, _| {
+                let key = panel_key(name)?;
+                Some((key.into(), key_icon(key)))
+            })
+        });
+        self.floating.update(cx, |layer, cx| {
+            layer.adopt(cx, |name, _| {
+                panel_key(name)
+                    .filter(|key| matches!(*key, "data" | "overview" | "console"))
+                    .map(str::to_owned)
+            })
+        });
         let skin = self.skin.clone();
         let mut resolve = move |key: &str, window: &mut Window, cx: &mut App| {
             rebuild(key, &skin, window, cx)
@@ -1746,9 +1807,10 @@ impl Workbench {
             self.floating
                 .update(cx, |layer, cx| layer.restore(&floating, &mut resolve, window, cx));
         self.status = format!(
-            "Loaded: {} pinned, {} floating, missing [{}]",
+            "Loaded: {} pinned, {} floating, {} re-adopted, missing [{}]",
             pinned.restored.len(),
             floated.restored.len(),
+            adopted,
             pinned
                 .missing
                 .iter()
@@ -2038,6 +2100,34 @@ fn register_panels(skin: Rc<GeometryDockSkin>, cx: &mut App) {
             })
         });
     }
+}
+
+/// The host key for a registry panel name.
+fn panel_key(name: &str) -> Option<&'static str> {
+    KEY_TO_PANEL
+        .iter()
+        .find(|(_, panel)| *panel == name)
+        .map(|(key, _)| *key)
+}
+
+/// The rail icon for a key.
+fn key_icon(key: &str) -> Option<Icon> {
+    Some(lucide(match key {
+        "explorer" => Explorer::ICON,
+        "search" => Search::ICON,
+        "editor" => Editor::ICON,
+        "controls" => Controls::ICON,
+        "data" => Data::ICON,
+        "layout" => Layout::ICON,
+        "overview" => Overview::ICON,
+        "properties" => Properties::ICON,
+        "appearance" => Appearance::ICON,
+        "navigation" => Navigation::ICON,
+        "console" => Console::ICON,
+        "problems" => Problems::ICON,
+        "mixer" => Mixer::ICON,
+        _ => return None,
+    }))
 }
 
 /// The panel name each key saves under: `Panel::panel_name` on one side, the

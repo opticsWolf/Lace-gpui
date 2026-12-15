@@ -98,6 +98,8 @@ pub mod icons;
 pub mod sidebar;
 #[cfg(feature = "gpui-kit")]
 pub mod floating;
+#[cfg(feature = "gpui-kit")]
+pub mod restore;
 
 /// The Lace release this crate was ported from.
 pub const LACE_VERSION: &str = "0.9.7";

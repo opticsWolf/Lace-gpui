@@ -36,6 +36,7 @@ use gpui_kit::gpui::{
 };
 
 use crate::floating::FloatingPane;
+use crate::restore::DockSpot;
 
 use crate::dock_icons::DockIcon;
 use crate::edge_tabs::{chrome_button, PinTarget, TITLE_BUTTON, TITLE_BUTTON_GAP};
@@ -101,13 +102,31 @@ impl SideEdge {
 
 /// Where a pinned panel came from, so unpinning can put it back.
 ///
-/// The group is a hint, not a promise: a [`NodeId`] is minted per run, so a
-/// restored entry has no node and unpins into its region's group instead.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// A [`NodeId`] is minted per run, so `node` only helps within one; across a
+/// restart the group is found again by `path` and `tab` (see
+/// [`crate::restore::DockSpot`]), falling back to the nearest group when the
+/// layout has changed.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SidebarOrigin {
     pub placement: DockPlacement,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<u64>,
+    /// Child indices from the region's root down to the group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<usize>,
+    /// The panel's index among the group's tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<usize>,
+}
+
+impl SidebarOrigin {
+    fn spot(&self) -> DockSpot {
+        DockSpot {
+            placement: self.placement,
+            path: self.path.clone(),
+            tab: self.tab,
+        }
+    }
 }
 
 /// One pinned panel, as a saved layout names it.
@@ -138,6 +157,8 @@ impl SidebarEntry {
             origin: SidebarOrigin {
                 placement: edge.placement(),
                 node: None,
+                path: Vec::new(),
+                tab: None,
             },
             open: false,
         }
@@ -204,13 +225,15 @@ impl SidebarsState {
 /// One pinned panel as [`Sidebars::save`] sees it, before its host key is
 /// attached. Public so a host or a test can build the state without an
 /// `App`; [`Sidebars`] fills it in itself.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PinnedEntry {
     pub id: PanelId,
     pub edge: SideEdge,
     pub extent: Option<Pixels>,
     pub placement: DockPlacement,
     pub node: Option<u64>,
+    pub path: Vec<usize>,
+    pub tab: Option<usize>,
 }
 
 /// Assemble a [`SidebarsState`] from what the sidebars hold.
@@ -236,6 +259,8 @@ pub fn sidebars_state(
                 origin: SidebarOrigin {
                     placement: entry.placement,
                     node: entry.node,
+                    path: entry.path.clone(),
+                    tab: entry.tab,
                 },
                 open: open == Some(entry.id),
             })
@@ -385,6 +410,9 @@ struct Pinned {
     /// The group it left. `None` for an entry a restore brought back: a node
     /// id is minted per run, so a saved one names nothing here.
     node: Option<gpui_kit::base::dock::NodeId>,
+    /// Where that group sat, which survives a restart; `spot.placement` is
+    /// always `placement`.
+    spot: DockSpot,
 }
 
 /// A sidebar tab in flight. The dock hands it back in
@@ -584,14 +612,50 @@ impl Sidebars {
 
     /// Allow `panel` to be pinned, with `icon` on its sidebar tab.
     pub fn pinnable<P: BasePanel>(&mut self, panel: &Entity<P>, icon: Option<Icon>) {
-        let weak = panel.downgrade();
-        let remove: Remover = Rc::new(move |area, window, cx| {
-            if let Some(panel) = weak.upgrade() {
-                area.remove_panel(panel, window, cx);
-            }
-        });
+        let remove = crate::restore::remover(panel);
         self.pinnable
             .insert(PanelId::from(panel.entity_id()), Pinnable { remove, icon });
+    }
+
+    /// Offer the panels the dock holds now for pinning, for after a
+    /// `DockArea::load`, which hands back no handles.
+    ///
+    /// `choose` is asked about each panel not yet pinnable, by
+    /// `Panel::panel_name`, and answers with its key and rail icon, or `None`
+    /// to leave it alone. Only panels whose builder called
+    /// [`crate::restore::track`] can be offered: removing one from the dock
+    /// needs that. Returns how many were adopted.
+    pub fn adopt(
+        &mut self,
+        cx: &App,
+        mut choose: impl FnMut(&'static str, PanelId) -> Option<(SharedString, Option<Icon>)>,
+    ) -> usize {
+        let mut adopted = 0;
+        let docked = crate::restore::dock_panels(self.area.read(cx));
+        // A load replaced the panels it rebuilt: forget the entities it threw
+        // away, so a key names only the panel that is here now.
+        let live: std::collections::HashSet<PanelId> = docked
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(self.pinned.iter().map(|pinned| pinned.id))
+            .collect();
+        self.pinnable.retain(|id, _| live.contains(id));
+        self.keys.retain(|id, _| live.contains(id));
+        for (id, view) in docked {
+            if self.pinnable.contains_key(&id) {
+                continue;
+            }
+            let Some(remove) = crate::restore::tracked(id) else {
+                continue;
+            };
+            let Some((key, icon)) = choose(view.panel_name(cx), id) else {
+                continue;
+            };
+            self.keys.insert(id, key);
+            self.pinnable.insert(id, Pinnable { remove, icon });
+            adopted += 1;
+        }
+        adopted
     }
 
     /// Whether `panel` sits in a sidebar now.
@@ -633,6 +697,11 @@ impl Sidebars {
         let Some((placement, node)) = home else {
             return;
         };
+        let spot = DockSpot::of(area, panel).unwrap_or(DockSpot {
+            placement,
+            path: Vec::new(),
+            tab: None,
+        });
         let edge = match placement {
             DockPlacement::Left => SideEdge::Left,
             DockPlacement::Right => SideEdge::Right,
@@ -657,6 +726,7 @@ impl Sidebars {
             edge,
             placement,
             node: Some(node),
+            spot,
         });
         cx.notify();
     }
@@ -672,28 +742,17 @@ impl Sidebars {
             self.close_overlay(cx);
         }
         self.area.update(cx, |area, cx| {
-            area.add_panel_view(pinned.view.clone(), pinned.placement, None, window, cx);
-            if pinned.placement != DockPlacement::Center && !area.is_dock_open(pinned.placement) {
-                area.toggle_dock(pinned.placement, window, cx);
-            }
-            let tree = area.layout(pinned.placement);
-            // A restored entry has no group of its own any more, so it simply
-            // lands in the first group of the region it came from.
-            let home = pinned.node.filter(|node| {
-                tree.is_some_and(|tree| tree.node_ids().contains(node))
-            });
-            let landed = tree.and_then(|tree| tree.find_panel_node(panel));
-            if let Some(node) = home {
-                if landed != Some(node) {
-                    let target = InsertTarget::Tabs {
-                        node,
-                        ix: None,
-                        activate: true,
-                    };
-                    area.move_panel(panel, target, window, cx);
-                }
-            }
-            area.select_panel(panel, window, cx);
+            // The group it left when it still exists; across a restart, the
+            // group at its saved path.
+            crate::restore::put_back(
+                area,
+                pinned.view.clone(),
+                pinned.node,
+                Some(&pinned.spot),
+                pinned.placement,
+                window,
+                cx,
+            );
         });
         cx.notify();
     }
@@ -713,6 +772,17 @@ impl Sidebars {
         self.keys.get(&panel)
     }
 
+    /// The panel saved under `key`, pinned or not.
+    pub fn keyed_panel(&self, key: &str) -> Option<PanelId> {
+        self.keys
+            .iter()
+            .filter(|(_, k)| k.as_ref() == key)
+            .map(|(id, _)| *id)
+            // A key can outlive a load that replaced its entity: prefer
+            // the one the sidebars or the dock still hold.
+            .find(|id| self.is_pinned(*id) || self.pinnable.contains_key(id))
+    }
+
     /// The pinned panels, key and id, in rail order. Panels with no key are
     /// left out, as they are left out of a save.
     pub fn pinned_keys(&self) -> impl Iterator<Item = (&str, PanelId)> {
@@ -723,16 +793,29 @@ impl Sidebars {
 
     /// The pinned panels as a saved state, in rail order, missing entries
     /// included so they survive another save.
-    pub fn save(&self) -> SidebarsState {
+    pub fn save(&self, cx: &App) -> SidebarsState {
+        let area = self.area.read(cx);
         let pinned: Vec<PinnedEntry> = self
             .pinned
             .iter()
-            .map(|pinned| PinnedEntry {
-                id: pinned.id,
-                edge: pinned.edge,
-                extent: self.extents.get(&pinned.id).copied(),
-                placement: pinned.placement,
-                node: pinned.node.map(|node| node.as_u64()),
+            .map(|pinned| {
+                // A group that still exists is described as it sits now, so a
+                // layout edited since the pin saves the group's new path.
+                let path = pinned
+                    .node
+                    .and_then(|node| {
+                        crate::restore::group_path(area.layout(pinned.placement)?, node)
+                    })
+                    .unwrap_or_else(|| pinned.spot.path.clone());
+                PinnedEntry {
+                    id: pinned.id,
+                    edge: pinned.edge,
+                    extent: self.extents.get(&pinned.id).copied(),
+                    placement: pinned.placement,
+                    node: pinned.node.map(|node| node.as_u64()),
+                    path,
+                    tab: pinned.spot.tab,
+                }
             })
             .collect();
         sidebars_state(&pinned, &self.keys, self.open, &self.missing)
@@ -795,6 +878,7 @@ impl Sidebars {
                 edge: entry.edge,
                 placement: entry.origin.placement,
                 node: None,
+                spot: entry.origin.spot(),
             });
             if entry.open {
                 self.open = Some(id);
@@ -838,6 +922,7 @@ impl Sidebars {
             edge: entry.edge,
             placement: entry.origin.placement,
             node: None,
+            spot: entry.origin.spot(),
         });
         cx.notify();
         true
@@ -1743,6 +1828,8 @@ mod tests {
                     origin: SidebarOrigin {
                         placement: DockPlacement::Left,
                         node: Some(7),
+                        path: vec![0, 1],
+                        tab: Some(2),
                     },
                     open: true,
                 },
@@ -1771,6 +1858,8 @@ mod tests {
                 extent: Some(px(280.)),
                 placement: DockPlacement::Left,
                 node: Some(4),
+                path: vec![1],
+                tab: Some(0),
             },
             // A pinned panel the host never named cannot go in a file.
             PinnedEntry {
@@ -1779,6 +1868,8 @@ mod tests {
                 extent: None,
                 placement: DockPlacement::Right,
                 node: None,
+                path: Vec::new(),
+                tab: None,
             },
         ];
         let missing = [SidebarEntry::new("ext.notebook", SideEdge::Bottom)];
@@ -1788,6 +1879,8 @@ mod tests {
         assert!(state.entries[0].open);
         assert_eq!(state.entries[0].extent, Some(px(280.)));
         assert_eq!(state.entries[0].origin.node, Some(4));
+        assert_eq!(state.entries[0].origin.path, vec![1]);
+        assert_eq!(state.entries[0].origin.tab, Some(0));
         // The missing entry keeps its place, after the live ones.
         assert_eq!(state.entries[1].key, "ext.notebook");
     }
@@ -1813,6 +1906,8 @@ mod tests {
             extent: None,
             placement: provided[0].origin.placement,
             node: None,
+            path: Vec::new(),
+            tab: None,
         }];
         let saved_again = sidebars_state(&pinned, &keys, None, &missing);
         assert_eq!(saved_again, saved);
