@@ -692,7 +692,7 @@ impl DockAreaRenderer for GeometryDockSkin {
         let frame = self
             .inner
             .frame(window, cx)
-            .gap(dock_channel(&style))
+            .gap(dock_channel(&style, cx))
             .p(style.gap.outer);
         match style.gap.background {
             Some(color) => frame.bg(color),
@@ -720,7 +720,7 @@ impl DockAreaRenderer for GeometryDockSkin {
         // dock. A flex gap here is the bottom-dock channel; the centre tree
         // absorbs it because it carries `flex_1`.
         let style = *self.style.borrow();
-        let frame = self.inner.center_frame(window, cx).gap(dock_channel(&style));
+        let frame = self.inner.center_frame(window, cx).gap(dock_channel(&style, cx));
         match style.gap.background {
             Some(color) => frame.bg(color),
             None => frame.bg(cx.theme().tokens.background),
@@ -734,7 +734,9 @@ impl DockAreaRenderer for GeometryDockSkin {
         cx: &mut App,
     ) -> Option<AnyElement> {
         let splitter = self.style.borrow().splitter;
-        if splitter.is_default() {
+        let modern = crate::skin::modern_look(cx);
+        let state = handle.state();
+        if splitter.is_default() && (!modern || state == ResizeHandleState::Idle) {
             // Keep the stock animated hairline/pill: a fixed-length bar cannot
             // reproduce its per-state growth, and an app that never touches
             // the splitter should see exactly today's dock.
@@ -743,8 +745,8 @@ impl DockAreaRenderer for GeometryDockSkin {
         }
 
         let axis = handle.axis();
-        let state = handle.state();
-        let color = splitter.colors.resolve(state, cx);
+        let stock = modern && splitter.is_default();
+        let (splitter, color) = splitter_appearance(splitter, state, cx);
         // The bar is centred on the wrapper's one-pixel line.
         let visual = animated_bar(
             "lace-split-bar",
@@ -760,6 +762,9 @@ impl DockAreaRenderer for GeometryDockSkin {
             Axis::Horizontal => wrapper.w(px(1.)).h_full().items_center(),
             Axis::Vertical => wrapper.h(px(1.)).w_full().justify_center(),
         };
+        if stock {
+            wrapper = wrapper.bg(cx.theme().border);
+        }
         if let SplitterLength::Insets { start, end } = splitter.length {
             wrapper = match axis {
                 Axis::Horizontal => wrapper.pt(start).pb(end),
@@ -785,8 +790,8 @@ impl DockAreaRenderer for GeometryDockSkin {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let style = *self.style.borrow();
-        if style.splitter.is_default() {
+        let style = appearance(*self.style.borrow(), cx);
+        if style.splitter.is_default() && !crate::skin::modern_look(cx) {
             // The stock edge: gpui-component's hairline and its own tracker.
             return self.inner.render_dock(dock, content, window, cx);
         }
@@ -798,7 +803,7 @@ impl DockAreaRenderer for GeometryDockSkin {
         // few pixels hugging the dock edge, and its bar is the stock pill.
         let placement = dock.placement();
         let seam = style.gap.width;
-        let splitter = style.splitter;
+        let hit_width = if crate::skin::modern_look(cx) { seam.max(px(4.)) } else { seam };
         let resizing = self.dock_resizing.clone();
         let dragging = resizing.get() == Some(placement);
         let axis = match placement {
@@ -815,7 +820,7 @@ impl DockAreaRenderer for GeometryDockSkin {
         } else {
             ResizeHandleState::Idle
         };
-        let color = splitter.colors.resolve(state, cx);
+        let (splitter, color) = splitter_appearance(style.splitter, state, cx);
         let bar = animated_bar(
             "lace-dock-seam-bar",
             splitter,
@@ -832,9 +837,9 @@ impl DockAreaRenderer for GeometryDockSkin {
             .items_center()
             .justify_center()
             .map(|strip| match placement {
-                DockPlacement::Left => strip.top_0().bottom_0().right_0().w(seam),
-                DockPlacement::Right => strip.top_0().bottom_0().left_0().w(seam),
-                _ => strip.left_0().right_0().top_0().h(seam),
+                DockPlacement::Left => strip.top_0().bottom_0().right_0().w(hit_width),
+                DockPlacement::Right => strip.top_0().bottom_0().left_0().w(hit_width),
+                _ => strip.left_0().right_0().top_0().h(hit_width),
             })
             .map(|strip| match axis {
                 Axis::Horizontal => strip.cursor_col_resize(),
@@ -933,11 +938,43 @@ impl DockAreaRenderer for GeometryDockSkin {
     }
 }
 
+fn appearance(mut style: DockGeometryStyle, cx: &App) -> DockGeometryStyle {
+    if crate::skin::modern_look(cx) {
+        let width = style.gap.width;
+        style.gap.width = (width - px(2.)).max(px(1.)).min(width);
+    }
+    style
+}
+
+fn splitter_appearance(
+    mut splitter: SplitterStyle,
+    state: ResizeHandleState,
+    cx: &App,
+) -> (SplitterStyle, Hsla) {
+    if crate::skin::modern_look(cx) {
+        if splitter.is_default() {
+            let (length, opacity) = match state {
+                ResizeHandleState::Idle => return (splitter, cx.theme().border),
+                ResizeHandleState::Hovered => (20., 0.35),
+                ResizeHandleState::Pressed => (28., 0.6),
+                ResizeHandleState::Dragging => (44., 0.9),
+            };
+            splitter = splitter
+                .thickness(px(2.))
+                .length(SplitterLength::Pixels(px(length)))
+                .cap(SplitterCap::Rounded);
+            return (splitter, cx.theme().muted_foreground.opacity(opacity));
+        }
+        splitter.thickness = (splitter.thickness - px(1.)).max(px(1.));
+    }
+    (splitter, splitter.colors.resolve(state, cx))
+}
+
 /// The flex gap between the docks and the centre. The stock dock edge
 /// leaves the seam to this gap; Lace's edge carries it inside each dock (as
 /// padding its handle can cover), so the frames add none.
-fn dock_channel(style: &DockGeometryStyle) -> Pixels {
-    if style.splitter.is_default() {
+fn dock_channel(style: &DockGeometryStyle, cx: &App) -> Pixels {
+    if style.splitter.is_default() && !crate::skin::modern_look(cx) {
         style.gap.width
     } else {
         px(0.)
@@ -1068,7 +1105,7 @@ impl GeometryTabGroup {
 
 impl TabGroupRenderer for GeometryTabGroup {
     fn frame(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-        let style = *self.style.borrow();
+        let style = appearance(*self.style.borrow(), cx);
         let edges = TabEdgeStyle::current(cx);
         let focused = edge_tabs::group_focused(group, window, cx);
         // Under `below_title` the content frame draws the outline instead,
@@ -1103,7 +1140,14 @@ impl TabGroupRenderer for GeometryTabGroup {
             .and_then(|handle| handle.zoom_control(cx));
 
         let half = style.gap.width * 0.5;
-        let shadows = effect.shadows();
+        let shadows = if effect.shadow.is_none() && crate::skin::modern_look(cx) {
+            let is_light = !cx.theme().mode.is_dark();
+            let mut shadows = crate::modern::box_shadows(crate::modern::Elevation::Card, is_light);
+            shadows.extend(effect.shadows());
+            shadows
+        } else {
+            effect.shadows()
+        };
         let node = group.node();
         let radius = style.panel.corner_radius;
         // The pane body takes the theme's panel colour, as Lace's dock areas

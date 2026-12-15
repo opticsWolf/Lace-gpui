@@ -1043,7 +1043,7 @@ impl Appearance {
 
 /// Reinstall the active style with one token changed; every widget repaints.
 fn retoken(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut LaceStyle)) {
-    let mut style = cx.lace().clone();
+    let mut style = cx.global::<LaceStyle>().clone();
     f(&mut style);
     lace_widgets::style::install(style, cx);
     window.refresh();
@@ -1556,6 +1556,15 @@ impl Render for Workbench {
                             b.sidebars.update(cx, |s, cx| s.set_focus_behavior(SidebarFocus::ALL[i], cx));
                         })),
                 ),
+            )
+            .child(
+                lw::Switch::new("wb-modern-look")
+                    .label("Modern look")
+                    .checked(skin::modern_look(cx))
+                    .on_change(on(&w, |b: &mut Workbench, enabled, _, cx| {
+                        skin::set_modern_look(enabled, cx);
+                        b.skin.set_style(b.preset.style(cx), cx);
+                    })),
             )
             .child(div().flex_1())
             .child(

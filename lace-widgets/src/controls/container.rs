@@ -517,6 +517,19 @@ pub fn item_row_div(style: &LaceStyle, s: State) -> Div {
     }
 }
 
+pub(super) fn popup_shadow(style: &LaceStyle) -> Vec<BoxShadow> {
+    if style.modern_look {
+        return style.shadows(lace_gpui::modern::Elevation::Overlay);
+    }
+    vec![BoxShadow {
+        color: gpui_kit::gpui::black().opacity(0.28),
+        offset: gpui_kit::gpui::point(px(0.), px(3.)),
+        blur_radius: px(10.),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}
+
 /// A popup panel (menus, combo lists): window fill, outline, soft shadow.
 pub fn popup_panel(style: &LaceStyle) -> Div {
     let (fill, line) = rules::popup(style, State::NORMAL);
@@ -528,13 +541,7 @@ pub fn popup_panel(style: &LaceStyle) -> Div {
         .border_1()
         .border_color(hsla(line))
         .rounded(px(style.popup_radius()))
-        .shadow(vec![BoxShadow {
-            color: gpui_kit::gpui::black().opacity(0.28),
-            offset: gpui_kit::gpui::point(px(0.), px(3.)),
-            blur_radius: px(10.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
+        .shadow(popup_shadow(style))
         .text_size(px(style.font_size))
 }
 
@@ -861,6 +868,7 @@ pub fn tooltip(style: &LaceStyle, s: State, text: impl Into<SharedString>) -> Di
         .border_1()
         .border_color(hsla(line))
         .rounded(px(style.control_radius))
+        .when(style.modern_look, |tip| tip.shadow(style.shadows(lace_gpui::modern::Elevation::Overlay)))
         .text_size(px(style.font_size))
         .text_color(hsla(ink))
         .child(text.into())

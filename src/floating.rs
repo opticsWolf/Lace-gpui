@@ -187,7 +187,14 @@ impl Render for FloatingPane {
             .rounded(radius)
             .border_1()
             .border_color(overlay.frame)
-            .shadow_lg()
+            .map(|frame| {
+                if crate::skin::modern_look(cx) {
+                    let is_light = !cx.theme().mode.is_dark();
+                    frame.shadow(crate::modern::box_shadows(crate::modern::Elevation::Overlay, is_light))
+                } else {
+                    frame.shadow_lg()
+                }
+            })
             .child(
                 div()
                     .flex()

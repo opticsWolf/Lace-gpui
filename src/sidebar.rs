@@ -26,6 +26,7 @@ use gpui_kit::base::dock::{
 };
 use gpui_kit::component::dock::PanelHandle;
 use gpui_kit::component::Icon;
+use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::gpui::{
     canvas, div, font, prelude::FluentBuilder as _, px, svg, AnyElement, App, AppContext as _,
     Bounds, Context, Entity, FocusHandle, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement,
@@ -853,7 +854,14 @@ impl Sidebars {
             .rounded(style.panel_radius)
             .border(style.panel_border_width)
             .border_color(if focused { style.panel_focus } else { style.panel_border })
-            .shadow_lg()
+            .map(|frame| {
+                if crate::skin::modern_look(cx) {
+                    let is_light = !cx.theme().mode.is_dark();
+                    frame.shadow(crate::modern::box_shadows(crate::modern::Elevation::Overlay, is_light))
+                } else {
+                    frame.shadow_lg()
+                }
+            })
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 this.over_panel = *hovered;
                 if !*hovered {

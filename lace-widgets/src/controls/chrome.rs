@@ -206,6 +206,7 @@ impl RenderOnce for Splitter {
         let vertical = preferred != ui.read(cx).restacked;
         let fracs = ui.read(cx).fracs.clone();
         let dragging = ui.read(cx).drag.as_ref().map(|d| d.0);
+        let gap = if style.modern_look { SPLITTER_WIDTH - 2.0 } else { SPLITTER_WIDTH };
 
         let mut el = div().id(self.id.clone()).relative().flex().size_full();
         el = if vertical { el.flex_col() } else { el.flex_row() };
@@ -230,8 +231,8 @@ impl RenderOnce for Splitter {
                 let handle = div()
                     .id(hid)
                     .flex_none()
-                    .when(vertical, |d| d.h(px(SPLITTER_WIDTH)).w_full().cursor_row_resize())
-                    .when(!vertical, |d| d.w(px(SPLITTER_WIDTH)).h_full().cursor_col_resize())
+                    .when(vertical, |d| d.h(px(gap)).w_full().cursor_row_resize())
+                    .when(!vertical, |d| d.w(px(gap)).h_full().cursor_col_resize())
                     .child(splitter_grip(&style, s, !vertical))
                     .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
                         let at = if vertical { f32::from(ev.position.y) } else { f32::from(ev.position.x) };
@@ -245,7 +246,7 @@ impl RenderOnce for Splitter {
         }
 
         // Measure, and follow drags anywhere in the window.
-        let handles = SPLITTER_WIDTH * n.saturating_sub(1) as f32;
+        let handles = gap * n.saturating_sub(1) as f32;
         let track = ui.clone();
         el.child(
             canvas(

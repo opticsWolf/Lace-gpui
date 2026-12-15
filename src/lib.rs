@@ -67,6 +67,9 @@ pub mod button;
 pub mod skin;
 
 #[cfg(feature = "gpui-kit")]
+pub mod modern;
+
+#[cfg(feature = "gpui-kit")]
 pub mod geometry;
 
 #[cfg(feature = "gpui-kit")]

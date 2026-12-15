@@ -12,7 +12,7 @@
 use gpui_kit::base::ScrollbarMode;
 use gpui_kit::component::dock::PanelStyle;
 use gpui_kit::component::theme::{Theme, ThemeTokens};
-use gpui_kit::gpui::{px, rgba, App, Hsla};
+use gpui_kit::gpui::{px, rgba, App, Global, Hsla};
 
 use crate::base_style::INDICATOR_FLOOR_SCALE;
 use crate::color::{self, Rgba as Lace};
@@ -358,9 +358,47 @@ pub fn apply_spec(spec: &ThemeSpec, cx: &mut App) {
     apply_spec_styled(spec, WidgetStyle::Theme, cx);
 }
 
+#[derive(Clone, Copy, Default)]
+struct Appearance {
+    modern: bool,
+    applied: Option<(ThemeSpec, WidgetStyle)>,
+}
+
+impl Global for Appearance {}
+
+/// Whether the optional modern look is enabled for this application.
+pub fn modern_look(cx: &App) -> bool {
+    cx.try_global::<Appearance>().is_some_and(|settings| settings.modern)
+}
+
+/// Toggle the modern look and refresh open windows. The choice carries over
+/// when applying another theme. Defaults to off.
+pub fn set_modern_look(enabled: bool, cx: &mut App) {
+    let mut settings = cx.try_global::<Appearance>().copied().unwrap_or_default();
+    if settings.modern == enabled {
+        return;
+    }
+    settings.modern = enabled;
+    cx.set_global(settings);
+    if let Some((spec, style)) = settings.applied {
+        apply_spec_styled(&spec, style, cx);
+    } else {
+        cx.refresh_windows();
+    }
+}
+
 /// Build and apply a [`ThemeSpec`] with the chosen widget rendering.
 pub fn apply_spec_styled(spec: &ThemeSpec, style: WidgetStyle, cx: &mut App) {
+    let modern = modern_look(cx);
+    cx.set_global(Appearance { modern, applied: Some((*spec, style)) });
     let tokens = crate::build(spec);
+    let adjusted;
+    let (spec, tokens) = if modern {
+        adjusted = crate::modern::theme_spec(spec, &tokens);
+        (&adjusted, crate::build(&adjusted))
+    } else {
+        (spec, tokens)
+    };
     {
         let theme = Theme::global_mut(cx);
         apply_tokens(theme, &tokens);

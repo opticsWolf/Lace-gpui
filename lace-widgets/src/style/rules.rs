@@ -38,6 +38,8 @@ pub struct Face {
     pub fill: Option<Rgba>,
     /// The 1 px outline, if any.
     pub line: Option<Rgba>,
+    /// Whether the face draws raised elevation.
+    pub raised: bool,
     /// Label and glyph colour.
     pub text: Rgba,
     /// The focus ring, drawn inside the face, when focused from the keyboard.
@@ -70,7 +72,7 @@ pub fn button_face(style: &LaceStyle, s: State, kind: ButtonKind) -> Face {
         (Some(fill), Some(line), pal.button_text)
     };
     let ring = (s.has_focus() && style.focus_width > 0.0).then(|| p::focus_ring(style, s));
-    Face { fill, line, text, ring }
+    Face { fill, line, text, ring, raised: s.enabled() && !s.pressed && kind != ButtonKind::Flat }
 }
 
 /// The divider between a split button's face and its menu part.
@@ -300,7 +302,7 @@ pub fn knob(style: &LaceStyle, s: State) -> Face {
     let fill = p::state_fill(s, pal.button);
     let line = p::legible(style, s, p::stroke(style, s, fill), style.ui_ratio(), None);
     let ring = s.has_focus().then(|| p::focus_ring(style, s));
-    Face { fill: Some(fill), line: Some(line), text: pal.button_text, ring }
+    Face { fill: Some(fill), line: Some(line), text: pal.button_text, ring, raised: s.enabled() && !s.pressed }
 }
 
 /// Slider tick and dial notch colour.
@@ -509,11 +511,12 @@ const SPLITTER_REST_MIX: f64 = 0.28;
 pub fn splitter_grip(style: &LaceStyle, s: State) -> (Rgba, f32) {
     let pal = style.pal(s);
     let active = s.enabled() && (s.hovered || s.pressed);
+    let grip = if style.modern_look { SPLITTER_GRIP - 1.0 } else { SPLITTER_GRIP };
     if active {
-        (p::legible(style, s, pal.accent, style.ui_ratio(), None), SPLITTER_GRIP + SPLITTER_GROW)
+        (p::legible(style, s, pal.accent, style.ui_ratio(), None), grip + SPLITTER_GROW)
     } else {
         let rest = p::mix(pal.window, pal.window_text, SPLITTER_REST_MIX);
-        (p::legible(style, s, rest, p::DISABLED_RATIO, None), SPLITTER_GRIP)
+        (p::legible(style, s, rest, p::DISABLED_RATIO, None), grip)
     }
 }
 

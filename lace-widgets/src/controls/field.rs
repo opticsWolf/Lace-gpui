@@ -11,7 +11,7 @@ use gpui_kit::base::{Decrement, Increment};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::Sizable;
 use gpui_kit::gpui::{
-    anchored, canvas, deferred, div, prelude::FluentBuilder, px, AnyElement, App, AppContext as _, BoxShadow,
+    anchored, canvas, deferred, div, prelude::FluentBuilder, px, AnyElement, App, AppContext as _,
     Context, Focusable, Subscription,
     ElementId, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, ScrollWheelEvent,
     SharedString, StatefulInteractiveElement, Styled, Window,
@@ -454,13 +454,7 @@ impl ComboBox {
                         .border_1()
                         .border_color(hsla(line))
                         .rounded(px(style.popup_radius()))
-                        .shadow(vec![BoxShadow {
-                            color: gpui_kit::gpui::black().opacity(0.28),
-                            offset: gpui_kit::gpui::point(px(0.), px(3.)),
-                            blur_radius: px(10.),
-                            spread_radius: px(0.),
-                            inset: false,
-                        }])
+                        .shadow(super::container::popup_shadow(&style))
                         .text_size(px(style.font_size))
                         .children(rows)
                         .on_mouse_down_out(move |_, _, cx| {

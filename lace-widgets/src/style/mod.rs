@@ -30,6 +30,8 @@ use lace_gpui::color::{self, Rgba};
 use lace_gpui::contrast::{contrast_target, Role};
 use lace_gpui::engine::{Contrast, Scrollbar, ThemeSpec, Tokens};
 
+use lace_gpui::{modern, skin};
+
 pub use paint::State;
 
 /// The QPalette roles LaceStyle paints from, for one colour group.
@@ -158,6 +160,8 @@ pub struct LaceStyle {
     pub name: &'static str,
     /// Whether the theme is light.
     pub is_light: bool,
+    /// Whether this style draws with the optional modern look.
+    pub modern_look: bool,
     /// The active colour group.
     pub active: Palette,
     /// The disabled colour group.
@@ -230,6 +234,7 @@ impl LaceStyle {
         };
         Self {
             name: spec.name,
+            modern_look: false,
             is_light: t.is_light,
             active,
             disabled,
@@ -255,6 +260,32 @@ impl LaceStyle {
         }
     }
 
+    fn modernized(&self) -> Self {
+        let mut style = self.clone();
+        let palette = &mut style.active;
+        palette.window_text = modern::stronger(palette.window_text, palette.window);
+        palette.text = modern::stronger(palette.text, palette.base);
+        palette.button_text = modern::stronger(palette.button_text, palette.button);
+        palette.tooltip_text = modern::stronger(palette.tooltip_text, palette.tooltip_base);
+        palette.accent = modern::vibrant(palette.accent);
+        palette.highlight = modern::vibrant(palette.highlight);
+        palette.highlighted_text = color::ensure_contrast(
+            palette.highlighted_text, palette.highlight, self.text_ratio(),
+        );
+        style.outline_strength = (style.outline_strength * 1.04).min(1.0);
+        style.modern_look = true;
+        style
+    }
+
+    /// The soft drop shadow for this elevation when the modern look is enabled.
+    pub(crate) fn shadows(&self, elevation: modern::Elevation) -> Vec<gpui_kit::gpui::BoxShadow> {
+        if self.modern_look {
+            modern::box_shadows(elevation, self.is_light)
+        } else {
+            Vec::new()
+        }
+    }
+
     /// This style at font scale *scale*: its font sizes and control height
     /// grown or shrunk by the same factor, the way a control's size hint
     /// follows its font in Qt.
@@ -274,6 +305,7 @@ impl LaceStyle {
     /// derives them (Weave's `build_theme_palette` with a node's header).
     pub fn accented(&self, accent: Rgba) -> Self {
         let mut out = self.clone();
+        let accent = if self.modern_look { modern::vibrant(accent) } else { accent };
         out.active.accent = accent;
         out.active.highlight = accent;
         let faded = color::mix(accent, out.disabled.window, 0.6);
@@ -335,11 +367,15 @@ impl LaceStyle {
     }
 }
 
-/// Install `style` for every LaceStyle widget, and refresh open windows.
-/// It is drawn at the central [`font_scale`], whatever scale it was made at.
+/// Install the base style for every LaceStyle widget and refresh open windows.
+/// Use the original style (available as `cx.global::<LaceStyle>()`) when editing
+/// tokens. The active style follows the central [`font_scale`] and
+/// [`lace_gpui::skin::modern_look`] settings.
 pub fn install(style: LaceStyle, cx: &mut App) {
     let scale = font_scale(cx);
-    cx.set_global(style.scaled(scale));
+    let style = style.scaled(scale);
+    cx.set_global(ModernStyle(style.modernized()));
+    cx.set_global(style);
     cx.refresh_windows();
 }
 
@@ -374,7 +410,8 @@ pub fn set_font_scale(scale: f32, cx: &mut App) {
         theme.mono_font_size = theme.mono_font_size * k;
     }
     if cx.has_global::<LaceStyle>() {
-        let style = cx.lace().scaled(scale);
+        let style = cx.global::<LaceStyle>().scaled(scale);
+        cx.set_global(ModernStyle(style.modernized()));
         cx.set_global(style);
     }
     cx.refresh_windows();
@@ -419,20 +456,26 @@ impl FontScaled {
         f: impl FnOnce(&mut Window, &mut App) -> R,
     ) -> R {
         let rem = scale.map(|k| window.rem_size() * (k / font_scale(cx)));
-        let saved = cx.has_global::<LaceStyle>().then(|| cx.lace().clone());
-        if let Some(s) = &saved {
-            let mut style = scale.map_or_else(|| s.clone(), |k| s.scaled(k));
+        let scoped = cx.has_global::<LaceStyle>().then(|| {
+            let active = cx.lace();
+            let mut style = scale.map_or_else(|| active.clone(), |k| active.scaled(k));
             if let Some(a) = accent {
                 style = style.accented(a);
             }
-            cx.set_global(style);
+            style
+        });
+        let saved = cx.try_global::<ScopedStyle>().cloned();
+        if let Some(style) = scoped {
+            cx.set_global(ScopedStyle(style));
         }
         let out = match rem {
             Some(rem) => window.with_rem_size(Some(rem), |window| f(window, cx)),
             None => f(window, cx),
         };
-        if let Some(s) = saved {
-            cx.set_global(s);
+        if let Some(style) = saved {
+            cx.set_global(style);
+        } else if cx.has_global::<ScopedStyle>() {
+            cx.remove_global::<ScopedStyle>();
         }
         out
     }
@@ -515,8 +558,23 @@ pub trait ActiveStyle {
     fn lace(&self) -> &LaceStyle;
 }
 
+struct ModernStyle(LaceStyle);
+impl Global for ModernStyle {}
+
+#[derive(Clone)]
+struct ScopedStyle(LaceStyle);
+impl Global for ScopedStyle {}
+
 impl ActiveStyle for App {
     fn lace(&self) -> &LaceStyle {
+        if let Some(style) = self.try_global::<ScopedStyle>() {
+            return &style.0;
+        }
+        if skin::modern_look(self) {
+            if let Some(style) = self.try_global::<ModernStyle>() {
+                return &style.0;
+            }
+        }
         self.global::<LaceStyle>()
     }
 }
