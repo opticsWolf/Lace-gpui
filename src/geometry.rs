@@ -949,10 +949,16 @@ impl DockAreaRenderer for GeometryDockSkin {
     fn build_placeholder(
         &self,
         state: &PanelState,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut App,
     ) -> Option<std::sync::Arc<dyn BasePanelView>> {
-        self.inner.build_placeholder(state, window, cx)
+        // Lace's own placeholder rather than the kit's: it says which panel is
+        // missing and keeps the saved state, so a save after a load writes the
+        // entry back out. See crate::placeholder.
+        let placeholder = cx.new(|cx| crate::placeholder::MissingPanel::for_state(state.clone(), cx));
+        Some(std::sync::Arc::new(
+            gpui_kit::component::dock::PanelHandle::new(placeholder),
+        ))
     }
 
     fn tab_group_renderer(&self) -> Rc<dyn TabGroupRenderer> {
