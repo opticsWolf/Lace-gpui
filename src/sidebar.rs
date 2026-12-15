@@ -21,10 +21,11 @@
 use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::base::dock::{
-    AnyDrag, DockArea, DockEvent, DockPlacement, DropTarget, InsertTarget, Panel as BasePanel,
+    AnyDrag, DockArea, DockEvent, DockPlacement, DragPanel, DropTarget, InsertTarget, Panel as BasePanel,
     PanelId, PanelView,
 };
 use gpui_kit::component::dock::PanelHandle;
+use gpui_kit::base::Placement;
 use gpui_kit::component::Icon;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::gpui::{
@@ -1648,7 +1649,10 @@ impl Render for Sidebars {
                 .absolute()
                 .size_full(),
             )
-            .children(overlay);
+            .children(overlay)
+            .when(cx.has_active_drag(), |this| {
+                this.children(self.edge_targets(cx))
+            });
 
         div()
             .size_full()
@@ -1687,6 +1691,91 @@ impl Render for Sidebars {
                     .size_full(),
                 )
             })
+    }
+}
+
+/// How far an edge target sits in from the dock's edge.
+const EDGE_TARGET_INSET: Pixels = px(10.);
+
+impl Sidebars {
+    /// The four window-edge drop targets shown while a pane is dragged: a
+    /// drop on one docks the pane outermost on that side of the window,
+    /// beside everything already there.
+    fn edge_targets(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use crate::floating::{cross_cell, cross_colors, Area, DropOverlayStyle, CELL};
+        let colors = cross_colors(&DropOverlayStyle::current(cx), cx);
+        let frame = DropOverlayStyle::current(cx).frame;
+        let inset = EDGE_TARGET_INSET;
+        [
+            (Area::Left, Placement::Left),
+            (Area::Right, Placement::Right),
+            (Area::Top, Placement::Top),
+            (Area::Bottom, Placement::Bottom),
+        ]
+        .into_iter()
+        .map(|(area, side)| {
+            let cell = cross_cell(area, false, colors)
+                .id(SharedString::from(format!("lace-edge-target:{side:?}")))
+                .occlude();
+            // Centred on its edge, a little in from it.
+            let half = CELL * 0.5;
+            let cell = match side {
+                Placement::Left => cell.left(inset).top(gpui_kit::gpui::relative(0.5)).mt(-half),
+                Placement::Right => cell.right(inset).top(gpui_kit::gpui::relative(0.5)).mt(-half),
+                Placement::Top => cell.top(inset).left(gpui_kit::gpui::relative(0.5)).ml(-half),
+                Placement::Bottom => cell.bottom(inset).left(gpui_kit::gpui::relative(0.5)).ml(-half),
+            };
+            cell.drag_over::<DragPanel>(move |this, _, _, _| this.bg(frame).opacity(1.))
+                .on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
+                    this.dock_edge(drag.panel(), side, window, cx);
+                }))
+                .into_any_element()
+        })
+        .collect()
+    }
+
+    /// Dock `panel` outermost on `side` of the window: split off beside
+    /// everything in that side's dock, or into the dock when it is empty.
+    /// There is no top dock, so `Top` splits the centre along its top.
+    pub fn dock_edge(
+        &mut self,
+        panel: PanelId,
+        side: Placement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let region = match side {
+            Placement::Left => DockPlacement::Left,
+            Placement::Right => DockPlacement::Right,
+            Placement::Bottom => DockPlacement::Bottom,
+            Placement::Top => DockPlacement::Center,
+        };
+        self.area.update(cx, |area, cx| {
+            let Some(view) = area.panel(panel).cloned() else {
+                return;
+            };
+            let others = area
+                .layout(region)
+                .is_some_and(|tree| tree.panels().any(|p| p != panel));
+            if others {
+                let root = area.layout(region).map(|tree| tree.root().id());
+                if let Some(root) = root {
+                    let target = InsertTarget::Split {
+                        node: root,
+                        placement: side,
+                        size: None,
+                    };
+                    area.move_panel(panel, target, window, cx);
+                }
+            } else {
+                area.add_panel_view(view, region, None, window, cx);
+            }
+            if region != DockPlacement::Center && !area.is_dock_open(region) {
+                area.toggle_dock(region, window, cx);
+            }
+            area.select_panel(panel, window, cx);
+        });
+        cx.notify();
     }
 }
 

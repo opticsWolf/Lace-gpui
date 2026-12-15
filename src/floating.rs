@@ -839,7 +839,7 @@ impl Render for FloatingLayer {
 
 /// One of the five drop targets on Lace's overlay cross.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Area {
+pub(crate) enum Area {
     Left,
     Right,
     Top,
@@ -873,7 +873,7 @@ impl Area {
 }
 
 /// A target's side.
-const CELL: Pixels = px(30.);
+pub(crate) const CELL: Pixels = px(30.);
 /// Between targets.
 const CELL_GAP: Pixels = px(4.);
 /// The glyph box inside a target.
@@ -916,6 +916,46 @@ fn glyph(area: Area, color: Hsla) -> impl IntoElement {
         .child(fill)
 }
 
+/// How opaque the drop targets are: present, but quiet over the panes.
+pub const CROSS_OPACITY: f32 = 0.75;
+
+/// The target colours, taken from the theme's own surfaces rather than a
+/// fixed dark face and white glyph: the face is the tab bar, the glyph the
+/// muted text, the frame and the lit target the overlay frame.
+#[derive(Clone, Copy)]
+pub(crate) struct CrossColors {
+    frame: Hsla,
+    face: Hsla,
+    glyph: Hsla,
+    lit_glyph: Hsla,
+}
+
+pub(crate) fn cross_colors(style: &DropOverlayStyle, cx: &App) -> CrossColors {
+    let theme = cx.theme();
+    CrossColors {
+        frame: style.frame,
+        face: theme.colors.tab_bar,
+        glyph: theme.colors.muted_foreground,
+        lit_glyph: theme.colors.tab_bar,
+    }
+}
+
+/// One drop target, absolutely placed by the caller.
+pub(crate) fn cross_cell(area: Area, lit: bool, colors: CrossColors) -> gpui_kit::gpui::Div {
+    div()
+        .absolute()
+        .size(CELL)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(colors.frame)
+        .bg(if lit { colors.frame } else { colors.face })
+        .opacity(CROSS_OPACITY)
+        .child(glyph(area, if lit { colors.lit_glyph } else { colors.glyph }))
+}
+
 /// Lace's drop overlay for a hovered group: where the drop would land,
 /// filled translucent inside a frame, and the target cross with the hovered
 /// target lit. Positioned in the group's content region, which the dock
@@ -938,24 +978,13 @@ pub fn drop_overlay(indicator: DropIndicator, cx: &App) -> AnyElement {
         .border_color(style.frame)
         .rounded(px(3.));
 
+    let colors = cross_colors(&style, cx);
     let cells = cross_fits(region).then(|| {
         Area::ALL.into_iter().map(move |area| {
             let origin = cell_origin(region, area);
-            let lit = area == hovered;
-            div()
-                .absolute()
+            cross_cell(area, area == hovered, colors)
                 .left(origin.x)
                 .top(origin.y)
-                .size(CELL)
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(style.frame)
-                .bg(if lit { style.frame } else { style.cell })
-                .shadow_md()
-                .child(glyph(area, if lit { style.cell } else { style.glyph }))
         })
     });
 
