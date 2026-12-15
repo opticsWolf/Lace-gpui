@@ -42,7 +42,7 @@ use gpui_kit::gpui::{
 
 use crate::edge_tabs::{chrome_button, panel_title, TabEdgeStyle, TITLE_BUTTON, TITLE_BUTTON_GAP};
 use crate::engine::TabIndicator;
-use crate::sidebar::RestoreReport;
+use crate::sidebar::{PanelResolver, RestoreReport};
 
 /// The drop overlay colours of the installed theme: Lace's `OVERLAY`
 /// category. [`crate::skin`] installs it with every theme.
@@ -452,15 +452,53 @@ impl FloatingLayer {
             return false;
         };
         self.area.update(cx, |area, cx| remove(area, window, cx));
+        self.place(key.to_owned(), id, view, position, size);
+        cx.notify();
+        true
+    }
+
+    /// Afloat a view the host owns, under `key`.
+    ///
+    /// For a pane a saved layout names but the dock does not hold: the pane
+    /// was out when the layout was saved, so there is nothing to remove. A
+    /// host that rebuilt the layout with `DockArea::load` has no handle for
+    /// the panels the registry built, which is what this is for.
+    pub fn float_view(
+        &mut self,
+        key: impl Into<String>,
+        view: Arc<dyn PanelView>,
+        position: Point<Pixels>,
+        size: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let id = view.panel_id(cx);
+        self.place(key.into(), id, view, position, size);
+        cx.notify();
+        true
+    }
+
+    /// Put a pane where the layout says it goes, or move the one that is
+    /// already out.
+    fn place(
+        &mut self,
+        key: String,
+        id: PanelId,
+        view: Arc<dyn PanelView>,
+        position: Point<Pixels>,
+        size: Size<Pixels>,
+    ) {
+        if let Some(pane) = self.panes.iter_mut().find(|pane| pane.key == key) {
+            pane.position = position;
+            pane.size = size;
+            return;
+        }
         self.panes.push(Afloat {
-            key: key.to_owned(),
+            key,
             id,
             view,
             position,
             size,
         });
-        cx.notify();
-        true
     }
 
     /// Put a floating pane back into the dock's centre.
@@ -506,6 +544,7 @@ impl FloatingLayer {
     pub fn restore(
         &mut self,
         state: &FloatingPanesState,
+        resolve: &mut PanelResolver<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> RestoreReport {
@@ -516,20 +555,26 @@ impl FloatingLayer {
                 width: entry.size.width.max(MIN_FLOAT.width),
                 height: entry.size.height.max(MIN_FLOAT.height),
             };
-            if self.is_floating(&entry.key) {
-                self.float(&entry.key, entry.position, size, window, cx);
-                report.skipped.push(entry.key.clone());
-                continue;
-            }
-            if self.floatable.contains_key(&entry.key) {
-                self.float(&entry.key, entry.position, size, window, cx);
-                report.restored.push(entry.key.clone());
-            } else {
+            let already = self.is_floating(&entry.key);
+            // A panel the dock holds now comes out of it; one it does not is
+            // a pane the host rebuilds, since a saved layout that also
+            // restored the dock has no handle for it.
+            let restored = self.float(&entry.key, entry.position, size, window, cx)
+                || resolve(&entry.key, window, cx).is_some_and(|view| {
+                    self.float_view(entry.key.clone(), view, entry.position, size, cx)
+                });
+            if !restored {
+                // Kept in place: a layout missing one pane is still the
+                // layout, and the entry comes back when the panel does.
                 self.missing.push(FloatingPaneState {
                     size,
                     ..entry.clone()
                 });
                 report.missing.push(entry.key.clone());
+            } else if already {
+                report.skipped.push(entry.key.clone());
+            } else {
+                report.restored.push(entry.key.clone());
             }
         }
         cx.notify();

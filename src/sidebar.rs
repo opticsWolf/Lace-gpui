@@ -249,6 +249,12 @@ pub fn sidebars_state(
     }
 }
 
+/// Answers for a saved key: the view behind it, or `None` when this build has
+/// no such panel. A restore hands it the window and the app, because building
+/// a panel is a gpui operation.
+pub type PanelResolver<'a> =
+    dyn FnMut(&str, &mut Window, &mut App) -> Option<Arc<dyn PanelView>> + 'a;
+
 /// What a restore could not do.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RestoreReport {
@@ -707,6 +713,14 @@ impl Sidebars {
         self.keys.get(&panel)
     }
 
+    /// The pinned panels, key and id, in rail order. Panels with no key are
+    /// left out, as they are left out of a save.
+    pub fn pinned_keys(&self) -> impl Iterator<Item = (&str, PanelId)> {
+        self.pinned
+            .iter()
+            .filter_map(|pinned| Some((self.keys.get(&pinned.id)?.as_ref(), pinned.id)))
+    }
+
     /// The pinned panels as a saved state, in rail order, missing entries
     /// included so they survive another save.
     pub fn save(&self) -> SidebarsState {
@@ -741,7 +755,8 @@ impl Sidebars {
     pub fn restore(
         &mut self,
         state: &SidebarsState,
-        resolve: &dyn Fn(&str) -> Option<Arc<dyn PanelView>>,
+        resolve: &mut PanelResolver<'_>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> RestoreReport {
         let mut report = RestoreReport::default();
@@ -759,7 +774,7 @@ impl Sidebars {
                 report.skipped.push(entry.key.clone());
                 continue;
             }
-            let Some(view) = resolve(&entry.key) else {
+            let Some(view) = resolve(&entry.key, window, cx) else {
                 // Kept in place: a layout missing one panel is still the
                 // layout, and the entry comes back when the panel does.
                 self.missing.push(entry.clone());
