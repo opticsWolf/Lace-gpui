@@ -679,16 +679,28 @@ pub fn enforce(tokens: &mut Tokens, spec: &ThemeSpec, explicit: &Explicit) {
     status_pass(tokens, explicit);
 }
 
-/// Port-specific floor (documented in the README's fidelity notes): every
-/// status colour must stay visible on the canvas — 2.9:1 on a dark canvas,
-/// 1.2:1 on a light one, where mid-tone grounds leave saturated colours
-/// little room. Moved only when the move helps, and capped for explicit
-/// colours like everything else.
+/// The visibility floor a status colour keeps on the canvas and the panel:
+/// port-specific, and documented in the README's fidelity notes. 2.9:1 on a
+/// dark canvas, 1.2:1 on a light one, where mid-tone grounds leave saturated
+/// colours little room.
+///
+/// Public because [`crate::overrides`] holds a role override to the same
+/// floor: one number, one place.
+pub fn status_target(canvas: Rgba) -> f64 {
+    if color::is_dark(canvas) {
+        2.9
+    } else {
+        1.2
+    }
+}
+
+/// Raise every status colour to [`status_target`]. Moved only when the move
+/// helps, and capped for explicit colours like everything else.
 fn status_pass(tokens: &mut Tokens, explicit: &Explicit) {
     let canvas = tokens.canvas_bg;
     let panel = tokens.panel_bg;
     let bgs = [canvas, panel];
-    let target = if color::is_dark(canvas) { 2.9 } else { 1.2 };
+    let target = status_target(canvas);
     for r in [Ref::Success, Ref::Warning, Ref::Error, Ref::Info] {
         let orig = r.get(tokens);
         let orig_min = bgs

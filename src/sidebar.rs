@@ -71,7 +71,8 @@ struct DockSpacing {
 const TEXT_SIZE: Pixels = px(13.33);
 
 /// Which window edge a sidebar runs along.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SideEdge {
     Left,
     Right,
@@ -81,6 +82,195 @@ pub enum SideEdge {
 impl SideEdge {
     fn vertical(self) -> bool {
         self != SideEdge::Bottom
+    }
+
+    /// The dock region a rail on this edge is nearest, for a panel pinned
+    /// from the centre.
+    fn placement(self) -> DockPlacement {
+        match self {
+            SideEdge::Left => DockPlacement::Left,
+            SideEdge::Right => DockPlacement::Right,
+            SideEdge::Bottom => DockPlacement::Bottom,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persistence
+// ---------------------------------------------------------------------------
+
+/// Where a pinned panel came from, so unpinning can put it back.
+///
+/// The group is a hint, not a promise: a [`NodeId`] is minted per run, so a
+/// restored entry has no node and unpins into its region's group instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SidebarOrigin {
+    pub placement: DockPlacement,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<u64>,
+}
+
+/// One pinned panel, as a saved layout names it.
+///
+/// The panel is named by the host's [`Sidebars::key`], never by `PanelId`:
+/// an entity id is only stable for as long as that entity lives, and a saved
+/// layout outlives the process.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SidebarEntry {
+    pub key: String,
+    pub edge: SideEdge,
+    /// The slide-out panel's width (side rails) or height (the bottom rail).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<Pixels>,
+    pub origin: SidebarOrigin,
+    /// Whether its panel was open when the layout was saved.
+    #[serde(default)]
+    pub open: bool,
+}
+
+impl SidebarEntry {
+    /// A minimal entry, for a test or a hand-written layout file.
+    pub fn new(key: impl Into<String>, edge: SideEdge) -> Self {
+        Self {
+            key: key.into(),
+            edge,
+            extent: None,
+            origin: SidebarOrigin {
+                placement: edge.placement(),
+                node: None,
+            },
+            open: false,
+        }
+    }
+}
+
+/// The pinned panels, in rail order — everything [`DockAreaState`] cannot
+/// describe, because a pinned panel is out of the dock.
+///
+/// [`DockAreaState`]: gpui_kit::base::dock::DockAreaState
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SidebarsState {
+    /// Matches the dock state's version, so a host can version them together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<usize>,
+    pub entries: Vec<SidebarEntry>,
+}
+
+impl SidebarsState {
+    /// A state holding `entries`, in rail order.
+    pub fn new(entries: Vec<SidebarEntry>) -> Self {
+        Self {
+            version: None,
+            entries,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The entry a key names.
+    pub fn get(&self, key: &str) -> Option<&SidebarEntry> {
+        self.entries.iter().find(|entry| entry.key == key)
+    }
+
+    /// Split the saved entries into the ones the host can provide now and the
+    /// ones it cannot, keeping rail order in both.
+    ///
+    /// `available` answers for a key: true when the host has that panel.
+    /// Separating the two is what lets a missing panel keep its place (see
+    /// [`crate::placeholder`]) instead of dropping out of the layout.
+    pub fn partition(
+        &self,
+        available: impl Fn(&str) -> bool,
+    ) -> (Vec<SidebarEntry>, Vec<SidebarEntry>) {
+        let mut provided = Vec::new();
+        let mut missing = Vec::new();
+        for entry in &self.entries {
+            if available(&entry.key) {
+                provided.push(entry.clone());
+            } else {
+                missing.push(entry.clone());
+            }
+        }
+        (provided, missing)
+    }
+}
+
+/// One pinned panel as [`Sidebars::save`] sees it, before its host key is
+/// attached. Public so a host or a test can build the state without an
+/// `App`; [`Sidebars`] fills it in itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinnedEntry {
+    pub id: PanelId,
+    pub edge: SideEdge,
+    pub extent: Option<Pixels>,
+    pub placement: DockPlacement,
+    pub node: Option<u64>,
+}
+
+/// Assemble a [`SidebarsState`] from what the sidebars hold.
+///
+/// Pure, and separate from [`Sidebars::save`] for that reason: the assembly
+/// is where entries get lost, so it is the part worth testing without a
+/// window. A pinned panel with no host key cannot be named in a file, so it
+/// is left out — [`Sidebars::key`] is what puts it in.
+pub fn sidebars_state(
+    pinned: &[PinnedEntry],
+    keys: &HashMap<PanelId, SharedString>,
+    open: Option<PanelId>,
+    missing: &[SidebarEntry],
+) -> SidebarsState {
+    let mut entries: Vec<SidebarEntry> = pinned
+        .iter()
+        .filter_map(|entry| {
+            let key = keys.get(&entry.id)?;
+            Some(SidebarEntry {
+                key: key.to_string(),
+                edge: entry.edge,
+                extent: entry.extent,
+                origin: SidebarOrigin {
+                    placement: entry.placement,
+                    node: entry.node,
+                },
+                open: open == Some(entry.id),
+            })
+        })
+        .collect();
+    // A panel from an uninstalled extension keeps the place it had.
+    entries.extend(missing.iter().cloned());
+    SidebarsState {
+        version: None,
+        entries,
+    }
+}
+
+/// Answers for a saved key: the view behind it, or `None` when this build has
+/// no such panel. A restore hands it the window and the app, because building
+/// a panel is a gpui operation.
+pub type PanelResolver<'a> =
+    dyn FnMut(&str, &mut Window, &mut App) -> Option<Arc<dyn PanelView>> + 'a;
+
+/// What a restore could not do.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RestoreReport {
+    /// Entries that were pinned again.
+    pub restored: Vec<String>,
+    /// Entries whose panel the host could not provide. They are kept, and
+    /// saved back out, so the layout survives a missing extension.
+    pub missing: Vec<String>,
+    /// Entries the sidebars already held, left as they were.
+    pub skipped: Vec<String>,
+}
+
+impl RestoreReport {
+    /// Whether every saved entry came back.
+    pub fn is_complete(&self) -> bool {
+        self.missing.is_empty()
     }
 }
 
@@ -192,7 +382,9 @@ struct Pinned {
     edge: SideEdge,
     /// Where it came from, to go back to on unpin.
     placement: DockPlacement,
-    node: gpui_kit::base::dock::NodeId,
+    /// The group it left. `None` for an entry a restore brought back: a node
+    /// id is minted per run, so a saved one names nothing here.
+    node: Option<gpui_kit::base::dock::NodeId>,
 }
 
 /// A sidebar tab in flight. The dock hands it back in
@@ -232,6 +424,14 @@ pub struct Sidebars {
     /// The dock's live style and frame padding, so rails line up with it.
     dock_style: Rc<std::cell::RefCell<crate::geometry::DockGeometryStyle>>,
     rail_padding: crate::geometry::RailPadding,
+    /// The host's stable name for a panel, which is how a saved layout names
+    /// it: a `PanelId` does not survive the process.
+    keys: HashMap<PanelId, SharedString>,
+    /// Entries a restore could not provide, kept in rail order so the next
+    /// save writes them back.
+    missing: Vec<SidebarEntry>,
+    /// The missing entry whose placeholder is open, by index into `missing`.
+    missing_open: Option<usize>,
 }
 
 /// How a sidebar panel takes keyboard focus when it slides out (Lace's
@@ -284,6 +484,9 @@ impl Sidebars {
             restore: None,
             closed_focus: None,
             panel_radius: None,
+            keys: HashMap::new(),
+            missing: Vec::new(),
+            missing_open: None,
         }
     }
 
@@ -453,7 +656,7 @@ impl Sidebars {
             view,
             edge,
             placement,
-            node,
+            node: Some(node),
         });
         cx.notify();
     }
@@ -474,19 +677,170 @@ impl Sidebars {
                 area.toggle_dock(pinned.placement, window, cx);
             }
             let tree = area.layout(pinned.placement);
-            let home_alive = tree.is_some_and(|tree| tree.node_ids().contains(&pinned.node));
+            // A restored entry has no group of its own any more, so it simply
+            // lands in the first group of the region it came from.
+            let home = pinned.node.filter(|node| {
+                tree.is_some_and(|tree| tree.node_ids().contains(node))
+            });
             let landed = tree.and_then(|tree| tree.find_panel_node(panel));
-            if home_alive && landed != Some(pinned.node) {
-                let target = InsertTarget::Tabs {
-                    node: pinned.node,
-                    ix: None,
-                    activate: true,
-                };
-                area.move_panel(panel, target, window, cx);
+            if let Some(node) = home {
+                if landed != Some(node) {
+                    let target = InsertTarget::Tabs {
+                        node,
+                        ix: None,
+                        activate: true,
+                    };
+                    area.move_panel(panel, target, window, cx);
+                }
             }
             area.select_panel(panel, window, cx);
         });
         cx.notify();
+    }
+
+    /// Name `panel` for saved layouts.
+    ///
+    /// The key is the host's, and is what a saved entry holds: a `PanelId`
+    /// only lasts as long as the entity does, so it cannot name a panel in a
+    /// file that outlives the process. Panels with no key are left out of
+    /// [`Sidebars::save`].
+    pub fn key(&mut self, panel: PanelId, key: impl Into<SharedString>) {
+        self.keys.insert(panel, key.into());
+    }
+
+    /// The key a panel is saved under.
+    pub fn key_of(&self, panel: PanelId) -> Option<&SharedString> {
+        self.keys.get(&panel)
+    }
+
+    /// The pinned panels, key and id, in rail order. Panels with no key are
+    /// left out, as they are left out of a save.
+    pub fn pinned_keys(&self) -> impl Iterator<Item = (&str, PanelId)> {
+        self.pinned
+            .iter()
+            .filter_map(|pinned| Some((self.keys.get(&pinned.id)?.as_ref(), pinned.id)))
+    }
+
+    /// The pinned panels as a saved state, in rail order, missing entries
+    /// included so they survive another save.
+    pub fn save(&self) -> SidebarsState {
+        let pinned: Vec<PinnedEntry> = self
+            .pinned
+            .iter()
+            .map(|pinned| PinnedEntry {
+                id: pinned.id,
+                edge: pinned.edge,
+                extent: self.extents.get(&pinned.id).copied(),
+                placement: pinned.placement,
+                node: pinned.node.map(|node| node.as_u64()),
+            })
+            .collect();
+        sidebars_state(&pinned, &self.keys, self.open, &self.missing)
+    }
+
+    /// The entries a restore could not provide: panels the host does not have
+    /// (an extension that is not installed). Their rail tabs show a
+    /// placeholder, and [`Sidebars::save`] writes them back unchanged.
+    pub fn missing(&self) -> &[SidebarEntry] {
+        &self.missing
+    }
+
+    /// Pin the saved entries `resolve` can provide, and keep the rest as
+    /// missing entries.
+    ///
+    /// `resolve` maps a host key to the panel view behind it, or `None` when
+    /// this build has no such panel. A restored entry has no group of its
+    /// own, so unpinning it lands it in the first group of its region. The
+    /// entries the sidebars already hold are left alone.
+    pub fn restore(
+        &mut self,
+        state: &SidebarsState,
+        resolve: &mut PanelResolver<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RestoreReport {
+        let mut report = RestoreReport::default();
+        self.missing.clear();
+        self.missing_open = None;
+        self.open = None;
+        self.peek = false;
+        for entry in &state.entries {
+            let held = self.pinned.iter().any(|pinned| {
+                self.keys
+                    .get(&pinned.id)
+                    .is_some_and(|key| key.as_ref() == entry.key)
+            });
+            if held {
+                report.skipped.push(entry.key.clone());
+                continue;
+            }
+            let Some(view) = resolve(&entry.key, window, cx) else {
+                // Kept in place: a layout missing one panel is still the
+                // layout, and the entry comes back when the panel does.
+                self.missing.push(entry.clone());
+                if entry.open {
+                    self.missing_open = Some(self.missing.len() - 1);
+                }
+                report.missing.push(entry.key.clone());
+                continue;
+            };
+            let id = view.panel_id(cx);
+            self.keys.insert(id, entry.key.as_str().into());
+            if let Some(extent) = entry.extent {
+                self.extents.insert(id, extent);
+            }
+            self.pinned.push(Pinned {
+                id,
+                view,
+                edge: entry.edge,
+                placement: entry.origin.placement,
+                node: None,
+            });
+            if entry.open {
+                self.open = Some(id);
+            }
+            report.restored.push(entry.key.clone());
+        }
+        cx.notify();
+        report
+    }
+
+    /// Drop a missing entry, so a rewrite of the layout stops carrying it.
+    pub fn forget_missing(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.missing.retain(|entry| entry.key != key);
+        self.missing_open = None;
+        cx.notify();
+    }
+
+    /// Replace a missing entry with the panel it names, once the host can
+    /// provide it.
+    pub fn replace_missing(
+        &mut self,
+        key: &str,
+        view: Arc<dyn PanelView>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ix) = self.missing.iter().position(|entry| entry.key == key) else {
+            return false;
+        };
+        let entry = self.missing.remove(ix);
+        if self.missing_open == Some(ix) {
+            self.missing_open = None;
+        }
+        let id = view.panel_id(cx);
+        self.keys.insert(id, key.into());
+        if let Some(extent) = entry.extent {
+            self.extents.insert(id, extent);
+        }
+        self.pinned.push(Pinned {
+            id,
+            view,
+            edge: entry.edge,
+            placement: entry.origin.placement,
+            node: None,
+        });
+        cx.notify();
+        true
     }
 
     /// Slide `panel`'s overlay out. A peek hides again on its own.
@@ -555,6 +909,7 @@ impl Sidebars {
             }
         }
         self.open = None;
+        self.missing_open = None;
         self.peek = false;
         self.maximized = false;
         self.over_panel = false;
@@ -668,12 +1023,17 @@ impl Sidebars {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let tabs: Vec<AnyElement> = self
-            .pinned
-            .iter()
-            .filter(|p| p.edge == edge)
-            .map(|p| self.tab(p, style, window, cx))
-            .collect();
+        let mut tabs: Vec<AnyElement> = Vec::new();
+        for pinned in self.pinned.iter().filter(|p| p.edge == edge) {
+            tabs.push(self.tab(pinned, style, window, cx));
+        }
+        // Entries the host cannot provide keep their tab, so the rail shows
+        // what the layout is still holding.
+        for (ix, entry) in self.missing.iter().enumerate() {
+            if entry.edge == edge {
+                tabs.push(self.missing_tab(ix, entry, style, window, cx));
+            }
+        }
         if tabs.is_empty() {
             return None;
         }
@@ -818,7 +1178,9 @@ impl Sidebars {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let pinned = self.open_pinned()?;
+        let Some(pinned) = self.open_pinned() else {
+            return self.missing_overlay(style, spacing, cx);
+        };
         let id = pinned.id;
         let edge = pinned.edge;
         let extent = self.extent(pinned);
@@ -958,15 +1320,200 @@ impl Sidebars {
                     .child(pinned.view.view()),
             )
             .child(grip);
-        // Sit where a docked pane would: the dock's outer inset along the
-        // rail, the pane-to-rail gap on the rail's side.
-        let (lead, side) = (spacing.lead, spacing.side);
-        let panel = match edge {
-            SideEdge::Left => panel.left(side).top(lead).bottom(lead).w(extent),
-            SideEdge::Right => panel.right(side).top(lead).bottom(lead).w(extent),
-            SideEdge::Bottom => panel.left(lead).right(lead).bottom(side).h(extent),
+        Some(place(panel, edge, extent, spacing).into_any_element())
+    }
+
+    /// The slide-out for a saved entry the host cannot provide: the same
+    /// frame a pane would have, holding the placeholder and the key that is
+    /// missing, so the user can see what the layout is waiting for.
+    fn missing_overlay(
+        &self,
+        style: SidebarStyle,
+        spacing: DockSpacing,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let ix = self.missing_open?;
+        let entry = self.missing.get(ix)?.clone();
+        let key = entry.key.clone();
+        let center = self.center.get().size;
+        let room = if entry.edge.vertical() {
+            center.width
+        } else {
+            center.height
+        } - INSET * 2.;
+        let default = if entry.edge.vertical() {
+            px(300.)
+        } else {
+            px(220.)
         };
-        Some(panel.into_any_element())
+        let extent = entry
+            .extent
+            .unwrap_or(default)
+            .min((room - MIN_CENTER_GAP).max(MIN_WIDTH.min(MIN_HEIGHT)));
+
+        let title = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(style.title_height)
+            .pl(px(10.))
+            .pr(px(6.))
+            .gap(TITLE_BUTTON_GAP)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(TEXT_SIZE)
+                    .text_color(style.title_text)
+                    .child(key.clone()),
+            )
+            .child(
+                chrome_button("lace-sidebar-missing-close", DockIcon::Close, TITLE_BUTTON)
+                    .tooltip("Forget This Entry")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.forget_missing(&key.clone(), cx);
+                    })),
+            );
+
+        let panel = div()
+            .id("lace-sidebar-missing")
+            .absolute()
+            .occlude()
+            .flex()
+            .flex_col()
+            .bg(style.panel_bg)
+            .rounded(style.panel_radius)
+            .when(style.panel_border_width > px(0.), |this| {
+                this.border(style.panel_border_width)
+                    .border_color(style.panel_border)
+            })
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if !this.over_rail {
+                    this.close_overlay(cx);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_overlay(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(title)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(crate::placeholder::missing_panel_view(
+                        entry.key.clone(),
+                        "The saved layout keeps this entry ready for it.",
+                        cx,
+                    )),
+            );
+        Some(place(panel, entry.edge, extent, spacing).into_any_element())
+    }
+
+    /// The rail tab of an entry the host cannot provide: the same tab a
+    /// pinned panel gets, at the muted colour, opening the placeholder.
+    fn missing_tab(
+        &self,
+        index: usize,
+        entry: &SidebarEntry,
+        style: SidebarStyle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let edge = entry.edge;
+        let active = self.missing_open == Some(index);
+        let text_color = if active {
+            style.tab_text_active
+        } else {
+            // Dimmed: the panel behind this tab is not here.
+            style.tab_text.opacity(0.7)
+        };
+        let name: SharedString = entry.key.clone().into();
+        let thickness = style.rail - INSET;
+        let label: AnyElement = if edge.vertical() {
+            let text = window.text_style();
+            let family = svg_family(&text.font_family);
+            let width = window
+                .text_system()
+                .shape_line(
+                    name.clone(),
+                    TEXT_SIZE,
+                    &[TextRun {
+                        len: name.len(),
+                        font: font(family.clone()),
+                        color: text_color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                )
+                .width
+                .ceil();
+            let length = width + px(2.);
+            svg()
+                .data(&vertical_label(
+                    &name,
+                    &family,
+                    f32::from(TEXT_SIZE),
+                    f32::from(thickness),
+                    f32::from(length),
+                ))
+                .w(thickness)
+                .h(length)
+                .flex_none()
+                .text_color(text_color)
+                .into_any_element()
+        } else {
+            div()
+                .text_color(text_color)
+                .whitespace_nowrap()
+                .text_size(TEXT_SIZE)
+                .child(name.clone())
+                .into_any_element()
+        };
+
+        let mut tab = div()
+            .id(SharedString::from(format!("lace-sidebar-missing:{index}")))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .when(active, |this| this.bg(style.tab_bg_active))
+            .child(label);
+        tab = if edge.vertical() {
+            tab.w(thickness).flex_col().py(px(11.))
+        } else {
+            tab.h(thickness).flex_row().px(px(11.))
+        };
+        tab = round_tab(tab, edge, style);
+        tab.on_click(cx.listener(move |this, _, _, cx| {
+            this.missing_open = Some(index);
+            this.open = None;
+            this.peek = false;
+            cx.notify();
+        }))
+        .into_any_element()
+    }
+}
+
+/// Sit a slide-out where a docked pane would: the dock's outer inset along
+/// the rail, the pane-to-rail gap on the rail's side.
+fn place<E: gpui_kit::gpui::Styled>(panel: E, edge: SideEdge, extent: Pixels, spacing: DockSpacing) -> E {
+    let (lead, side) = (spacing.lead, spacing.side);
+    match edge {
+        SideEdge::Left => panel.left(side).top(lead).bottom(lead).w(extent),
+        SideEdge::Right => panel.right(side).top(lead).bottom(lead).w(extent),
+        SideEdge::Bottom => panel.left(lead).right(lead).bottom(side).h(extent),
     }
 }
 
@@ -1179,6 +1726,107 @@ fn xml_escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn keyed(id: u64, key: &str) -> (PanelId, SharedString) {
+        (PanelId::from_u64(id), SharedString::from(key.to_string()))
+    }
+
+    #[test]
+    fn a_sidebar_state_survives_json() {
+        let state = SidebarsState {
+            version: Some(1),
+            entries: vec![
+                SidebarEntry {
+                    key: "explorer".into(),
+                    edge: SideEdge::Left,
+                    extent: Some(px(320.)),
+                    origin: SidebarOrigin {
+                        placement: DockPlacement::Left,
+                        node: Some(7),
+                    },
+                    open: true,
+                },
+                SidebarEntry::new("mixer", SideEdge::Bottom),
+            ],
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        assert_eq!(serde_json::from_str::<SidebarsState>(&json).unwrap(), state);
+        // A hand-written file: the optional fields may be left out.
+        let hand = r#"{"entries":[{"key":"mixer","edge":"bottom","origin":{"placement":"bottom"}}]}"#;
+        assert_eq!(
+            serde_json::from_str::<SidebarsState>(hand).unwrap(),
+            SidebarsState::new(vec![SidebarEntry::new("mixer", SideEdge::Bottom)])
+        );
+    }
+
+    #[test]
+    fn save_names_panels_by_key_not_by_id() {
+        let mut keys = HashMap::new();
+        let (open_id, open_key) = keyed(1, "explorer");
+        keys.insert(open_id, open_key);
+        let pinned = [
+            PinnedEntry {
+                id: open_id,
+                edge: SideEdge::Left,
+                extent: Some(px(280.)),
+                placement: DockPlacement::Left,
+                node: Some(4),
+            },
+            // A pinned panel the host never named cannot go in a file.
+            PinnedEntry {
+                id: PanelId::from_u64(2),
+                edge: SideEdge::Right,
+                extent: None,
+                placement: DockPlacement::Right,
+                node: None,
+            },
+        ];
+        let missing = [SidebarEntry::new("ext.notebook", SideEdge::Bottom)];
+        let state = sidebars_state(&pinned, &keys, Some(open_id), &missing);
+        assert_eq!(state.entries.len(), 2, "{:?}", state.entries);
+        assert_eq!(state.entries[0].key, "explorer");
+        assert!(state.entries[0].open);
+        assert_eq!(state.entries[0].extent, Some(px(280.)));
+        assert_eq!(state.entries[0].origin.node, Some(4));
+        // The missing entry keeps its place, after the live ones.
+        assert_eq!(state.entries[1].key, "ext.notebook");
+    }
+
+    #[test]
+    fn a_restore_with_a_missing_panel_keeps_its_entry_through_save() {
+        let saved = SidebarsState::new(vec![
+            SidebarEntry::new("explorer", SideEdge::Left),
+            SidebarEntry::new("ext.notebook", SideEdge::Right),
+        ]);
+        // What `Sidebars::restore` does with a key the host cannot resolve:
+        // pin what it can, keep the rest.
+        let (provided, missing) = saved.partition(|key| key != "ext.notebook");
+        assert_eq!(provided.len(), 1);
+        assert_eq!(missing.len(), 1);
+        // ...and a save afterwards writes the kept entry back out, so a
+        // round trip through a missing extension does not lose the layout.
+        let mut keys = HashMap::new();
+        keys.insert(PanelId::from_u64(9), SharedString::from("explorer"));
+        let pinned = [PinnedEntry {
+            id: PanelId::from_u64(9),
+            edge: provided[0].edge,
+            extent: None,
+            placement: provided[0].origin.placement,
+            node: None,
+        }];
+        let saved_again = sidebars_state(&pinned, &keys, None, &missing);
+        assert_eq!(saved_again, saved);
+        let json = serde_json::to_string(&saved_again).unwrap();
+        assert!(json.contains("ext.notebook"), "{json}");
+    }
+
+    #[test]
+    fn a_restore_report_says_what_is_missing() {
+        let mut report = RestoreReport::default();
+        assert!(report.is_complete());
+        report.missing.push("ext.notebook".into());
+        assert!(!report.is_complete());
+    }
 
     #[test]
     fn vertical_labels_escape_and_size() {

@@ -17,15 +17,46 @@
 //! The top bar switches the theme and the dock preset, so every pane can be
 //! checked against every theme while the panes are dragged, split, pinned and
 //! resized.
+//!
+//! It also drives the layout and theme files:
+//!
+//! - **Save layout** writes the dock (`DockArea::dump`), the pinned panels
+//!   (`Sidebars::save`) and the floating panes (`FloatingLayer::save`) to
+//!   `%TEMP%/lace_workbench_layout.json`, plus one panel and one rail entry
+//!   no host can provide - the "extension was uninstalled" case.
+//! - **Load layout** reads it back: the dock through `DockArea::load`, the
+//!   rails and the floating panes through their own states. The panel that
+//!   cannot be built shows Lace's placeholder, keeps its saved entry, and is
+//!   written back out by the next save.
+//! - **Float Data** lifts a pane out of the dock, which is what the saved
+//!   floating state records.
+//! - **Theme JSON** loads `%TEMP%/lace_theme.json` (written on first press
+//!   from the current preset) with per-role overrides on top, and repaints
+//!   both gpui-kit and lace-widgets from the result.
+//!
+//! `cargo run --example lace_workbench -- --selfcheck` presses Save, Load and
+//! Save again on the real window after it opens, checks the file kept the
+//! panels no host can provide, prints the three status lines and quits - the
+//! runtime check, since a wrong element style only shows at runtime.
+//!
+//! Restoring a dock rebuilds its panels through the `PanelRegistry`, so the
+//! panes come back as new entities: a pane restored this way can be closed
+//! and its rail entry works, but re-pinning it needs the host to call
+//! `Sidebars::pinnable` for the new entity, which `DockArea::load` gives no
+//! handle for. The rails and floating panes rebuilt here do register their
+//! keys, since the demo builds those views itself.
 
 use gpui_kit::TaskExt as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::base::dock::PanelView as BasePanelView;
+use gpui_kit::base::dock::{
+    register_panel, DockArea, DockAreaState, PanelInfo, PanelState, PanelView as BasePanelView,
+};
 use gpui_kit::component::dock::{
     BasePanel, DockLayout, DockPlacement, Panel, PanelEvent, PanelHandle, PanelId,
 };
+
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::Icon;
@@ -52,7 +83,9 @@ fn flagship_splitter(s: SplitterStyle, speed: f32, cx: &App) -> SplitterStyle {
                 .dragging(theme.colors.primary),
         )
 }
-use lace_gpui::sidebar::{SidebarFocus, Sidebars};
+use lace_gpui::floating::{FloatingLayer, FloatingPanesState};
+use lace_gpui::overrides::ThemeOverrides;
+use lace_gpui::sidebar::{SideEdge, SidebarEntry, SidebarFocus, Sidebars, SidebarsState};
 use lace_gpui::skin;
 use lace_widgets::controls as lw;
 use lace_widgets::controls::{CheckState, Tone};
@@ -1403,9 +1436,14 @@ impl Preset {
 
 struct Workbench {
     sidebars: Entity<Sidebars>,
+    /// The dock the sidebars wrap, kept for the layout save and load.
+    area: Entity<DockArea>,
+    floating: Entity<FloatingLayer>,
     skin: Rc<GeometryDockSkin>,
     preset: Preset,
     theme: usize,
+    /// The last thing a layout or theme button did, good or bad.
+    status: SharedString,
 }
 
 fn panel_view<P: Panel>(panel: Entity<P>) -> Arc<dyn BasePanelView> {
@@ -1465,9 +1503,31 @@ impl Workbench {
             area.set_dock_size(DockPlacement::Bottom, px(220.), window, cx);
         });
 
+        // Panels are named for the layout file by key, and every pin-able
+        // panel gets one: a PanelId does not survive the process, a key does.
+        let keyed: [(&str, PanelId); 13] = [
+            ("explorer", PanelId::from(explorer.entity_id())),
+            ("search", PanelId::from(search.entity_id())),
+            ("editor", PanelId::from(editor.entity_id())),
+            ("controls", PanelId::from(controls.entity_id())),
+            ("data", PanelId::from(data.entity_id())),
+            ("layout", PanelId::from(layout.entity_id())),
+            ("overview", PanelId::from(overview.entity_id())),
+            ("properties", PanelId::from(properties.entity_id())),
+            ("appearance", PanelId::from(appearance.entity_id())),
+            ("navigation", PanelId::from(navigation.entity_id())),
+            ("console", PanelId::from(console.entity_id())),
+            ("problems", PanelId::from(problems.entity_id())),
+            ("mixer", PanelId::from(mixer.entity_id())),
+        ];
+        let keyed = Rc::new(keyed);
         let pinned = [PanelId::from(navigation.entity_id()), PanelId::from(mixer.entity_id())];
+        let for_sidebars = keyed.clone();
         let sidebars = cx.new(|cx| {
             let mut s = Sidebars::new(area.clone(), &skin, cx);
+            for (key, id) in for_sidebars.iter() {
+                s.key(*id, *key);
+            }
             s.pinnable(&explorer, Some(lucide(Explorer::ICON)));
             s.pinnable(&search, Some(lucide(Search::ICON)));
             s.pinnable(&editor, Some(lucide(Editor::ICON)));
@@ -1489,7 +1549,272 @@ impl Workbench {
             }
         });
 
-        Self { sidebars, skin, preset, theme }
+        // Any pane can be floated out; the demo offers the two that show a
+        // pane with real content best.
+        let floating = cx.new(|_| {
+            let mut layer = FloatingLayer::new(area.clone());
+            layer.floatable(&data, "data");
+            layer.floatable(&overview, "overview");
+            layer.floatable(&console, "console");
+            layer
+        });
+
+        // A saved layout names panels by their registry name, so every pane
+        // type needs a builder: this is what lets a load bring back a real
+        // panel instead of a placeholder.
+        register_panels(skin.clone(), cx);
+
+        let workbench = Self {
+            sidebars,
+            area,
+            floating,
+            skin,
+            preset,
+            theme,
+            status: SharedString::from("Save layout, load it again, or load a theme JSON"),
+        };
+        if std::env::args().any(|arg| arg == "--selfcheck") {
+            // The demo's own smoke test, on the real window: save, load and
+            // save again, then check the file kept what it should.
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(600))
+                    .await;
+                let report = this.update_in(cx, |workbench, window, cx| {
+                    workbench.float_panel("data", window, cx);
+                    workbench.save_layout(cx);
+                    let saved = workbench.status.to_string();
+                    // Empty the rails and the floating layer first: a load
+                    // over a layout that is already there restores nothing,
+                    // which would not exercise the restore path at all.
+                    let pinned: Vec<PanelId> =
+                        workbench.sidebars.read(cx).pinned_keys().map(|(_, id)| id).collect();
+                    workbench.sidebars.update(cx, |rails, cx| {
+                        for id in pinned {
+                            rails.unpin(id, window, cx);
+                        }
+                    });
+                    let floating: Vec<String> = workbench
+                        .floating
+                        .read(cx)
+                        .keys()
+                        .map(str::to_owned)
+                        .collect();
+                    workbench.floating.update(cx, |layer, cx| {
+                        for key in floating {
+                            layer.dock(&key, window, cx);
+                        }
+                    });
+                    workbench.load_layout(window, cx);
+                    let loaded = workbench.status.to_string();
+                    workbench.save_layout(cx);
+                    let resaved = workbench.status.to_string();
+                    // The theme file path too: import it with overrides on
+                    // top and repaint both widget layers from the result.
+                    workbench.load_theme_json(window, cx);
+                    let theme = workbench.status.to_string();
+                    let rails: Vec<String> = workbench
+                        .sidebars
+                        .read(cx)
+                        .missing()
+                        .iter()
+                        .map(|entry| entry.key.clone())
+                        .collect();
+                    let file = std::fs::read_to_string(layout_path()).unwrap_or_default();
+                    (saved, loaded, resaved, theme, rails, file)
+                });
+                let Ok((saved, loaded, resaved, theme, rails, file)) = report else {
+                    std::process::exit(1);
+                };
+                println!("save:  {saved}");
+                println!("load:  {loaded}");
+                println!("save:  {resaved}");
+                println!("theme: {theme}");
+                let theme_ok = !theme.contains("failed");
+                let dock_kept = file.contains(MISSING_PANEL);
+                let rail_kept = file.contains(MISSING_RAIL);
+                let rail_missing = rails.iter().any(|key| key == "ext.notebook");
+                println!(
+                    "kept: dock placeholder {dock_kept}, rail entry {rail_kept}, \
+                     rail placeholder {rail_missing}, rails {rails:?}"
+                );
+                if dock_kept && rail_kept && rail_missing && theme_ok {
+                    println!("selfcheck: ok");
+                    cx.update(|_, cx| cx.quit()).ok();
+                } else {
+                    println!("selfcheck: FAILED");
+                    std::process::exit(1);
+                }
+            })
+            .detach();
+        }
+        workbench
+    }
+
+    /// Lift a pane out of the dock and place it over the workbench.
+    fn float_panel(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let placed = self.floating.update(cx, |layer, cx| {
+            layer.float(
+                key,
+                point(px(320.), px(160.)),
+                size(px(420.), px(320.)),
+                window,
+                cx,
+            )
+        });
+        self.status = if placed {
+            format!("Floating {key}").into()
+        } else {
+            format!("{key} is not floatable").into()
+        };
+        cx.notify();
+    }
+
+    /// Write the layout to the temp directory: the dock, the pinned panels
+    /// and the floating panes, plus one panel no host can provide so the
+    /// placeholder path is exercised.
+    fn save_layout(&mut self, cx: &mut App) {
+        let dock = with_missing_panel(self.area.read(cx).dump(cx));
+        let mut sidebars = self.sidebars.read(cx).save();
+        // ...and one sidebar entry for an extension that is not installed. A
+        // restored layout already carries it, so only a fresh one gets it.
+        if !sidebars.entries.iter().any(|entry| entry.key == MISSING_RAIL) {
+            sidebars
+                .entries
+                .push(SidebarEntry::new(MISSING_RAIL, SideEdge::Right));
+        }
+        let floating = self.floating.read(cx).save();
+        let file = serde_json::json!({
+            "version": 1,
+            "dock": dock,
+            "sidebars": sidebars,
+            "floating": floating,
+        });
+        let path = layout_path();
+        self.status = match std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&file).unwrap_or_default(),
+        ) {
+            Ok(()) => format!(
+                "Saved {} pinned, {} floating, 1 missing panel to {}",
+                sidebars.entries.len(),
+                floating.entries.len(),
+                path.display()
+            )
+            .into(),
+            Err(e) => format!("Save failed: {e}").into(),
+        };
+    }
+
+    /// Read that file back: the dock through the kit's `load`, the pinned
+    /// panels and the floating panes through Lace's own states.
+    fn load_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = layout_path();
+        let value: serde_json::Value =
+            match std::fs::read_to_string(&path).and_then(|text| {
+                serde_json::from_str(&text).map_err(|e| std::io::Error::other(e.to_string()))
+            }) {
+                Ok(value) => value,
+                Err(e) => {
+                    self.status = format!("No layout loaded: {e}").into();
+                    return;
+                }
+            };
+        let dock: DockAreaState = match serde_json::from_value(value["dock"].clone()) {
+            Ok(dock) => dock,
+            Err(e) => {
+                self.status = format!("Layout has no dock state: {e}").into();
+                return;
+            }
+        };
+        let sidebars: SidebarsState =
+            serde_json::from_value(value["sidebars"].clone()).unwrap_or_default();
+        let floating: FloatingPanesState =
+            serde_json::from_value(value["floating"].clone()).unwrap_or_default();
+
+        self.area.update(cx, |area, cx| {
+            area.load(dock, window, cx).ok();
+        });
+        let skin = self.skin.clone();
+        let mut resolve = move |key: &str, window: &mut Window, cx: &mut App| {
+            rebuild(key, &skin, window, cx)
+        };
+        let pinned = self.sidebars.update(cx, |rails, cx| {
+            rails.restore(&sidebars, &mut resolve, window, cx)
+        });
+        let floated =
+            self.floating
+                .update(cx, |layer, cx| layer.restore(&floating, &mut resolve, window, cx));
+        self.status = format!(
+            "Loaded: {} pinned, {} floating, missing [{}]",
+            pinned.restored.len(),
+            floated.restored.len(),
+            pinned
+                .missing
+                .iter()
+                .chain(floated.missing.iter())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+        .into();
+        cx.notify();
+    }
+
+    /// Load a theme file from the temp directory with a set of role
+    /// overrides on top. The first press writes a sample file built from the
+    /// current preset.
+    fn load_theme_json(&mut self, window: &mut Window, cx: &mut App) {
+        let path = std::env::temp_dir().join("lace_theme.json");
+        let json = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+            let sample = skin::theme_json(THEMES[self.theme]);
+            let _ = std::fs::write(&path, &sample);
+            sample
+        });
+        let overrides = match ThemeOverrides::parse(
+            r##"{"accent": "#ff9a00", "border": "#3a3a3a", "tab_bar": "#12141c"}"##,
+        ) {
+            Ok(overrides) => overrides,
+            Err(e) => {
+                self.status = format!("Override file failed: {e}").into();
+                return;
+            }
+        };
+        match skin::apply_theme_json(&json, Some(&overrides), cx) {
+            Ok(published) => {
+                // The widget palette is built from the same spec and tokens,
+                // so lace-widgets follows an imported theme too.
+                lace_widgets::install(
+                    lace_widgets::style::LaceStyle::new(&published.spec, &published.tokens),
+                    cx,
+                );
+                self.skin.set_style(self.preset.style(cx), cx);
+                let corrected = published.report.corrected();
+                self.status = format!(
+                    "{}: {} override(s), {} corrected{}",
+                    published.spec.name,
+                    published.report.applied.len(),
+                    corrected.len(),
+                    if published.report.problems.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            ", problems: {}",
+                            published
+                                .report
+                                .problems
+                                .iter()
+                                .map(|problem| problem.to_string())
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        )
+                    }
+                )
+                .into();
+                window.refresh();
+            }
+            Err(e) => self.status = format!("Theme JSON failed: {e}").into(),
+        }
     }
 
     fn set_theme(&mut self, ix: usize, window: &mut Window, cx: &mut App) {
@@ -1518,6 +1843,7 @@ impl Render for Workbench {
         let theme = self.theme;
         let preset = Preset::ALL.iter().position(|p| *p == self.preset).unwrap_or(0);
         let mode = self.sidebars.read(cx).focus_behavior();
+        let status = self.status.clone();
         let focus = SidebarFocus::ALL.iter().position(|m| *m == mode).unwrap_or(0);
 
         let bar = div()
@@ -1576,12 +1902,40 @@ impl Render for Workbench {
                         b.skin.set_style(b.preset.style(cx), cx);
                     })),
             )
+            .child(div().w(px(16.)))
+            .child(
+                lw::ToolButton::new("wb-save-layout", "Save layout")
+                    .auto_raise()
+                    .on_click(tap(&w, |b: &mut Workbench, _, cx| b.save_layout(cx))),
+            )
+            .child(
+                lw::ToolButton::new("wb-load-layout", "Load layout")
+                    .auto_raise()
+                    .on_click(tap(&w, |b: &mut Workbench, window, cx| b.load_layout(window, cx))),
+            )
+            .child(
+                lw::ToolButton::new("wb-float", "Float Data")
+                    .auto_raise()
+                    .on_click(tap(&w, |b: &mut Workbench, window, cx| {
+                        b.float_panel("data", window, cx)
+                    })),
+            )
+            .child(
+                lw::ToolButton::new("wb-theme-json", "Theme JSON")
+                    .auto_raise()
+                    .on_click(tap(&w, |b: &mut Workbench, window, cx| {
+                        b.load_theme_json(window, cx)
+                    })),
+            )
             .child(div().flex_1())
             .child(
                 div()
+                    .max_w(px(560.))
+                    .text_ellipsis()
+                    .whitespace_nowrap()
                     .text_size(px(style.small_font_size))
                     .text_color(muted(&style))
-                    .child("13 panes · drag tabs, split, pin to the sidebars"),
+                    .child(status),
             );
 
         div()
@@ -1593,13 +1947,121 @@ impl Render for Workbench {
             .text_size(px(style.font_size))
             .font_family("Segoe UI")
             .child(bar)
-            .child(div().flex_1().min_h_0().overflow_hidden().child(self.sidebars.clone()))
+            // The floating panes are placed in this container's coordinates,
+            // so it has to be the positioned ancestor of both.
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.sidebars.clone())
+                    .child(self.floating.clone()),
+            )
     }
 }
+
+/// Where the demo keeps its layout between two runs.
+fn layout_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("lace_workbench_layout.json")
+}
+
+/// Give the saved dock one panel no host can provide: the "extension was
+/// uninstalled" case, which the placeholder has to survive a load and a save.
+fn with_missing_panel(mut dock: DockAreaState) -> DockAreaState {
+    fn first_tabs(state: &mut PanelState) -> Option<&mut PanelState> {
+        if matches!(state.info, PanelInfo::Tabs { .. }) {
+            return Some(state);
+        }
+        state.children.iter_mut().find_map(first_tabs)
+    }
+    fn holds(state: &PanelState, name: &str) -> bool {
+        state.panel_name == name || state.children.iter().any(|child| holds(child, name))
+    }
+    // A loaded layout already carries the entry, and the placeholder keeps it
+    // under its original name: only a fresh layout gets one added.
+    if holds(&dock.center, MISSING_PANEL) {
+        return dock;
+    }
+    if let Some(tabs) = first_tabs(&mut dock.center) {
+        tabs.children.push(PanelState::new(MISSING_PANEL));
+    }
+    dock
+}
+
+/// The demo's deliberately unavailable panel and rail entry: the
+/// "extension was uninstalled" case.
+const MISSING_PANEL: &str = "Uninstalled Notes";
+const MISSING_RAIL: &str = "ext.notebook";
+
+/// A fresh view of the panel `key` names, or `None` for a key this build has
+/// no panel for. The one table both the saves and the registry read.
+fn rebuild(
+    key: &str,
+    skin: &Rc<GeometryDockSkin>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<dyn BasePanelView>> {
+    let view = match key {
+        "explorer" => panel_view(cx.new(|cx| Explorer::new(window, cx))),
+        "search" => panel_view(cx.new(|cx| Search::new(window, cx))),
+        "editor" => panel_view(cx.new(|cx| Editor::new(window, cx))),
+        "controls" => panel_view(cx.new(|cx| Controls::new(window, cx))),
+        "data" => panel_view(cx.new(|cx| Data::new(window, cx))),
+        "layout" => panel_view(cx.new(Layout::new)),
+        "overview" => panel_view(cx.new(Overview::new)),
+        "properties" => panel_view(cx.new(|cx| Properties::new(window, cx))),
+        "appearance" => {
+            let skin = skin.clone();
+            panel_view(cx.new(|cx| Appearance::new(skin, cx)))
+        }
+        "navigation" => panel_view(cx.new(Navigation::new)),
+        "console" => panel_view(cx.new(|cx| Console::new(window, cx))),
+        "problems" => panel_view(cx.new(Problems::new)),
+        "mixer" => panel_view(cx.new(Mixer::new)),
+        _ => return None,
+    };
+    Some(view)
+}
+
+/// Register a builder per pane type, so `DockArea::load` can rebuild the
+/// panels a saved layout names. A name with no builder becomes Lace's
+/// placeholder instead, which is the point: the entry is kept.
+fn register_panels(skin: Rc<GeometryDockSkin>, cx: &mut App) {
+    for (key, name) in KEY_TO_PANEL {
+        let skin = skin.clone();
+        register_panel(cx, name, move |_, window, cx| {
+            rebuild(key, &skin, window, cx).unwrap_or_else(|| {
+                panel_view(cx.new(|cx| {
+                    lace_gpui::placeholder::MissingPanel::for_key(name, cx)
+                }))
+            })
+        });
+    }
+}
+
+/// The panel name each key saves under: `Panel::panel_name` on one side, the
+/// host's key on the other.
+const KEY_TO_PANEL: [(&str, &str); 13] = [
+    ("explorer", "Explorer"),
+    ("search", "Search"),
+    ("editor", "Editor"),
+    ("controls", "Controls"),
+    ("data", "Data"),
+    ("layout", "Layout"),
+    ("overview", "Overview"),
+    ("properties", "Properties"),
+    ("appearance", "Appearance"),
+    ("navigation", "Navigation"),
+    ("console", "Console"),
+    ("problems", "Problems"),
+    ("mixer", "Mixer"),
+];
 
 fn main() {
     let theme = std::env::args()
         .nth(1)
+        .filter(|arg| !arg.starts_with("--"))
         .and_then(|name| THEMES.iter().position(|t| t.name == name))
         .or_else(|| THEMES.iter().position(|t| t.name == "violet_haze"))
         .unwrap_or(0);

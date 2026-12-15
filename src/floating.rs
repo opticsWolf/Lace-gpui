@@ -18,19 +18,31 @@
 //! of its pixels: gpui has no way to capture an element as an image, and a
 //! second render costs one more layout of the pane while the drag lasts. The
 //! copy gets its own element state, so it opens scrolled to the top.
+//!
+//! A pane can also *stay* out of the dock: [`FloatingLayer`] draws the panes
+//! a host has lifted out, and [`FloatingPanesState`] is the half of a saved
+//! layout that [`DockAreaState`](gpui_kit::base::dock::DockAreaState) cannot
+//! describe, because a floating pane is not in the dock. Panes are named by
+//! the host's key — a `PanelId` does not survive the process — and an entry
+//! whose panel is gone keeps its place as a [`crate::placeholder`], so saving
+//! again does not throw the layout away.
 
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
-use gpui_kit::base::dock::{DropIndicator, NodeId, PanelView};
+use gpui_kit::base::dock::{
+    DockArea, DockPlacement, DropIndicator, NodeId, Panel as BasePanel, PanelId, PanelView,
+};
 use gpui_kit::base::Placement;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::gpui::{
-    div, point, prelude::FluentBuilder as _, px, AnyElement, App, Bounds, Context, Global, Hsla,
-    IntoElement, ParentElement as _, Pixels, Point, Render, Size, Styled as _, Window,
+    div, point, prelude::FluentBuilder as _, px, AnyElement, App, Bounds, Context, Entity, Global,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
+    SharedString, Size, Styled as _, Window,
 };
 
-use crate::edge_tabs::{panel_title, TabEdgeStyle};
+use crate::edge_tabs::{chrome_button, panel_title, TabEdgeStyle, TITLE_BUTTON, TITLE_BUTTON_GAP};
 use crate::engine::TabIndicator;
+use crate::sidebar::{PanelResolver, RestoreReport};
 
 /// The drop overlay colours of the installed theme: Lace's `OVERLAY`
 /// category. [`crate::skin`] installs it with every theme.
@@ -217,6 +229,545 @@ impl Render for FloatingPane {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Panes that stay out
+// ---------------------------------------------------------------------------
+
+/// The smallest a floating pane goes when a saved size is restored: a pane
+/// too small to hold its title bar could not be brought back.
+const MIN_FLOAT: Size<Pixels> = Size {
+    width: px(160.),
+    height: px(120.),
+};
+
+/// One panel afloat, as a saved layout names it.
+///
+/// Named by the host's key, never by a `PanelId`: the layout file outlives
+/// the entity.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FloatingPaneState {
+    pub key: String,
+    /// The pane's top-left corner, in the coordinates of the container the
+    /// layer is rendered in.
+    pub position: Point<Pixels>,
+    pub size: Size<Pixels>,
+}
+
+impl FloatingPaneState {
+    pub fn new(key: impl Into<String>, position: Point<Pixels>, size: Size<Pixels>) -> Self {
+        Self {
+            key: key.into(),
+            position,
+            size,
+        }
+    }
+}
+
+/// The panes that are out of the dock — the half of a layout
+/// [`DockAreaState`](gpui_kit::base::dock::DockAreaState) cannot describe.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FloatingPanesState {
+    /// Matches the dock state's version, so a host can version them together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<usize>,
+    pub entries: Vec<FloatingPaneState>,
+}
+
+impl FloatingPanesState {
+    pub fn new(entries: Vec<FloatingPaneState>) -> Self {
+        Self {
+            version: None,
+            entries,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The entry a key names.
+    pub fn get(&self, key: &str) -> Option<&FloatingPaneState> {
+        self.entries.iter().find(|entry| entry.key == key)
+    }
+
+    /// Split the saved entries into the ones the host can provide now and the
+    /// ones it cannot, keeping their order in both.
+    pub fn partition(
+        &self,
+        available: impl Fn(&str) -> bool,
+    ) -> (Vec<FloatingPaneState>, Vec<FloatingPaneState>) {
+        let mut provided = Vec::new();
+        let mut missing = Vec::new();
+        for entry in &self.entries {
+            if available(&entry.key) {
+                provided.push(entry.clone());
+            } else {
+                missing.push(entry.clone());
+            }
+        }
+        (provided, missing)
+    }
+}
+
+/// One pane as [`FloatingLayer::save`] sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaneEntry {
+    pub key: String,
+    pub position: Point<Pixels>,
+    pub size: Size<Pixels>,
+}
+
+/// Assemble a [`FloatingPanesState`] from what the layer holds.
+///
+/// Pure, and separate from [`FloatingLayer::save`] for that reason: the
+/// assembly is where entries get lost, so it is the part worth testing
+/// without a window. Entries a restore could not provide are appended
+/// unchanged, so the layout keeps waiting for them.
+pub fn floating_panes_state(
+    panes: &[PaneEntry],
+    missing: &[FloatingPaneState],
+) -> FloatingPanesState {
+    let mut entries: Vec<FloatingPaneState> = panes
+        .iter()
+        .map(|pane| FloatingPaneState {
+            key: pane.key.clone(),
+            position: pane.position,
+            size: pane.size,
+        })
+        .collect();
+    entries.extend(missing.iter().cloned());
+    FloatingPanesState {
+        version: None,
+        entries,
+    }
+}
+
+/// How a panel leaves the dock: `DockArea::remove_panel` needs the concrete
+/// entity, so it is captured when the panel is offered to the layer.
+type Remover = Rc<dyn Fn(&mut DockArea, &mut Window, &mut Context<DockArea>)>;
+
+/// A panel the host allows to float.
+struct Floatable {
+    id: PanelId,
+    remove: Remover,
+}
+
+/// A pane currently out of the dock.
+struct Afloat {
+    key: String,
+    id: PanelId,
+    view: Arc<dyn PanelView>,
+    position: Point<Pixels>,
+    size: Size<Pixels>,
+}
+
+/// The panes lifted out of the dock, drawn over it.
+///
+/// Render this inside the positioned container that holds the dock (the same
+/// one [`crate::sidebar::Sidebars`] goes in): each pane is placed in that
+/// container's coordinates, and the layer itself takes no room and no pointer
+/// input of its own.
+///
+/// A pane is out of the dock, not a second copy of it: [`FloatingLayer::float`]
+/// removes the panel from the [`DockArea`] first, and [`FloatingLayer::dock`]
+/// puts it back.
+pub struct FloatingLayer {
+    area: Entity<DockArea>,
+    /// The panels the host offers, by key.
+    floatable: HashMap<String, Floatable>,
+    /// The panes that are out, in the order they were lifted.
+    panes: Vec<Afloat>,
+    /// Saved entries whose panel this build does not have.
+    missing: Vec<FloatingPaneState>,
+}
+
+impl FloatingLayer {
+    /// A layer over `area`. Nothing floats until [`FloatingLayer::float`] or
+    /// [`FloatingLayer::restore`] says so.
+    pub fn new(area: Entity<DockArea>) -> Self {
+        Self {
+            area,
+            floatable: HashMap::new(),
+            panes: Vec::new(),
+            missing: Vec::new(),
+        }
+    }
+
+    /// Allow `panel` to float under `key`.
+    pub fn floatable<P: BasePanel>(&mut self, panel: &Entity<P>, key: impl Into<String>) {
+        let weak = panel.downgrade();
+        let remove: Remover = Rc::new(move |area, window, cx| {
+            if let Some(panel) = weak.upgrade() {
+                area.remove_panel(panel, window, cx);
+            }
+        });
+        self.floatable.insert(
+            key.into(),
+            Floatable {
+                id: PanelId::from(panel.entity_id()),
+                remove,
+            },
+        );
+    }
+
+    /// Whether `key` is afloat.
+    pub fn is_floating(&self, key: &str) -> bool {
+        self.panes.iter().any(|pane| pane.key == key)
+    }
+
+    /// The keys afloat, in the order they were lifted.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.panes.iter().map(|pane| pane.key.as_str())
+    }
+
+    /// Lift `key` out of the dock and place it at `position`, `size`.
+    ///
+    /// `false` when the host never offered that key through
+    /// [`FloatingLayer::floatable`]. A pane already out only moves.
+    pub fn float(
+        &mut self,
+        key: &str,
+        position: Point<Pixels>,
+        size: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(pane) = self.panes.iter_mut().find(|pane| pane.key == key) {
+            pane.position = position;
+            pane.size = size;
+            cx.notify();
+            return true;
+        }
+        let Some(floatable) = self.floatable.get(key) else {
+            return false;
+        };
+        let (id, remove) = (floatable.id, floatable.remove.clone());
+        // The view the dock holds for it, so the two never disagree about
+        // which panel the key names.
+        let Some(view) = self.area.read(cx).panel(id).cloned() else {
+            return false;
+        };
+        self.area.update(cx, |area, cx| remove(area, window, cx));
+        self.place(key.to_owned(), id, view, position, size);
+        cx.notify();
+        true
+    }
+
+    /// Afloat a view the host owns, under `key`.
+    ///
+    /// For a pane a saved layout names but the dock does not hold: the pane
+    /// was out when the layout was saved, so there is nothing to remove. A
+    /// host that rebuilt the layout with `DockArea::load` has no handle for
+    /// the panels the registry built, which is what this is for.
+    pub fn float_view(
+        &mut self,
+        key: impl Into<String>,
+        view: Arc<dyn PanelView>,
+        position: Point<Pixels>,
+        size: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let id = view.panel_id(cx);
+        self.place(key.into(), id, view, position, size);
+        cx.notify();
+        true
+    }
+
+    /// Put a pane where the layout says it goes, or move the one that is
+    /// already out.
+    fn place(
+        &mut self,
+        key: String,
+        id: PanelId,
+        view: Arc<dyn PanelView>,
+        position: Point<Pixels>,
+        size: Size<Pixels>,
+    ) {
+        if let Some(pane) = self.panes.iter_mut().find(|pane| pane.key == key) {
+            pane.position = position;
+            pane.size = size;
+            return;
+        }
+        self.panes.push(Afloat {
+            key,
+            id,
+            view,
+            position,
+            size,
+        });
+    }
+
+    /// Put a floating pane back into the dock's centre.
+    pub fn dock(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.panes.iter().position(|pane| pane.key == key) else {
+            return false;
+        };
+        let pane = self.panes.remove(ix);
+        self.area.update(cx, |area, cx| {
+            area.add_panel_view(pane.view.clone(), DockPlacement::Center, None, window, cx);
+            area.select_panel(pane.id, window, cx);
+        });
+        cx.notify();
+        true
+    }
+
+    /// The panes as a saved state, missing entries included so they survive
+    /// another save.
+    pub fn save(&self) -> FloatingPanesState {
+        let panes: Vec<PaneEntry> = self
+            .panes
+            .iter()
+            .map(|pane| PaneEntry {
+                key: pane.key.clone(),
+                position: pane.position,
+                size: pane.size,
+            })
+            .collect();
+        floating_panes_state(&panes, &self.missing)
+    }
+
+    /// The entries a restore could not provide.
+    pub fn missing(&self) -> &[FloatingPaneState] {
+        &self.missing
+    }
+
+    /// Float the saved entries the host offers, and keep the rest as missing
+    /// entries.
+    ///
+    /// A restored pane is taken out of the dock, so a layout that also
+    /// restored it there does not show it twice. A pane already afloat only
+    /// moves to its saved place.
+    pub fn restore(
+        &mut self,
+        state: &FloatingPanesState,
+        resolve: &mut PanelResolver<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RestoreReport {
+        let mut report = RestoreReport::default();
+        self.missing.clear();
+        for entry in &state.entries {
+            let size = Size {
+                width: entry.size.width.max(MIN_FLOAT.width),
+                height: entry.size.height.max(MIN_FLOAT.height),
+            };
+            let already = self.is_floating(&entry.key);
+            // A panel the dock holds now comes out of it; one it does not is
+            // a pane the host rebuilds, since a saved layout that also
+            // restored the dock has no handle for it.
+            let restored = self.float(&entry.key, entry.position, size, window, cx)
+                || resolve(&entry.key, window, cx).is_some_and(|view| {
+                    self.float_view(entry.key.clone(), view, entry.position, size, cx)
+                });
+            if !restored {
+                // Kept in place: a layout missing one pane is still the
+                // layout, and the entry comes back when the panel does.
+                self.missing.push(FloatingPaneState {
+                    size,
+                    ..entry.clone()
+                });
+                report.missing.push(entry.key.clone());
+            } else if already {
+                report.skipped.push(entry.key.clone());
+            } else {
+                report.restored.push(entry.key.clone());
+            }
+        }
+        cx.notify();
+        report
+    }
+
+    /// Drop a missing entry.
+    pub fn forget_missing(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.missing.retain(|entry| entry.key != key);
+        cx.notify();
+    }
+
+    /// Float the panel behind a missing entry, once the host offers it.
+    pub fn replace_missing(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ix) = self.missing.iter().position(|entry| entry.key == key) else {
+            return false;
+        };
+        let entry = self.missing.remove(ix);
+        self.float(&entry.key, entry.position, entry.size, window, cx)
+    }
+
+    /// A missing entry's card: the same frame as a floating pane, holding the
+    /// placeholder and the key the layout is waiting for.
+    fn missing_card(
+        &self,
+        entry: &FloatingPaneState,
+        strip: Pixels,
+        radius: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (bg, bar, border, text) = (
+            theme.colors.background,
+            theme.colors.tab_bar,
+            theme.colors.drag_border,
+            theme.colors.foreground,
+        );
+        let key = entry.key.clone();
+        let title = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(strip)
+            .pl(px(10.))
+            .pr(px(6.))
+            .gap(TITLE_BUTTON_GAP)
+            .bg(bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_sm()
+                    .text_color(text)
+                    .child(key.clone()),
+            )
+            .child(
+                chrome_button(
+                    "lace-floating-forget",
+                    crate::dock_icons::DockIcon::Close,
+                    TITLE_BUTTON,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.forget_missing(&key.clone(), cx);
+                })),
+            );
+        div()
+            .id(SharedString::from(format!("lace-floating-missing:{}", entry.key)))
+            .absolute()
+            .left(entry.position.x)
+            .top(entry.position.y)
+            .w(entry.size.width)
+            .h(entry.size.height)
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .occlude()
+            .rounded(radius)
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .child(title)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(crate::placeholder::missing_panel_view(
+                        entry.key.clone(),
+                        "The saved layout keeps this pane ready for it.",
+                        cx,
+                    )),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for FloatingLayer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let edges = TabEdgeStyle::current(cx);
+        let radius = edges.frame_radius.max(px(0.));
+        let strip = if edges.height > px(0.) {
+            edges.height
+        } else {
+            px(32.)
+        };
+        let theme = cx.theme();
+        let (bg, bar, border, text) = (
+            theme.colors.background,
+            theme.colors.tab_bar,
+            theme.colors.drag_border,
+            theme.colors.foreground,
+        );
+
+        let cards: Vec<AnyElement> = self
+            .panes
+            .iter()
+            .map(|pane| {
+                let key = pane.key.clone();
+                let title = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(strip)
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .gap(TITLE_BUTTON_GAP)
+                    .bg(bar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_sm()
+                            .text_color(text)
+                            .child(key.clone()),
+                    )
+                    .child(
+                        chrome_button(
+                            "lace-floating-dock",
+                            crate::dock_icons::DockIcon::Dock,
+                            TITLE_BUTTON,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.dock(&key.clone(), window, cx);
+                        })),
+                    );
+                div()
+                    .id(SharedString::from(format!("lace-floating:{}", pane.key)))
+                    .absolute()
+                    .left(pane.position.x)
+                    .top(pane.position.y)
+                    .w(pane.size.width)
+                    .h(pane.size.height)
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .occlude()
+                    .rounded(radius)
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .shadow_lg()
+                    .child(title)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(pane.view.view()),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let missing: Vec<AnyElement> = self
+            .missing
+            .iter()
+            .map(|entry| self.missing_card(entry, strip, radius, cx))
+            .collect();
+
+        // No size of its own: the panes are placed in the coordinates of the
+        // positioned container this layer is rendered in.
+        div().children(cards).children(missing)
+    }
+}
+
 /// One of the five drop targets on Lace's overlay cross.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Area {
@@ -354,6 +905,68 @@ pub fn drop_overlay(indicator: DropIndicator, cx: &App) -> AnyElement {
 mod tests {
     use super::*;
     use gpui_kit::gpui::size;
+
+    #[test]
+    fn a_floating_state_survives_json() {
+        let state = FloatingPanesState {
+            version: Some(2),
+            entries: vec![FloatingPaneState::new("notes", point(px(40.), px(80.)), size(px(360.), px(260.)))],
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        assert_eq!(serde_json::from_str::<FloatingPanesState>(&json).unwrap(), state);
+        // A hand-written file, with nothing but what it needs.
+        let hand = r#"{"entries":[{"key":"notes","position":{"x":10,"y":20},"size":{"width":300,"height":200}}]}"#;
+        assert_eq!(
+            serde_json::from_str::<FloatingPanesState>(hand).unwrap(),
+            FloatingPanesState::new(vec![FloatingPaneState::new(
+                "notes",
+                point(px(10.), px(20.)),
+                size(px(300.), px(200.))
+            )])
+        );
+    }
+
+    #[test]
+    fn save_writes_panes_by_key_and_keeps_missing_entries() {
+        let panes = [PaneEntry {
+            key: "console".into(),
+            position: point(px(120.), px(90.)),
+            size: size(px(420.), px(300.)),
+        }];
+        let missing = [FloatingPaneState::new(
+            "ext.terminal",
+            point(px(10.), px(10.)),
+            size(px(200.), px(150.)),
+        )];
+        let state = floating_panes_state(&panes, &missing);
+        assert_eq!(state.len(), 2);
+        assert_eq!(state.entries[0].key, "console");
+        assert_eq!(state.get("ext.terminal"), Some(&missing[0]));
+    }
+
+    #[test]
+    fn a_restore_with_a_missing_pane_keeps_its_entry_through_save() {
+        let saved = FloatingPanesState::new(vec![
+            FloatingPaneState::new("console", point(px(120.), px(90.)), size(px(420.), px(300.))),
+            FloatingPaneState::new("ext.terminal", point(px(10.), px(10.)), size(px(200.), px(150.))),
+        ]);
+        // What FloatingLayer::restore does with a key the host never offered:
+        // float what it can, keep the rest.
+        let (provided, missing) = saved.partition(|key| key != "ext.terminal");
+        assert_eq!(provided.len(), 1);
+        assert_eq!(missing.len(), 1);
+        let panes: Vec<PaneEntry> = provided
+            .iter()
+            .map(|entry| PaneEntry {
+                key: entry.key.clone(),
+                position: entry.position,
+                size: entry.size,
+            })
+            .collect();
+        let saved_again = floating_panes_state(&panes, &missing);
+        assert_eq!(saved_again, saved);
+        assert!(serde_json::to_string(&saved_again).unwrap().contains("ext.terminal"));
+    }
 
     #[test]
     fn the_cross_centres_on_the_region() {
