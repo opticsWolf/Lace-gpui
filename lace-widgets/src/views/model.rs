@@ -240,7 +240,8 @@ pub struct ItemModel {
     revision: u64,
     lazy: Option<Lazy>,
     lazy_children: BTreeMap<NodeId, LazyChildren>,
-    sort_order: Option<(usize, bool)>,
+    /// Sort keys in priority order: `(column, ascending)`. Empty: unsorted.
+    sort_order: Vec<(usize, bool)>,
 }
 
 impl EventEmitter<ModelEvent> for ItemModel {}
@@ -549,10 +550,11 @@ impl ItemModel {
                 parent = self.node(p).and_then(|n| n.parent);
             }
         }
-        if let Some(order) = self.sort_order {
-            self.sort_children(id, order);
+        if !self.sort_order.is_empty() {
+            let order = self.sort_order.clone();
+            self.sort_children(id, &order);
             while let Some(child) = children.pop() {
-                self.sort_children(child, order);
+                self.sort_children(child, &order);
                 children.extend_from_slice(self.children(Some(child)));
             }
         }
@@ -699,32 +701,52 @@ impl ItemModel {
 
     /// Sort every level by `column`, stably (a lazy table: never).
     pub fn sort(&mut self, column: usize, ascending: bool) {
-        if self.lazy.is_some() {
+        self.sort_by(&[(column, ascending)]);
+    }
+
+    /// Sort by several columns: `keys` in priority order, each
+    /// `(column, ascending)`; later keys break ties of earlier ones. The sort
+    /// is stable, so rows equal on every key keep their order. An empty
+    /// `keys` leaves the rows where they are and stops sorting new ones. A
+    /// lazy table's rows belong to its owner, which sorts them itself (see
+    /// [`ModelEvent::Sorted`] and [`Self::sort_keys`]).
+    pub fn sort_by(&mut self, keys: &[(usize, bool)]) {
+        self.sort_order = keys.to_vec();
+        if self.lazy.is_some() || keys.is_empty() {
             return;
         }
-        let order = (column, ascending);
-        self.sort_order = Some(order);
         let mut roots = std::mem::take(&mut self.roots);
-        self.sort_ids(&mut roots, order);
+        self.sort_ids(&mut roots, keys);
         self.roots = roots;
         for i in 0..self.nodes.len() {
-            self.sort_children(i, order);
+            self.sort_children(i, keys);
         }
         self.touch();
     }
 
-    fn sort_children(&mut self, id: NodeId, order: (usize, bool)) {
+    /// The sort keys in priority order, `(column, ascending)`; empty when
+    /// unsorted.
+    pub fn sort_keys(&self) -> &[(usize, bool)] {
+        &self.sort_order
+    }
+
+    fn sort_children(&mut self, id: NodeId, keys: &[(usize, bool)]) {
         let Some(mut kids) = self.node_mut(id).map(|n| std::mem::take(&mut n.children)) else { return };
-        self.sort_ids(&mut kids, order);
+        self.sort_ids(&mut kids, keys);
         if let Some(n) = self.node_mut(id) {
             n.children = kids;
         }
     }
 
-    fn sort_ids(&self, ids: &mut [NodeId], (column, ascending): (usize, bool)) {
+    fn sort_ids(&self, ids: &mut [NodeId], keys: &[(usize, bool)]) {
         ids.sort_by(|&a, &b| {
-            let order = self.value(a, column).compare(&self.value(b, column));
-            if ascending { order } else { order.reverse() }
+            keys.iter()
+                .map(|&(column, ascending)| {
+                    let order = self.value(a, column).compare(&self.value(b, column));
+                    if ascending { order } else { order.reverse() }
+                })
+                .find(|o| o.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal)
         });
     }
 
@@ -843,6 +865,26 @@ mod tests {
         assert_eq!(m.children(Some(src)), &[kids[2], kids[0], kids[1]]);
         m.sort(0, true);
         assert_eq!(m.children(Some(src)), &[kids[1], kids[0], kids[2]]);
+    }
+
+    #[test]
+    fn sort_by_breaks_ties_with_later_keys() {
+        let mut m = ItemModel::table(["Type", "Size"], [
+            vec![Value::from("b"), Value::from(2)],
+            vec![Value::from("a"), Value::from(9)],
+            vec![Value::from("b"), Value::from(1)],
+            vec![Value::from("a"), Value::from(3)],
+        ]);
+        let ids = m.roots().to_vec();
+        m.sort_by(&[(0, true), (1, false)]);
+        assert_eq!(m.roots(), &[ids[1], ids[3], ids[0], ids[2]]);
+        assert_eq!(m.sort_keys(), &[(0, true), (1, false)]);
+        m.sort_by(&[(0, false), (1, true)]);
+        assert_eq!(m.roots(), &[ids[2], ids[0], ids[3], ids[1]]);
+        // No keys: rows stay put, and sorting stops.
+        m.sort_by(&[]);
+        assert_eq!(m.roots(), &[ids[2], ids[0], ids[3], ids[1]]);
+        assert!(m.sort_keys().is_empty());
     }
 
     #[test]

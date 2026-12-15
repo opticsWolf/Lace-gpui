@@ -400,6 +400,24 @@ struct VisibleRange {
     columns: Range<usize>,
 }
 
+/// The sort keys after a click on column `c`'s header, and that column's
+/// new direction. A plain click sorts by `c` alone, flipping it when it
+/// already leads ascending; a shift-click adds `c` as the lowest-priority key,
+/// or flips it in place when it is already a key.
+fn next_sort(keys: &mut Vec<(usize, bool)>, c: usize, add: bool) -> (usize, bool) {
+    if add {
+        if let Some(key) = keys.iter_mut().find(|(sc, _)| *sc == c) {
+            key.1 = !key.1;
+            return *key;
+        }
+        keys.push((c, true));
+        return (c, true);
+    }
+    let asc = !matches!(keys.first(), Some(&(sc, true)) if sc == c);
+    *keys = vec![(c, asc)];
+    (c, asc)
+}
+
 fn visible_range_change(last: &mut Option<VisibleRange>, next: VisibleRange) -> Option<ViewEvent> {
     if last.as_ref() == Some(&next) {
         return None;
@@ -489,7 +507,8 @@ pub struct ItemView {
     current: Option<NodeId>,
     anchor: Option<usize>,
     selection_mode: SelectionMode,
-    sort: Option<(usize, bool)>,
+    /// Sort keys in priority order, `(column, ascending)`.
+    sort: Vec<(usize, bool)>,
     sorting: bool,
     scroll: UniformListScrollHandle,
     hscroll: f32,
@@ -541,7 +560,7 @@ impl ItemView {
             current: None,
             anchor: None,
             selection_mode: SelectionMode::Single,
-            sort: None,
+            sort: Vec::new(),
             sorting: false,
             scroll: UniformListScrollHandle::new(),
             hscroll: 0.0,
@@ -615,6 +634,13 @@ impl ItemView {
     pub fn sorting(mut self, on: bool) -> Self {
         self.sorting = on;
         self
+    }
+
+    /// The sort keys in priority order, `(column, ascending)`. Shift-click a
+    /// header to add a secondary key; a lazy table's owner sorts by these
+    /// when it sees [`ModelEvent::Sorted`].
+    pub fn sort_keys(&self) -> &[(usize, bool)] {
+        &self.sort
     }
 
     /// A row's drawn height: the set one at the style's font scale.
@@ -1685,10 +1711,16 @@ impl ItemView {
             let ix = Interaction::new(sid.clone(), window, cx);
             let mut s = ix.state(window, cx);
             s.hovered &= self.sorting;
-            let sort = self.sort.filter(|(sc, _)| *sc == c).map(|(_, asc)| if asc { Sort::Ascending } else { Sort::Descending });
+            let key = self.sort.iter().position(|(sc, _)| *sc == c);
+            let sort = key.map(|k| if self.sort[k].1 { Sort::Ascending } else { Sort::Descending });
+            // With several keys, number each sorted header by its priority.
+            let rank = key.filter(|_| self.sort.len() > 1).map(|k| k + 1);
             let title = self.model.read(cx).headers().get(c).cloned().unwrap_or_default();
             let resizable = matches!(self.column_spec(c).resize, Resize::Interactive(_));
             let section = header_section(style, s, title, sort)
+                .when_some(rank, |d, rank| {
+                    d.child(div().flex_none().text_size(px(style.font_size * 0.75)).child(rank.to_string()))
+                })
                 .id(sid)
                 .when(self.mode == Mode::Table, |d| d.role(Role::ColumnHeader).aria_column_index(c))
                 .w(px(w))
@@ -1702,10 +1734,10 @@ impl ItemView {
                                 return;
                             }
                         }
-                        let asc = !matches!(this.sort, Some((sc, true)) if sc == c);
-                        this.sort = Some((c, asc));
+                        let (c, asc) = next_sort(&mut this.sort, c, ev.modifiers().shift);
+                        let keys = this.sort.clone();
                         this.model.update(cx, |m, cx| {
-                            m.sort(c, asc);
+                            m.sort_by(&keys);
                             cx.emit(ModelEvent::Sorted { column: c, ascending: asc });
                             cx.notify();
                         });
@@ -2003,6 +2035,23 @@ mod tests {
         let all_pinned = ColumnLayout::new(&edges, 500., |_| Some(Pin::Right));
         assert!(all_pinned.rendered(&edges, 0.).is_empty());
         assert_eq!(all_pinned.scroll_max, 0.);
+    }
+
+    #[test]
+    fn header_clicks_build_sort_keys() {
+        let mut keys = Vec::new();
+        // Plain clicks: one key, flipped when it already leads ascending.
+        assert_eq!(next_sort(&mut keys, 2, false), (2, true));
+        assert_eq!(next_sort(&mut keys, 2, false), (2, false));
+        assert_eq!(next_sort(&mut keys, 2, false), (2, true));
+        // Shift adds keys in order, and flips an existing one in place.
+        assert_eq!(next_sort(&mut keys, 0, true), (0, true));
+        assert_eq!(next_sort(&mut keys, 5, true), (5, true));
+        assert_eq!(next_sort(&mut keys, 0, true), (0, false));
+        assert_eq!(keys, vec![(2, true), (0, false), (5, true)]);
+        // A plain click on any column starts over with that column alone.
+        assert_eq!(next_sort(&mut keys, 0, false), (0, true));
+        assert_eq!(keys, vec![(0, true)]);
     }
 
     #[test]
