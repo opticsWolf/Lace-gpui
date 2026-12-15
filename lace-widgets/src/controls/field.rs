@@ -934,10 +934,10 @@ mod tests {
     #[test]
     fn a_value_is_kept_in_range_and_rounded_as_shown() {
         let s = spec(0.0, 10.0, 2);
-        assert_eq!(s.fit(3.14159), 3.14);
+        assert_eq!(s.fit(3.27648), 3.28);
         assert_eq!(s.fit(-1.0), 0.0);
         assert_eq!(s.fit(12.0), 10.0);
-        assert_eq!(s.text(3.14159), "3.14");
+        assert_eq!(s.text(3.27648), "3.28");
         let ints = spec(-5.0, 5.0, 0);
         assert_eq!(ints.fit(2.6), 3.0, "an int spin box rounds");
         assert_eq!(ints.text(3.0), "3");
