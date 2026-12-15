@@ -42,6 +42,7 @@ pub const BASIC_CLASSIC: ThemeSpec = ThemeSpec {
     outline_strength: 0.08,
     focus_width: 2.0,
     title_height: 30.0,
+    tab_indicator_width: 1.5,
     ..ThemeSpec::DEFAULT
 };
 
@@ -377,7 +378,7 @@ pub const BASIC_NEO: ThemeSpec = ThemeSpec {
     border_width: 2.0,
     sidebar_tab_outline: 2.0,
     title_height: 32.0,
-    title_rule: 1.0,
+    title_rule: 1.5,
     tab_indicator_width: 1.5,
     ..ThemeSpec::DEFAULT
 };

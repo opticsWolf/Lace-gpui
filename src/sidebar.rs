@@ -55,6 +55,18 @@ const MIN_CENTER_GAP: Pixels = px(50.);
 const GRIP: Pixels = px(6.);
 /// Space between a rail and its overlay, and around a maximized one.
 const INSET: Pixels = px(2.);
+/// The space a centred tab leaves between itself and its rail's edge.
+const RAIL_SLACK: Pixels = px(1.);
+
+/// The dock's live spacing, for placing the slide-out panel like a pane.
+#[derive(Clone, Copy)]
+struct DockSpacing {
+    dock: crate::geometry::DockGeometryStyle,
+    /// Inset along the rail (top/bottom for side rails): the dock's outer inset.
+    lead: Pixels,
+    /// Inset from the rail: the same padding the dock frame keeps there.
+    side: Pixels,
+}
 /// Lace's sidebar and side-panel title font: 10pt.
 const TEXT_SIZE: Pixels = px(13.33);
 
@@ -214,6 +226,12 @@ pub struct Sidebars {
     /// The panel that just closed while `restore` waits for the next render,
     /// which has the window to move focus.
     closed_focus: Option<FocusHandle>,
+    /// Overrides the theme's panel corner radius (e.g. square for a
+    /// minimal dock). `None` follows the theme.
+    panel_radius: Option<Pixels>,
+    /// The dock's live style and frame padding, so rails line up with it.
+    dock_style: Rc<std::cell::RefCell<crate::geometry::DockGeometryStyle>>,
+    rail_padding: crate::geometry::RailPadding,
 }
 
 /// How a sidebar panel takes keyboard focus when it slides out (Lace's
@@ -245,7 +263,10 @@ impl Sidebars {
     /// Wrap `area` and install the pin button on `skin`.
     pub fn new(area: Entity<DockArea>, skin: &GeometryDockSkin, cx: &mut Context<Self>) -> Self {
         skin.set_pin_target(Some(Rc::new(SidebarPin(cx.weak_entity()))), cx);
+        let (dock_style, rail_padding, _) = skin.rail_link();
         Self {
+            dock_style,
+            rail_padding,
             area,
             pinnable: HashMap::new(),
             pinned: Vec::new(),
@@ -262,7 +283,15 @@ impl Sidebars {
             focus_mode: SidebarFocus::default(),
             restore: None,
             closed_focus: None,
+            panel_radius: None,
         }
+    }
+
+    /// Override the slide-out panel's corner radius; `None` follows the
+    /// theme. Use it to match a dock style with its own `panel_radius`.
+    pub fn set_panel_radius(&mut self, radius: Option<Pixels>, cx: &mut Context<Self>) {
+        self.panel_radius = radius;
+        cx.notify();
     }
 
     fn on_dock_event(
@@ -631,7 +660,14 @@ impl Sidebars {
         cx.notify();
     }
 
-    fn rail(&self, edge: SideEdge, style: SidebarStyle, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn rail(
+        &self,
+        edge: SideEdge,
+        style: SidebarStyle,
+        lead: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let tabs: Vec<AnyElement> = self
             .pinned
             .iter()
@@ -654,9 +690,10 @@ impl Sidebars {
                 }
             }));
         let rail = if edge.vertical() {
-            rail.w(style.rail).h_full().flex_col().items_center().py(INSET)
+            // The first tab starts where the panes do (the dock's outer inset).
+            rail.w(style.rail).h_full().flex_col().items_center().pt(lead).pb(INSET)
         } else {
-            rail.h(style.rail).w_full().flex_row().items_center().px(INSET)
+            rail.h(style.rail).w_full().flex_row().items_center().pl(lead).pr(INSET)
         };
         Some(rail.children(tabs).into_any_element())
     }
@@ -721,21 +758,25 @@ impl Sidebars {
             .justify_center()
             .gap(px(8.))
             .when(active, |this| this.bg(style.tab_bg_active))
-            .when(!active, |this| {
-                this.hover(|s| {
-                    s.bg(linear_gradient(
-                        90.,
-                        linear_color_stop(style.tab_bg_hover, 0.),
-                        linear_color_stop(style.tab_bg_hover_end, 1.),
-                    ))
-                })
-            })
             .when(style.outline > px(0.), |this| {
                 this.border(style.outline)
                     .border_color(outline.unwrap_or(gpui_kit::gpui::transparent_black()))
-                    .when_some(hover_outline.filter(|_| !active), |this, color| {
-                        this.hover(move |s| s.border_color(color))
-                    })
+            })
+            // GPUI allows a single hover style per element, so the hover fill
+            // and the hover outline are set in one call.
+            .when(!active, |this| {
+                let hover_border = hover_outline.filter(|_| style.outline > px(0.));
+                this.hover(move |s| {
+                    let s = s.bg(linear_gradient(
+                        90.,
+                        linear_color_stop(style.tab_bg_hover, 0.),
+                        linear_color_stop(style.tab_bg_hover_end, 1.),
+                    ));
+                    match hover_border {
+                        Some(color) => s.border_color(color),
+                        None => s,
+                    }
+                })
             });
         tab = if edge.vertical() {
             tab.w(thickness).flex_col().py(px(11.))
@@ -770,12 +811,23 @@ impl Sidebars {
             .into_any_element()
     }
 
-    fn overlay(&self, style: SidebarStyle, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn overlay(
+        &self,
+        style: SidebarStyle,
+        spacing: DockSpacing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let pinned = self.open_pinned()?;
         let id = pinned.id;
         let edge = pinned.edge;
         let extent = self.extent(pinned);
         let focused = pinned.view.focus_handle(cx).contains_focused(window, cx);
+        let outline = crate::geometry::pane_outline(
+            &spacing.dock,
+            &crate::edge_tabs::TabEdgeStyle::current(cx),
+            focused,
+        );
         let name = panel_name(&pinned.view, cx);
         let closable = pinned.view.closable(cx);
         let handle = PanelHandle::of(&pinned.view);
@@ -852,8 +904,12 @@ impl Sidebars {
             .flex_col()
             .bg(style.panel_bg)
             .rounded(style.panel_radius)
-            .border(style.panel_border_width)
-            .border_color(if focused { style.panel_focus } else { style.panel_border })
+            // The same outline a docked pane draws in this dock style and
+            // theme, focus colour included.
+            .when_some(outline, |this, outline| {
+                this.border(outline.width)
+                    .border_color(outline.color.unwrap_or(cx.theme().border))
+            })
             .map(|frame| {
                 if crate::skin::modern_look(cx) {
                     let is_light = !cx.theme().mode.is_dark();
@@ -902,10 +958,13 @@ impl Sidebars {
                     .child(pinned.view.view()),
             )
             .child(grip);
+        // Sit where a docked pane would: the dock's outer inset along the
+        // rail, the pane-to-rail gap on the rail's side.
+        let (lead, side) = (spacing.lead, spacing.side);
         let panel = match edge {
-            SideEdge::Left => panel.left(INSET).top(INSET).bottom(INSET).w(extent),
-            SideEdge::Right => panel.right(INSET).top(INSET).bottom(INSET).w(extent),
-            SideEdge::Bottom => panel.left(INSET).right(INSET).bottom(INSET).h(extent),
+            SideEdge::Left => panel.left(side).top(lead).bottom(lead).w(extent),
+            SideEdge::Right => panel.right(side).top(lead).bottom(lead).w(extent),
+            SideEdge::Bottom => panel.left(lead).right(lead).bottom(side).h(extent),
         };
         Some(panel.into_any_element())
     }
@@ -920,11 +979,25 @@ impl Render for Sidebars {
         if self.open.is_none() {
             self.restore_focus(window, cx);
         }
-        let style = SidebarStyle::current(cx);
-        let left = self.rail(SideEdge::Left, style, window, cx);
-        let right = self.rail(SideEdge::Right, style, window, cx);
-        let bottom = self.rail(SideEdge::Bottom, style, window, cx);
-        let overlay = self.overlay(style, window, cx);
+        let dock = crate::geometry::GeometryDockSkin::effective_style(&self.dock_style, cx);
+        let mut style = SidebarStyle::current(cx);
+        // The slide-out panel is shaped like a docked pane unless overridden.
+        style.panel_radius = self.panel_radius.unwrap_or(dock.panel.corner_radius);
+        // Line the rails up with the dock: a rail tab starts as far from the
+        // top as the panes do, and sits as far from its neighbouring pane as
+        // panes sit from each other.
+        let lead = dock.gap.outer;
+        let left = self.rail(SideEdge::Left, style, lead, window, cx);
+        let right = self.rail(SideEdge::Right, style, lead, window, cx);
+        let bottom = self.rail(SideEdge::Bottom, style, lead, window, cx);
+        let pad = (dock.gap.width - RAIL_SLACK).max(px(0.));
+        let padding = [left.is_some(), right.is_some(), bottom.is_some()].map(|on| on.then_some(pad));
+        if self.rail_padding.get() != padding {
+            self.rail_padding.set(padding);
+            self.area.update(cx, |_, cx| cx.notify());
+        }
+        let spacing = DockSpacing { dock, lead, side: pad };
+        let overlay = self.overlay(style, spacing, window, cx);
         let center_cell = self.center.clone();
         let resizing = self.resizing.clone();
         let me = cx.weak_entity();
@@ -1030,7 +1103,8 @@ fn nearest_edge(at: Option<Point<Pixels>>, window: gpui_kit::gpui::Size<Pixels>)
 /// The accent bar on the open tab, on the edge facing the content (Lace's
 /// `indicator_position = "right"`).
 fn indicator(edge: SideEdge, style: SidebarStyle) -> impl IntoElement {
-    let bar = div().absolute().bg(style.indicator);
+    // Round ends, like the dock's rounded splitter bar.
+    let bar = div().absolute().bg(style.indicator).rounded(style.indicator_width / 2.);
     match edge {
         SideEdge::Left => bar.top_0().bottom_0().right_0().w(style.indicator_width),
         SideEdge::Right => bar.top_0().bottom_0().left_0().w(style.indicator_width),

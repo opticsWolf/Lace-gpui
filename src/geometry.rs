@@ -319,6 +319,8 @@ pub struct SplitterStyle {
     pub length: SplitterLength,
     pub cap: SplitterCap,
     pub colors: SplitterColors,
+    /// How long the bar takes to grow in when the pointer reaches it.
+    pub grow: std::time::Duration,
 }
 
 impl Default for SplitterStyle {
@@ -328,6 +330,7 @@ impl Default for SplitterStyle {
             length: SplitterLength::Percent(1.0),
             cap: SplitterCap::Flat,
             colors: SplitterColors::default(),
+            grow: BAR_GROW,
         }
     }
 }
@@ -353,6 +356,12 @@ impl SplitterStyle {
         self
     }
 
+    /// Grow-in duration of the bar; the default is 160 ms.
+    pub fn grow(mut self, grow: std::time::Duration) -> Self {
+        self.grow = grow;
+        self
+    }
+
     /// True when every field is at the stock value.
     ///
     /// The stock renderer animates a growing pill, which a fixed-length bar
@@ -364,6 +373,7 @@ impl SplitterStyle {
             && matches!(self.length, SplitterLength::Percent(p) if (p - 1.0).abs() < f32::EPSILON)
             && self.cap == SplitterCap::Flat
             && self.colors == SplitterColors::default()
+            && self.grow == BAR_GROW
     }
 }
 
@@ -570,7 +580,13 @@ pub struct GeometryDockSkin {
     // for the Lace dock edge.
     dock_resizing: Rc<Cell<Option<DockPlacement>>>,
     dock_hovered: Rc<Cell<Option<DockPlacement>>>,
+    // Frame padding on the sides where `Sidebars` has a rail; `None` keeps
+    // `gap.outer` there. Shared so the sidebar can set it each render.
+    rail_padding: RailPadding,
 }
+
+/// Area-frame padding next to the sidebar rails: left, right, bottom.
+pub(crate) type RailPadding = Rc<Cell<[Option<Pixels>; 3]>>;
 
 /// The installed pin target, shared with every group's strip.
 type PinSlot = Rc<RefCell<Option<Rc<dyn PinTarget>>>>;
@@ -602,6 +618,7 @@ impl GeometryDockSkin {
             pin: Rc::new(RefCell::new(None)),
             dock_resizing: Rc::new(Cell::new(None)),
             dock_hovered: Rc::new(Cell::new(None)),
+            rail_padding: Rc::new(Cell::new([None; 3])),
         })
     }
 
@@ -673,6 +690,16 @@ impl GeometryDockSkin {
         self.notify(cx);
     }
 
+    /// The style as drawn now, with the modern look applied.
+    pub(crate) fn effective_style(style: &Rc<RefCell<DockGeometryStyle>>, cx: &App) -> DockGeometryStyle {
+        appearance(*style.borrow(), cx)
+    }
+
+    /// What `Sidebars` needs to line its rails up with the dock.
+    pub(crate) fn rail_link(&self) -> (Rc<RefCell<DockGeometryStyle>>, RailPadding, WeakEntity<DockArea>) {
+        (self.style.clone(), self.rail_padding.clone(), self.area.clone())
+    }
+
     fn notify(&self, cx: &mut App) {
         if let Some(area) = self.area.upgrade() {
             area.update(cx, |_, cx| cx.notify());
@@ -694,6 +721,10 @@ impl DockAreaRenderer for GeometryDockSkin {
             .frame(window, cx)
             .gap(dock_channel(&style, cx))
             .p(style.gap.outer);
+        let [left, right, bottom] = self.rail_padding.get();
+        let frame = match left { Some(p) => frame.pl(p), None => frame };
+        let frame = match right { Some(p) => frame.pr(p), None => frame };
+        let frame = match bottom { Some(p) => frame.pb(p), None => frame };
         match style.gap.background {
             Some(color) => frame.bg(color),
             None => frame.bg(cx.theme().tokens.background),
@@ -938,10 +969,32 @@ impl DockAreaRenderer for GeometryDockSkin {
     }
 }
 
+/// The outline a docked pane draws: the style's outline, at the theme's
+/// frame width when the theme has one, in the theme's focus colour while
+/// focused. `None` when the style draws no outline. The sidebar's
+/// slide-out panel uses the same rule, so both read as one kind of pane.
+pub(crate) fn pane_outline(
+    style: &DockGeometryStyle,
+    edges: &TabEdgeStyle,
+    focused: bool,
+) -> Option<OutlineStyle> {
+    style.panel.outline.map(|mut outline| {
+        if outline.color.is_none() && edges.frame_width > px(0.) {
+            outline.width = edges.frame_width;
+        }
+        if focused && edges.frame_focus.a > 0. {
+            outline.color = Some(edges.frame_focus);
+        }
+        outline
+    })
+}
+
 fn appearance(mut style: DockGeometryStyle, cx: &App) -> DockGeometryStyle {
     if crate::skin::modern_look(cx) {
         let width = style.gap.width;
-        style.gap.width = (width - px(2.)).max(px(1.)).min(width);
+        // About 60% of the configured gap (7 px -> 4 px), never below 2 px
+        // nor above the configured width.
+        style.gap.width = px((f32::from(width) * 0.6).round()).max(px(2.)).min(width);
     }
     style
 }
@@ -1053,7 +1106,7 @@ fn animated_bar(
     splitter_bar(splitter, axis, color, 0.0, on_line)
         .with_animation(
             SharedString::from(format!("{id}:engaged")),
-            Animation::new(BAR_GROW).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+            Animation::new(splitter.grow).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
             move |_, progress| splitter_bar(splitter, axis, color, progress, on_line),
         )
         .into_any_element()
@@ -1117,15 +1170,7 @@ impl TabGroupRenderer for GeometryTabGroup {
         {
             None
         } else {
-            style.panel.outline.map(|mut outline| {
-                if outline.color.is_none() && edges.frame_width > px(0.) {
-                    outline.width = edges.frame_width;
-                }
-                if focused && edges.frame_focus.a > 0. {
-                    outline.color = Some(edges.frame_focus);
-                }
-                outline
-            })
+            pane_outline(&style, &edges, focused)
         };
         let effect = self.effect_for(group, cx);
         let sides = self.sides_for(group.node(), cx);

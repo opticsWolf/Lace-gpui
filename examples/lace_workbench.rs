@@ -33,8 +33,24 @@ use gpui_kit::*;
 use lace_gpui::dock_icons::tab_label;
 use lace_gpui::geometry::{
     DockGeometryStyle, GeometryDockSkin, OutlineStyle, SplitterCap, SplitterColors,
-    SplitterLength,
+    SplitterLength, SplitterStyle,
 };
+
+/// The splitter handle shared by the Flagship and Minimal presets. `speed`
+/// scales the stock 160 ms grow-in (1.10 = 10% faster).
+fn flagship_splitter(s: SplitterStyle, speed: f32, cx: &App) -> SplitterStyle {
+    let theme = cx.theme();
+    s.thickness(px(3.))
+        .grow(std::time::Duration::from_secs_f32(0.160 / speed))
+        .length(SplitterLength::Percent(1.0))
+        .cap(SplitterCap::Rounded)
+        .colors(
+            SplitterColors::default()
+                .idle(theme.colors.background)
+                .hovered(theme.colors.primary)
+                .dragging(theme.colors.primary),
+        )
+}
 use lace_gpui::sidebar::{SidebarFocus, Sidebars};
 use lace_gpui::skin;
 use lace_widgets::controls as lw;
@@ -1373,21 +1389,12 @@ impl Preset {
                 // The theme's card radius (Lace's `corner_radius`).
                 .panel_radius(theme.radius_lg)
                 .outline(OutlineStyle::themed(px(1.)))
-                .splitter(|s| {
-                    s.thickness(px(3.))
-                        .length(SplitterLength::Percent(1.0))
-                        .cap(SplitterCap::Rounded)
-                        .colors(
-                            SplitterColors::default()
-                                .idle(theme.colors.background)
-                                .hovered(theme.colors.primary)
-                                .dragging(theme.colors.primary),
-                        )
-                }),
+                .splitter(|s| flagship_splitter(s, 1.10, cx)),
+            // Square panels, the same splitter handle as Flagship.
             Preset::Minimal => DockGeometryStyle::new()
                 .gap(px(4.))
-                .panel_radius(px(6.))
-                .splitter(|s| s.thickness(px(3.)).length(SplitterLength::Percent(0.6)).cap(SplitterCap::Rounded)),
+                .panel_radius(px(0.))
+                .splitter(|s| flagship_splitter(s, 1.33, cx)),
             Preset::Stock => DockGeometryStyle::default(),
         }
     }
@@ -1497,6 +1504,8 @@ impl Workbench {
     fn set_preset(&mut self, preset: Preset, cx: &mut App) {
         self.preset = preset;
         self.skin.set_style(preset.style(cx), cx);
+        // The sidebar panel reads the new style on its next render.
+        self.sidebars.update(cx, |_, cx| cx.notify());
     }
 }
 

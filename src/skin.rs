@@ -493,7 +493,7 @@ pub fn sidebar_style(t: &Tokens) -> crate::sidebar::SidebarStyle {
         flat: t.sidebar_tab_flat,
         tab_radius: px(t.tab_radius as f32),
         indicator: hsla(t.sidebar_indicator),
-        indicator_width: if outline > px(0.) { outline } else { px(3.) },
+        indicator_width: if outline > px(0.) { outline } else { px(t.tab_indicator_width as f32) },
         panel_bg: hsla(t.sidepanel_bg),
         panel_border: hsla(t.sidepanel_border),
         panel_focus: hsla(t.sidepanel_focus_border),
@@ -641,11 +641,13 @@ mod tests {
         use crate::engine::SideTabFlat;
         let style = |name| sidebar_style(&crate::build(by_name(name).unwrap()));
 
-        // Classic: flat tabs, no outline, Lace's 3px indicator.
+        // Classic: flat tabs, no outline, the indicator as thick as the
+        // theme's tab bar (1.5 px for the Basics, 2 px for editor classics).
         let classic = style("midnight");
         assert_eq!(classic.outline, px(0.));
         assert_eq!(classic.flat, SideTabFlat::All);
-        assert_eq!(classic.indicator_width, px(3.));
+        assert_eq!(classic.indicator_width, px(1.5));
+        assert_eq!(style("dracula").indicator_width, px(2.));
 
         // Edge themes outline every tab, the indicator matching the outline,
         // and the slide-out panel takes the theme's radius and border.
@@ -668,11 +670,11 @@ mod tests {
         let plain = edges("midnight");
         assert!(plain.draws_tabs() && !plain.has_rule());
         assert_eq!(plain.indicator, TabIndicator::Bottom);
-        assert_eq!(plain.indicator_width, px(2.));
+        assert_eq!(plain.indicator_width, px(1.5));
         let neo = edges("dark_neo");
         assert_eq!(neo.indicator_width, px(1.5));
         assert_eq!(neo.frame_width, px(2.));
-        assert_eq!(neo.rule, px(1.));
+        assert_eq!(neo.rule, px(1.5));
         assert_eq!(edges("tokyo_night").indicator, TabIndicator::None);
         assert_eq!(edges("violet_haze").indicator, TabIndicator::None);
 
