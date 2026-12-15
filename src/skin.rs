@@ -515,46 +515,19 @@ pub fn dock_chrome(spec: &ThemeSpec) -> PanelStyle {
     }
 }
 
-/// Experimental: the curated presets as Lace-flavoured JSON, for Lace's Theme
-/// Studio or a `ThemeRegistry::load_themes_from_str` round trip. Built by
-/// hand — the core has no serde dependency.
+/// The curated presets as Lace-flavoured JSON, for Lace's Theme Studio or a
+/// `ThemeRegistry::load_themes_from_str` round trip.
+///
+/// Every spec field is written, so [`crate::theme_json::parse`] gives the
+/// presets back unchanged — the round trip is tested there.
 pub fn theme_set_json() -> String {
-    let mut out = String::from("{\"version\":\"0.9.7\",\"themes\":[");
-    for (i, spec) in crate::themes::ALL.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        let seed = |c: Option<Lace>| -> String {
-            match c {
-                Some(c) => color::hex_str(c),
-                None => String::from("null"),
-            }
-        };
-        out.push_str(&format!(
-            "{{\"name\":\"{}\",\"base\":\"{}\",\"accent\":\"{}\",\"text\":\"{}\",\
-             \"surface\":{},\"border\":{},\"is_light\":{},\"contrast\":\"{}\",\
-             \"depth\":\"{}\",\"selection\":\"{}\",\"keep_tint\":{},\
-             \"corner_radius\":{},\"tab_radius\":{}}}",
-            spec.name,
-            color::hex_str(spec.base),
-            color::hex_str(spec.accent),
-            color::hex_str(spec.text),
-            seed(spec.surface),
-            seed(spec.border),
-            spec.is_light == crate::engine::Rel::Light,
-            spec.contrast.as_str(),
-            spec.depth.as_str(),
-            match spec.selection {
-                crate::engine::Selection::Solid => "solid",
-                crate::engine::Selection::Tint => "tint",
-            },
-            spec.keep_tint,
-            spec.corner_radius,
-            spec.tab_radius,
-        ));
-    }
-    out.push_str("]}");
-    out
+    crate::theme_json::theme_set_json(&crate::themes::ALL)
+}
+
+/// One theme in the same form, for a host that saves the palette it applied
+/// and reads it back through [`crate::theme_json::parse_one`].
+pub fn theme_json(spec: &ThemeSpec) -> String {
+    crate::theme_json::spec_json(spec)
 }
 
 /// The scrollbar mapping, exposed for tests and callers that manage

@@ -10,12 +10,16 @@ categories = ["gui"]
 
 [features]
 default = []
-# Bridge the Lace engine onto gpui-kit 1.0 (gpui_kit::Theme / ThemeColor).
+# Bridge the Lace engine onto gpui-kit 1.0 (gpui_kit::Theme / ThemeColor), and
+# with it the JSON theme import, per-role overrides and the dock state that
+# talk to gpui.
 # The colour core itself never pulls a dependency; only this feature does.
-gpui-kit = ["dep:gpui-kit"]
+gpui-kit = ["dep:gpui-kit", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 gpui-kit = { version = "1.0", optional = true }
+serde = { version = "1", optional = true, features = ["derive"] }
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 lace-widgets = { path = "lace-widgets" }
