@@ -43,6 +43,9 @@ pub fn field_div(style: &LaceStyle, s: State) -> gpui_kit::gpui::Div {
         .bg(hsla(f.fill))
         .border_1()
         .border_color(hsla(f.line.unwrap_or(f.fill)))
+        .when(style.modern_look && s.has_focus(), |field| {
+            field.shadow(vec![lace_gpui::modern::focus_glow(f.line.unwrap_or(f.fill), style.is_light)])
+        })
         .text_size(px(style.font_size))
         .text_color(hsla(f.text))
         .overflow_hidden()

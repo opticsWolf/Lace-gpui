@@ -408,6 +408,13 @@ pub fn apply_spec_styled(spec: &ThemeSpec, style: WidgetStyle, cx: &mut App) {
             // LaceStyle gates the ring on focus_width; gpui-kit's stock
             // default is on.
             theme.focus_ring = true;
+            if modern {
+                let neutral = crate::modern::raised_fill(tokens.button_bg, tokens.text);
+                let primary = crate::modern::raised_fill(tokens.accent_color, tokens.highlighted_text);
+                theme.tokens.button.background = neutral;
+                theme.tokens.button_secondary.background = neutral;
+                theme.tokens.button_primary.background = primary;
+            }
         }
     }
     crate::edge_tabs::TabEdgeStyle::install(tab_edges(&tokens), cx);
@@ -662,7 +669,10 @@ mod tests {
         assert!(plain.draws_tabs() && !plain.has_rule());
         assert_eq!(plain.indicator, TabIndicator::Bottom);
         assert_eq!(plain.indicator_width, px(2.));
-        assert_eq!(edges("dark_neo").indicator_width, px(1.5));
+        let neo = edges("dark_neo");
+        assert_eq!(neo.indicator_width, px(1.5));
+        assert_eq!(neo.frame_width, px(2.));
+        assert_eq!(neo.rule, px(1.));
         assert_eq!(edges("tokyo_night").indicator, TabIndicator::None);
         assert_eq!(edges("violet_haze").indicator, TabIndicator::None);
 

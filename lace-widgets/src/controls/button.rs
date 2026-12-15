@@ -26,11 +26,22 @@ pub type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub fn apply_face<E: Styled>(el: E, face: &Face, style: &LaceStyle, radius: f32) -> E {
     let el = el.rounded(px(radius));
     let el = match face.fill {
+        Some(fill) if style.modern_look && face.raised => {
+            el.bg(lace_gpui::modern::raised_fill(fill, face.text))
+        }
         Some(fill) => el.bg(hsla(fill)),
         None => el,
     };
-    let el = if style.modern_look && face.raised {
-        el.shadow(style.shadows(lace_gpui::modern::Elevation::Raised))
+    let el = if style.modern_look && (face.raised || face.ring.is_some()) {
+        let mut shadows = if face.raised {
+            style.shadows(lace_gpui::modern::Elevation::Raised)
+        } else {
+            Vec::new()
+        };
+        if let Some(ring) = face.ring {
+            shadows.push(lace_gpui::modern::focus_glow(ring, style.is_light));
+        }
+        el.shadow(shadows)
     } else {
         el
     };

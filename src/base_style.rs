@@ -197,7 +197,7 @@ pub struct BaseStyle {
 }
 
 /// A top-to-bottom linear gradient between two opaque colours.
-fn vertical(top: Rgba, bottom: Rgba) -> Background {
+pub(crate) fn vertical(top: Rgba, bottom: Rgba) -> Background {
     linear_gradient(
         180.0,
         linear_color_stop(hsla(top), 0.0),

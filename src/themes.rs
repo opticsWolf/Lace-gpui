@@ -364,7 +364,7 @@ pub const NEO_CONTROL_RADIUS: f64 = 6.0;
 pub const NEO_FRAME_RADIUS: f64 = 8.0;
 
 /// Lace's `_BASIC_NEO`: the Basics' colours on 10px cards and 8px tabs, a
-/// full-strength unfocused frame, lighter hovers, the stock outline weight.
+/// more pronounced frame and sidebar edges, a title separator and lighter hovers.
 pub const BASIC_NEO: ThemeSpec = ThemeSpec {
     name: "",
     title_mode: TitleMode::Darker,
@@ -374,8 +374,10 @@ pub const BASIC_NEO: ThemeSpec = ThemeSpec {
     frame_radius: Some(NEO_FRAME_RADIUS),
     corner_radius: 10.0,
     tab_radius: 8.0,
-    border_width: 1.5,
+    border_width: 2.0,
+    sidebar_tab_outline: 2.0,
     title_height: 32.0,
+    title_rule: 1.0,
     tab_indicator_width: 1.5,
     ..ThemeSpec::DEFAULT
 };
@@ -383,7 +385,6 @@ pub const BASIC_NEO: ThemeSpec = ThemeSpec {
 /// Midnight on the Neo chassis.
 pub const MIDNIGHT_NEO: ThemeSpec = ThemeSpec {
     name: "midnight_neo",
-    sidebar_tab_outline: 1.5,
     sidebar_tab_flat: SideTabFlat::None,
     base: rgba(11, 13, 20, 255),
     surface: Some(rgba(17, 21, 31, 255)),
@@ -401,7 +402,6 @@ pub const MIDNIGHT_NEO: ThemeSpec = ThemeSpec {
 /// Dark on the Neo chassis.
 pub const DARK_NEO: ThemeSpec = ThemeSpec {
     name: "dark_neo",
-    sidebar_tab_outline: 1.5,
     sidebar_tab_flat: SideTabFlat::None,
     base: rgba(18, 19, 20, 255),
     surface: Some(rgba(25, 26, 27, 255)),
@@ -419,7 +419,6 @@ pub const DARK_NEO: ThemeSpec = ThemeSpec {
 /// Mocha on the Neo chassis.
 pub const MOCHA_NEO: ThemeSpec = ThemeSpec {
     name: "mocha_neo",
-    sidebar_tab_outline: 1.5,
     sidebar_tab_flat: SideTabFlat::None,
     base: rgba(36, 30, 27, 255),
     surface: Some(rgba(46, 39, 35, 255)),
@@ -437,7 +436,6 @@ pub const MOCHA_NEO: ThemeSpec = ThemeSpec {
 /// Slate on the Neo chassis.
 pub const SLATE_NEO: ThemeSpec = ThemeSpec {
     name: "slate_neo",
-    sidebar_tab_outline: 1.5,
     sidebar_tab_flat: SideTabFlat::None,
     base: rgba(150, 156, 166, 255),
     surface: Some(rgba(168, 174, 184, 255)),
@@ -456,7 +454,6 @@ pub const SLATE_NEO: ThemeSpec = ThemeSpec {
 /// Caramel on the Neo chassis.
 pub const CARAMEL_NEO: ThemeSpec = ThemeSpec {
     name: "caramel_neo",
-    sidebar_tab_outline: 1.5,
     sidebar_tab_flat: SideTabFlat::None,
     base: rgba(197, 194, 189, 255),
     surface: Some(rgba(217, 214, 207, 255)),
@@ -475,7 +472,6 @@ pub const CARAMEL_NEO: ThemeSpec = ThemeSpec {
 /// Neutral on the Neo chassis.
 pub const NEUTRAL_NEO: ThemeSpec = ThemeSpec {
     name: "neutral_neo",
-    sidebar_tab_outline: 1.5,
     sidebar_tab_flat: SideTabFlat::None,
     base: rgba(190, 191, 194, 255),
     surface: Some(rgba(210, 211, 214, 255)),
@@ -494,7 +490,6 @@ pub const NEUTRAL_NEO: ThemeSpec = ThemeSpec {
 /// Cream on the Neo chassis.
 pub const CREAM_NEO: ThemeSpec = ThemeSpec {
     name: "cream_neo",
-    sidebar_tab_outline: 1.5,
     sidebar_tab_flat: SideTabFlat::None,
     base: rgba(240, 235, 225, 255),
     surface: Some(rgba(252, 249, 243, 255)),
@@ -512,7 +507,6 @@ pub const CREAM_NEO: ThemeSpec = ThemeSpec {
 /// Light on the Neo chassis.
 pub const LIGHT_NEO: ThemeSpec = ThemeSpec {
     name: "light_neo",
-    sidebar_tab_outline: 1.5,
     sidebar_tab_flat: SideTabFlat::None,
     base: rgba(238, 238, 241, 255),
     surface: Some(rgba(249, 249, 252, 255)),

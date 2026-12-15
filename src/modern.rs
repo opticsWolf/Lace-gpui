@@ -37,6 +37,39 @@ pub(crate) fn theme_spec(spec: &ThemeSpec, tokens: &Tokens) -> ThemeSpec {
     }
 }
 
+/// A shallow vertical sheen for enabled, raised controls. Retain the
+/// original fill at either end where a lightness step would weaken the label.
+pub fn raised_fill(fill: Rgba, text: Rgba) -> gpui_kit::gpui::Background {
+    let (top, bottom) = gradient_stops(fill, text);
+    crate::base_style::vertical(top, bottom)
+}
+
+fn gradient_stops(fill: Rgba, text: Rgba) -> (Rgba, Rgba) {
+    let ratio = color::contrast_ratio(text, fill);
+    let stop = |step| {
+        let candidate = color::step(fill, step);
+        if color::contrast_ratio(text, candidate) >= ratio {
+            candidate
+        } else {
+            fill
+        }
+    };
+    (stop(0.022), stop(-0.022))
+}
+
+/// A restrained halo behind the control's existing focus outline.
+pub fn focus_glow(ring: Rgba, is_light: bool) -> gpui_kit::gpui::BoxShadow {
+    use gpui_kit::gpui::{point, px, BoxShadow};
+
+    BoxShadow {
+        color: crate::skin::hsla(ring).opacity(if is_light { 0.12 } else { 0.18 }),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(4.),
+        spread_radius: px(1.),
+        inset: false,
+    }
+}
+
 /// How high a surface sits above what is behind it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Elevation {
@@ -70,12 +103,12 @@ const fn black(alpha: u8) -> Rgba {
 /// shadows to read at all; light ones stay airy.
 pub fn shadow(level: Elevation, is_light: bool) -> [Shadow; 2] {
     let (key, ambient) = match (level, is_light) {
-        (Elevation::Raised, true) => ((18, 1.0, 2.0, 0.0), (10, 1.0, 3.0, 0.0)),
-        (Elevation::Raised, false) => ((60, 1.0, 2.0, 0.0), (28, 1.0, 4.0, 0.0)),
-        (Elevation::Card, true) => ((14, 1.0, 3.0, 0.0), (12, 4.0, 14.0, -2.0)),
-        (Elevation::Card, false) => ((70, 1.0, 3.0, 0.0), (60, 6.0, 18.0, -2.0)),
-        (Elevation::Overlay, true) => ((26, 2.0, 6.0, 0.0), (30, 10.0, 28.0, -4.0)),
-        (Elevation::Overlay, false) => ((96, 2.0, 6.0, 0.0), (110, 12.0, 32.0, -4.0)),
+        (Elevation::Raised, true) => ((18, 1.0, 2.0, 0.0), (12, 1.0, 4.0, 0.0)),
+        (Elevation::Raised, false) => ((60, 1.0, 2.0, 0.0), (31, 1.0, 5.0, 0.0)),
+        (Elevation::Card, true) => ((14, 1.0, 3.0, 0.0), (14, 4.0, 15.0, -2.0)),
+        (Elevation::Card, false) => ((70, 1.0, 3.0, 0.0), (65, 6.0, 19.0, -2.0)),
+        (Elevation::Overlay, true) => ((26, 2.0, 6.0, 0.0), (34, 10.0, 30.0, -4.0)),
+        (Elevation::Overlay, false) => ((96, 2.0, 6.0, 0.0), (117, 12.0, 34.0, -4.0)),
     };
     let layer = |(alpha, offset_y, blur, spread)| Shadow {
         color: black(alpha),
@@ -133,6 +166,29 @@ mod tests {
                 spec.name
             );
         }
+    }
+
+    #[test]
+    fn raised_fill_keeps_accent_and_neutral_labels_legible() {
+        let mut varied = 0;
+        for spec in crate::ALL {
+            let tokens = crate::build(spec);
+            for (fill, text) in [
+                (tokens.accent_color, tokens.highlighted_text),
+                (tokens.button_bg, tokens.text),
+            ] {
+                let (top, bottom) = gradient_stops(fill, text);
+                let ratio = color::contrast_ratio(text, fill);
+                assert!(color::contrast_ratio(text, top) >= ratio, "{}", spec.name);
+                assert!(
+                    color::contrast_ratio(text, bottom) >= ratio,
+                    "{}",
+                    spec.name
+                );
+                varied += usize::from(top != bottom);
+            }
+        }
+        assert!(varied > 0);
     }
 
     #[test]
