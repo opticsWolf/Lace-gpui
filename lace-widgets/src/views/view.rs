@@ -23,7 +23,7 @@ use gpui_kit::gpui::{
     canvas, div, point, ClickEvent, prelude::FluentBuilder, px, uniform_list, AnyElement, App, Context,
     DispatchPhase, ElementId, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    ScrollStrategy, ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    ScrollStrategy, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription,
     TextRun, UniformListScrollHandle, Window,
 };
 
@@ -1547,7 +1547,7 @@ impl Render for ItemView {
                 .absolute()
                 .size_full(),
             )
-            .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 let d = ev.delta.pixel_delta(px(20.));
                 let dx = f32::from(d.x);
                 if dx.abs() > 0.0 {

@@ -11,7 +11,7 @@ use std::time::Instant;
 use gpui_kit::gpui::{
     canvas, div, point, px, quad, size, App, BorderStyle, Bounds, DispatchPhase, ElementId, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, RenderOnce, ScrollWheelEvent, Styled, Window,
+    ParentElement, Pixels, RenderOnce, ScrollEvent, Styled, Window,
 };
 
 use super::interaction::{child_id, Interaction};
@@ -357,7 +357,7 @@ impl RenderOnce for Slider {
         match self.on_change.filter(|_| !s.disabled) {
             Some(f) => {
                 let key = f.clone();
-                el.on_scroll_wheel(move |ev: &ScrollWheelEvent, window, cx| {
+                el.on_scroll(move |ev: &ScrollEvent, window, cx| {
                     // Accept the wheel, so a view beneath does not scroll too.
                     cx.stop_propagation();
                     let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);
@@ -954,7 +954,7 @@ impl RenderOnce for Dial {
                     f(clamp(v), window, cx);
                     cx.stop_propagation();
                 })
-                .on_scroll_wheel(move |ev: &ScrollWheelEvent, window, cx| {
+                .on_scroll(move |ev: &ScrollEvent, window, cx| {
                     // QDial takes the wheel; the view beneath must not scroll.
                     cx.stop_propagation();
                     let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);

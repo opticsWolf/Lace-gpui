@@ -6,10 +6,9 @@
 //! Strokes use round caps and joins and the 1.5 px glyph pen, as Lace does.
 
 use gpui_kit::gpui::{
-    canvas, div, point, px, App, Bounds, Hsla, IntoElement, ParentElement, PathBuilder, PathStyle,
-    Pixels, Point, Styled, Window,
+    canvas, div, point, px, App, Bounds, Hsla, IntoElement, LineCap, LineJoin, ParentElement,
+    PathBuilder, PathStyle, Pixels, Point, StrokeOptions, Styled, Window,
 };
-use lyon_tessellation::{LineCap, LineJoin, StrokeOptions};
 
 use crate::style::paint::GLYPH_PEN;
 
@@ -28,19 +27,23 @@ pub enum Dir {
 
 fn round_stroke(width: f32) -> PathBuilder {
     PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(
-        StrokeOptions::default()
-            .with_line_width(width)
-            .with_line_cap(LineCap::Round)
-            .with_line_join(LineJoin::Round),
+        StrokeOptions {
+            line_width: width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..StrokeOptions::default()
+        },
     ))
 }
 
 fn flat_stroke(width: f32) -> PathBuilder {
     PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(
-        StrokeOptions::default()
-            .with_line_width(width)
-            .with_line_cap(LineCap::Butt)
-            .with_line_join(LineJoin::Miter),
+        StrokeOptions {
+            line_width: width,
+            line_cap: LineCap::Butt,
+            line_join: LineJoin::Miter,
+            ..StrokeOptions::default()
+        },
     ))
 }
 

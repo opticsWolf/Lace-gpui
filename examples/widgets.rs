@@ -24,6 +24,7 @@
 //! The arrows in the header walk all the curated Lace presets live. Everything
 //! recolours through [`lace_gpui::skin`], no restart.
 
+use gpui_kit::TaskExt as _;
 use gpui_kit::component::{
     accordion::Accordion,
     alert::Alert,
@@ -2650,6 +2651,6 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| WidgetsApp::new(window, cx))
             })
-            .expect("failed to open the widgets window");
+            .detach_and_log_err(cx);
         });
 }

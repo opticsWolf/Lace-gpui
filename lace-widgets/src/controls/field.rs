@@ -13,7 +13,7 @@ use gpui_kit::component::Sizable;
 use gpui_kit::gpui::{
     anchored, canvas, deferred, div, prelude::FluentBuilder, px, AnyElement, App, AppContext as _,
     Context, Focusable, Subscription,
-    ElementId, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, ScrollWheelEvent,
+    ElementId, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, ScrollEvent,
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
@@ -887,7 +887,7 @@ impl SpinBox {
             .on_action(move |_: &Decrement, window, cx| {
                 down.update(cx, |e, cx| e.step_by(-step, window, cx));
             })
-            .on_scroll_wheel(move |ev: &ScrollWheelEvent, window, cx| {
+            .on_scroll(move |ev: &ScrollEvent, window, cx| {
                 // The wheel is the spin box's: the view beneath must not
                 // scroll as well (Qt accepts the wheel event).
                 cx.stop_propagation();

@@ -18,6 +18,7 @@
 //! pipeline `skin` paints the app with), so a theme pass can be judged
 //! token by token, not just by vibe.
 
+use gpui_kit::TaskExt as _;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -533,6 +534,6 @@ fn main() {
         gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| Gallery::new(window, cx))
         })
-        .expect("failed to open gallery window");
+        .detach_and_log_err(cx);
     });
 }

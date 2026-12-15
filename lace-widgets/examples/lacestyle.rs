@@ -5,6 +5,7 @@
 //! cargo run --release --example lacestyle -- [theme] [gallery|widgets|views]
 //! ```
 
+use gpui_kit::TaskExt as _;
 use gpui_kit::component::input::{InputState, Textarea, TextareaState};
 use gpui_kit::component::Sizable;
 use gpui_kit::gpui::{
@@ -1142,7 +1143,7 @@ fn main() {
             titlebar: Some(TitlebarOptions { title: Some("LaceStyle gpui".into()), ..Default::default() }),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Gallery::new(theme, page, window, cx)))
-            .expect("failed to open the LaceStyle window");
+        gpui_kit::open_window(options, cx, move |window, cx| cx.new(move |cx| Gallery::new(theme, page, window, cx)))
+            .detach_and_log_err(cx);
     });
 }

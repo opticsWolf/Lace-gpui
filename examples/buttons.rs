@@ -13,6 +13,7 @@
 //! plain stock button. The header button cycles all 16 Lace presets to
 //! show every type recoloring live.
 
+use gpui_kit::TaskExt as _;
 use gpui_kit::component::button::{
     Button, ButtonGroup, ButtonRounded, ButtonVariants, DropdownButton, Toggle, ToggleGroup,
 };
@@ -612,9 +613,9 @@ fn main() {
                 }),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| ButtonsApp::new(stock.clone(), window, cx))
             })
-            .expect("failed to open buttons window");
+            .detach_and_log_err(cx);
         });
 }

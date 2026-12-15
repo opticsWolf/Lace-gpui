@@ -611,7 +611,7 @@ impl Menu {
             // Its own clicks and wheel are not what lies under it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .when_some(title, |d, t| d.child(div().px(px(8.)).pb(px(2.)).text_color(muted).child(t)))
             .when_some(header, |d, h| d.child(div().mx(px(MENU_HEADER_INSET)).mb(px(3.)).child(h)))
             .child(list)
@@ -666,14 +666,6 @@ struct Fan {
     /// The parent panel's inner width: from the row's left to its right edge.
     row_width: Pixels,
     children: Vec<AnyElement>,
-}
-
-impl IntoElement for Fan {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for Fan {

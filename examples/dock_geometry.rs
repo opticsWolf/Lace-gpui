@@ -26,6 +26,7 @@
 //! within its slot, since 0.8 cannot shrink a group with a vertical margin.
 //! See `docs/gpui-kit-0.8-feasibility.md`.
 
+use gpui_kit::TaskExt as _;
 use std::sync::Arc;
 
 use gpui_kit::base::dock::PanelView as BasePanelView;
@@ -601,6 +602,6 @@ fn main() {
         gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| DockGeometryDemo::new(window, cx))
         })
-        .expect("failed to open geometry window");
+        .detach_and_log_err(cx);
     });
 }

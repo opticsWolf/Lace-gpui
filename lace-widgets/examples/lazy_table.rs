@@ -9,6 +9,7 @@
 //! cargo run -p lace-widgets --example lazy_table [theme]
 //! ```
 
+use gpui_kit::TaskExt as _;
 use gpui_kit::gpui::{
     div, point, px, size, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled,
     Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -63,6 +64,6 @@ fn main() {
             titlebar: Some(TitlebarOptions { title: Some("Lace lazy table".into()), ..Default::default() }),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |_, cx| cx.new(Demo::new)).expect("failed to open the window");
+        gpui_kit::open_window(options, cx, |_, cx| cx.new(Demo::new)).detach_and_log_err(cx);
     });
 }

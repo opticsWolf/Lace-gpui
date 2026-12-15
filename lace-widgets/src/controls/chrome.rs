@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui_kit::gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, AnyElement, App, Bounds, DispatchPhase,
     Div, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, RenderOnce, ScrollWheelEvent, SharedString, Styled, Window,
+    MouseUpEvent, ParentElement, Pixels, RenderOnce, ScrollEvent, SharedString, Styled, Window,
 };
 
 use super::interaction::{child_id, Interaction};
@@ -588,7 +588,7 @@ impl RenderOnce for Scrollbar {
         let el = if vertical { el.w(px(extent)).h_full() } else { el.h(px(extent)).w_full() };
         let el = ix.bind(el, s.disabled);
         match self.on_scroll.filter(|_| !s.disabled) {
-            Some(f) => el.on_scroll_wheel(move |ev: &ScrollWheelEvent, window, cx| {
+            Some(f) => el.on_scroll(move |ev: &ScrollEvent, window, cx| {
                 let d = ev.delta.pixel_delta(px(20.));
                 let dv = f32::from(if vertical { d.y } else { d.x }) as f64;
                 if dv != 0.0 {

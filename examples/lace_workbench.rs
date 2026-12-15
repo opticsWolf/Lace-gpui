@@ -18,6 +18,7 @@
 //! checked against every theme while the panes are dragged, split, pinned and
 //! resized.
 
+use gpui_kit::TaskExt as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -1616,7 +1617,7 @@ fn main() {
             }),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workbench::new(theme, window, cx)))
-            .expect("failed to open the workbench window");
+        gpui_kit::open_window(options, cx, move |window, cx| cx.new(move |cx| Workbench::new(theme, window, cx)))
+            .detach_and_log_err(cx);
     });
 }

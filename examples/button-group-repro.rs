@@ -5,6 +5,7 @@
 //! `div().flex().flex_row().child(div().child(button_with_group_hover))`
 //! — the gallery's glow wrapper shape. This crashes the gallery build.
 
+use gpui_kit::TaskExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::gpui::{
     App, Bounds, BoxShadow, Context, Div, Hsla, InteractiveElement, ParentElement, Render,
@@ -65,6 +66,6 @@ fn main() {
                 let _ = window;
                 cx.new(|_cx| Root)
             })
-            .expect("failed to open repro window");
+            .detach_and_log_err(cx);
         });
 }
