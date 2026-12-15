@@ -1892,7 +1892,7 @@ impl Render for Sidebars {
                 .size_full(),
             )
             .children(overlay)
-            .when(cx.has_active_drag(), |this| {
+            .when(cx.has_active_drag() && !resize_drag(cx), |this| {
                 this.children(self.edge_targets(cx))
             });
 
@@ -1934,6 +1934,27 @@ impl Render for Sidebars {
                 )
             })
     }
+}
+
+/// Whether the active drag is a splitter or band resize rather than a pane:
+/// those handles carry a resize cursor, which GPUI keeps on the drag.
+fn resize_drag(cx: &App) -> bool {
+    use gpui_kit::gpui::CursorStyle::*;
+    matches!(
+        cx.active_drag_cursor_style(),
+        Some(
+            ResizeLeftRight
+                | ResizeUpDown
+                | ResizeColumn
+                | ResizeRow
+                | ResizeLeft
+                | ResizeRight
+                | ResizeUp
+                | ResizeDown
+                | ResizeUpLeftDownRight
+                | ResizeUpRightDownLeft
+        )
+    )
 }
 
 /// How far an edge target sits in from the dock's edge.
