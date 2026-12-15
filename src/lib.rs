@@ -97,6 +97,8 @@ pub mod icons;
 #[cfg(feature = "gpui-kit")]
 pub mod sidebar;
 #[cfg(feature = "gpui-kit")]
+pub mod edge_bands;
+#[cfg(feature = "gpui-kit")]
 pub mod floating;
 #[cfg(feature = "gpui-kit")]
 pub mod restore;

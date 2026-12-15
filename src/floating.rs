@@ -30,7 +30,8 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui_kit::base::dock::{
-    DockArea, DockPlacement, DropIndicator, NodeId, Panel as BasePanel, PanelId, PanelView,
+    AnyDrag, DockArea, DockPlacement, DropIndicator, DropPlaceholderBounds, NodeId,
+    Panel as BasePanel, PanelId, PanelView, TabGroupContext,
 };
 use gpui_kit::base::Placement;
 use crate::restore::DockSpot;
@@ -43,7 +44,7 @@ use gpui_kit::gpui::{
 
 use crate::edge_tabs::{chrome_button, panel_title, TabEdgeStyle, TITLE_BUTTON, TITLE_BUTTON_GAP};
 use crate::engine::TabIndicator;
-use crate::sidebar::{PanelResolver, RestoreReport};
+use crate::sidebar::{PanelResolver, RestoreReport, Sidebars};
 
 /// The drop overlay colours of the installed theme: Lace's `OVERLAY`
 /// category. [`crate::skin`] installs it with every theme.
@@ -112,7 +113,11 @@ pub(crate) fn record_group(node: NodeId, bounds: Bounds<Pixels>) {
 
 /// The size `node`'s group was last painted at.
 pub(crate) fn group_size(node: NodeId) -> Option<Size<Pixels>> {
-    GROUP_BOUNDS.with(|map| map.borrow().get(&node.as_u64()).map(|bounds| bounds.size))
+    group_bounds(node).map(|bounds| bounds.size)
+}
+
+pub(crate) fn group_bounds(node: NodeId) -> Option<Bounds<Pixels>> {
+    GROUP_BOUNDS.with(|map| map.borrow().get(&node.as_u64()).copied())
 }
 
 /// A pane in flight: the drag preview for a dock tab or a sidebar tab.
@@ -387,6 +392,7 @@ struct Afloat {
 /// puts it back.
 pub struct FloatingLayer {
     area: Entity<DockArea>,
+    sidebars: Option<Entity<Sidebars>>,
     /// The panels the host offers, by key.
     floatable: HashMap<String, Floatable>,
     /// The panes that are out, in the order they were lifted.
@@ -401,10 +407,17 @@ impl FloatingLayer {
     pub fn new(area: Entity<DockArea>) -> Self {
         Self {
             area,
+            sidebars: None,
             floatable: HashMap::new(),
             panes: Vec::new(),
             missing: Vec::new(),
         }
+    }
+
+    /// Include the full-width bands of the wrapper around this layer's dock.
+    pub fn with_sidebars(mut self, sidebars: Entity<Sidebars>) -> Self {
+        self.sidebars = Some(sidebars);
+        self
     }
 
     /// Allow `panel` to float under `key`.
@@ -432,7 +445,12 @@ impl FloatingLayer {
         mut choose: impl FnMut(&'static str, PanelId) -> Option<String>,
     ) -> usize {
         let mut adopted = 0;
-        let docked = crate::restore::dock_panels(self.area.read(cx));
+        let docked = match &self.sidebars {
+            Some(sidebars) => sidebars.read(cx).dock_areas()
+                .flat_map(|(_, area)| crate::restore::dock_panels(area.read(cx)))
+                .collect(),
+            None => crate::restore::dock_panels(self.area.read(cx)),
+        };
         // Forget the entities a load threw away, so a key names only the
         // panel that is here now.
         let panes = &self.panes;
@@ -498,12 +516,15 @@ impl FloatingLayer {
         let (id, remove) = (floatable.id, floatable.remove.clone());
         // The view the dock holds for it, so the two never disagree about
         // which panel the key names.
-        let area = self.area.read(cx);
-        let Some(view) = area.panel(id).cloned() else {
+        let location = self.sidebars.as_ref().and_then(|sidebars| sidebars.read(cx).panel_home(id, cx));
+        let (source, home) = match location {
+            Some((area, spot)) => (area, Some(spot)),
+            None => (self.area.clone(), DockSpot::of(self.area.read(cx), id)),
+        };
+        let Some(view) = source.read(cx).panel(id).cloned() else {
             return false;
         };
-        let home = DockSpot::of(area, id);
-        self.area.update(cx, |area, cx| remove(area, window, cx));
+        source.update(cx, |area, cx| remove(area, window, cx));
         self.place(key.to_owned(), id, view, position, size, home);
         cx.notify();
         true
@@ -563,7 +584,14 @@ impl FloatingLayer {
             return false;
         };
         let pane = self.panes.remove(ix);
-        self.area.update(cx, |area, cx| {
+        let band = pane.home.as_ref().and_then(|home| home.band);
+        let area = match (&self.sidebars, band) {
+            (Some(sidebars), Some(_)) => sidebars.update(cx, |sidebars, cx| {
+                sidebars.home_area(band, window, cx)
+            }),
+            _ => self.area.clone(),
+        };
+        area.update(cx, |area, cx| {
             crate::restore::put_back(
                 area,
                 pane.view.clone(),
@@ -860,6 +888,16 @@ impl Area {
         }
     }
 
+    fn placement(self) -> Option<Placement> {
+        match self {
+            Self::Left => Some(Placement::Left),
+            Self::Right => Some(Placement::Right),
+            Self::Top => Some(Placement::Top),
+            Self::Bottom => Some(Placement::Bottom),
+            Self::Center => None,
+        }
+    }
+
     /// The target's place on the cross, in cells from the centre one.
     fn grid(self) -> (f32, f32) {
         match self {
@@ -956,16 +994,58 @@ pub(crate) fn cross_cell(area: Area, lit: bool, colors: CrossColors) -> gpui_kit
         .child(glyph(area, if lit { colors.lit_glyph } else { colors.glyph }))
 }
 
+/// Make the five drawn cells actual drop targets. Between the cells,
+/// gpui-base still resolves drops in the group's larger content zones.
+pub(crate) fn cross_drop_targets(group: &TabGroupContext) -> Vec<AnyElement> {
+    let Some(indicator) = group.drop_indicator() else {
+        return Vec::new();
+    };
+    let region = indicator.bounds().size;
+    if !cross_fits(region) {
+        return Vec::new();
+    }
+    Area::ALL.into_iter().map(|area| {
+        let origin = cell_origin(region, area);
+        let group = group.clone();
+        div()
+            .id(SharedString::from(format!("lace-group-drop:{area:?}")))
+            .absolute()
+            .left(origin.x)
+            .top(origin.y)
+            .size(CELL)
+            .occlude()
+            .on_drop(move |item: &AnyDrag, window, cx| {
+                group.drop_item(item.clone(), area.placement(), window, cx);
+            })
+            .into_any_element()
+    }).collect()
+}
+
+pub(crate) fn cross_drop_overlay(indicator: DropIndicator, window: &Window, cx: &App) -> AnyElement {
+    let bounds = indicator.bounds();
+    let pointer = window.mouse_position() - bounds.origin;
+    let area = cross_fits(bounds.size).then(|| Area::ALL.into_iter().find(|&area| {
+        Bounds { origin: cell_origin(bounds.size, area), size: Size::new(CELL, CELL) }.contains(&pointer)
+    })).flatten();
+    paint_drop_overlay(indicator, area, cx)
+}
+
 /// Lace's drop overlay for a hovered group: where the drop would land,
 /// filled translucent inside a frame, and the target cross with the hovered
 /// target lit. Positioned in the group's content region, which the dock
 /// lays it over; it takes no pointer input, so the drop still reaches the
 /// group under it.
 pub fn drop_overlay(indicator: DropIndicator, cx: &App) -> AnyElement {
+    paint_drop_overlay(indicator, None, cx)
+}
+
+fn paint_drop_overlay(indicator: DropIndicator, area: Option<Area>, cx: &App) -> AnyElement {
     let style = DropOverlayStyle::current(cx);
     let region = indicator.bounds().size;
-    let to = indicator.to();
-    let hovered = Area::of(indicator.placement());
+    let to = area.map_or(indicator.to(), |area| {
+        DropPlaceholderBounds::for_placement(indicator.bounds(), area.placement())
+    });
+    let hovered = area.unwrap_or_else(|| Area::of(indicator.placement()));
 
     let target = div()
         .absolute()

@@ -432,6 +432,8 @@ pub(crate) struct StripOptions<'a> {
     pub area: &'a WeakEntity<DockArea>,
     pub toggles_visible: bool,
     pub close_visible: bool,
+    pub managed_drag: bool,
+    pub emptiable: bool,
     pub pin: Option<Rc<dyn PinTarget>>,
     /// The group frame's inner corner radius. gpui clips children to a
     /// rectangle, so the strip rounds its own top corners to stay inside.
@@ -694,10 +696,15 @@ impl EdgeTabBar {
             let panel = group.panels()[ix].clone();
             let selected = !collapsed && Some(ix) == displayed_ix;
             let title = panel_title(&panel, window, cx);
-            let drag = group
-                .is_draggable()
+            // Base prevents a last tab from dragging because it can only
+            // rearrange its own area. A band can move it to another area.
+            let drag = (group.is_draggable() || (opts.emptiable && !group.is_locked()))
                 .then(|| group.drag_panel(ix, cx))
                 .flatten();
+            let drag_item = drag.as_ref()
+                .filter(|_| opts.managed_drag)
+                .map(|drag| AnyDrag::new(crate::sidebar::AreaDrag::new(drag)));
+            let drag = drag.filter(|_| !opts.managed_drag);
             let close = !collapsed
                 && opts.close_visible
                 && group.is_panel_closable(panel.panel_id(cx), cx);
@@ -831,7 +838,19 @@ impl EdgeTabBar {
                     }
                 })
                 .when(!collapsed, |this| {
-                    this.when_some(drag, |this, drag| {
+                    this.when_some(drag_item, |this, item| {
+                        this.on_drag(item, {
+                            let panel = panel.clone();
+                            let node = group.node();
+                            move |_: &AnyDrag, _, _, cx| {
+                                cx.stop_propagation();
+                                let size = crate::floating::group_size(node)
+                                    .unwrap_or(crate::floating::FALLBACK_SIZE);
+                                cx.new(|_| crate::floating::FloatingPane::new(panel.clone(), size))
+                            }
+                        })
+                    })
+                    .when_some(drag, |this, drag| {
                         this.on_drag(drag, {
                             let panel = panel.clone();
                             let node = group.node();
@@ -862,6 +881,9 @@ impl EdgeTabBar {
                         .on_drop({
                             let group = group.clone();
                             move |item: &AnyDrag, window, cx| {
+                                if let Some(drag) = item.value().downcast_ref::<crate::sidebar::AreaDrag>() {
+                                    drag.to_tab(Some(ix), true);
+                                }
                                 group.drop_item(item.clone(), None, window, cx);
                             }
                         })
@@ -894,6 +916,10 @@ impl EdgeTabBar {
                         .on_drop({
                             let group = group.clone();
                             move |item: &AnyDrag, window, cx| {
+                                if let Some(drag) = item.value().downcast_ref::<crate::sidebar::AreaDrag>() {
+                                    let ix = (drag.source == group.node()).then_some(tabs_count.saturating_sub(1));
+                                    drag.to_tab(ix, false);
+                                }
                                 group.drop_item(item.clone(), None, window, cx);
                             }
                         })

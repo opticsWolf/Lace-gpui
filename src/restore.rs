@@ -22,6 +22,8 @@ use gpui_kit::base::dock::{
 };
 use gpui_kit::gpui::{Context, Entity, Window};
 
+use crate::edge_bands::BandEdge;
+
 /// Takes one panel out of the dock.
 pub(crate) type Remover = Rc<dyn Fn(&mut DockArea, &mut Window, &mut Context<DockArea>)>;
 
@@ -105,6 +107,9 @@ pub(crate) const PLACEMENTS: [DockPlacement; 4] = [
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DockSpot {
     pub placement: DockPlacement,
+    /// Full-width band when this spot belongs to a wrapped dock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<BandEdge>,
     /// The child index taken at each split from the region's root down to
     /// the panel's group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -127,6 +132,7 @@ impl DockSpot {
             });
             Some(Self {
                 placement,
+                band: None,
                 path,
                 tab,
             })
@@ -276,10 +282,16 @@ mod tests {
 
     #[test]
     fn a_dock_spot_round_trips_and_reads_hand_written_files() {
-        let spot = DockSpot { placement: DockPlacement::Left, path: vec![1, 0], tab: Some(2) };
+        let spot = DockSpot {
+            placement: DockPlacement::Center,
+            band: Some(BandEdge::Top),
+            path: vec![1, 0],
+            tab: Some(2),
+        };
         let json = serde_json::to_string(&spot).unwrap();
         assert_eq!(serde_json::from_str::<DockSpot>(&json).unwrap(), spot);
         let bare: DockSpot = serde_json::from_str(r#"{"placement":"center"}"#).unwrap();
+        assert_eq!(bare.band, None);
         assert_eq!(bare.path, Vec::<usize>::new());
         assert_eq!(bare.tab, None);
     }

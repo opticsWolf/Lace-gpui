@@ -66,7 +66,7 @@ use gpui_kit::base::{
         PaneNode,
         PaneRef, PanelId, PanelState, TabGroupContext, TabGroupRenderer,
     },
-    ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState,
+    ElementExt as _, ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState,
 };
 use gpui_kit::component::dock::{
     BasePanelView, ClosePanel, DockSkin, PanelHandle, PanelStyle, ToggleZoom,
@@ -560,6 +560,7 @@ fn sides_within(node: &PaneNode, target: NodeId, outer: GroupSides) -> Option<Gr
 /// chrome, dock-edge resize handles, invalid-panel placeholder — to gpui-kit's
 /// stock [`DockSkin`], so the geometric layer is a strict superset rather than
 /// a reimplementation.
+#[derive(Clone)]
 pub struct GeometryDockSkin {
     inner: Rc<DockSkin>,
     inner_group: Rc<dyn TabGroupRenderer>,
@@ -580,13 +581,17 @@ pub struct GeometryDockSkin {
     // for the Lace dock edge.
     dock_resizing: Rc<Cell<Option<DockPlacement>>>,
     dock_hovered: Rc<Cell<Option<DockPlacement>>>,
-    // Frame padding on the sides where `Sidebars` has a rail; `None` keeps
-    // `gap.outer` there. Shared so the sidebar can set it each render.
-    rail_padding: RailPadding,
+    // Split areas share appearance and invalidate together. Frame padding
+    // belongs to each area because only the outer edges keep their inset.
+    peers: Rc<RefCell<Vec<WeakEntity<DockArea>>>>,
+    managed_drag: Rc<Cell<bool>>,
+    // The wrapper sets this on rail edges and inner band seams. Outer
+    // edges without a rail keep the style's outer gap.
+    frame_padding: FramePadding,
 }
 
-/// Area-frame padding next to the sidebar rails: left, right, bottom.
-pub(crate) type RailPadding = Rc<Cell<[Option<Pixels>; 3]>>;
+/// Frame overrides in left, right, bottom, top order.
+pub(crate) type FramePadding = Rc<Cell<[Option<Pixels>; 4]>>;
 
 /// The installed pin target, shared with every group's strip.
 type PinSlot = Rc<RefCell<Option<Rc<dyn PinTarget>>>>;
@@ -618,7 +623,9 @@ impl GeometryDockSkin {
             pin: Rc::new(RefCell::new(None)),
             dock_resizing: Rc::new(Cell::new(None)),
             dock_hovered: Rc::new(Cell::new(None)),
-            rail_padding: Rc::new(Cell::new([None; 3])),
+            peers: Rc::new(RefCell::new(vec![cx.weak_entity()])),
+            managed_drag: Rc::new(Cell::new(false)),
+            frame_padding: Rc::new(Cell::new([None; 4])),
         })
     }
 
@@ -642,6 +649,7 @@ impl GeometryDockSkin {
     pub fn set_close_button_visible(&self, visible: bool, cx: &mut App) {
         self.close_visible.set(visible);
         self.inner.set_close_button_visible(visible, cx);
+        self.notify(cx);
     }
 
     /// Build a [`DockArea`] and its styling handle in one call, mirroring
@@ -691,19 +699,46 @@ impl GeometryDockSkin {
     }
 
     /// The style as drawn now, with the modern look applied.
-    pub(crate) fn effective_style(style: &Rc<RefCell<DockGeometryStyle>>, cx: &App) -> DockGeometryStyle {
-        appearance(*style.borrow(), cx)
+    pub(crate) fn effective_style(&self, cx: &App) -> DockGeometryStyle {
+        appearance(self.style(), cx)
     }
 
-    /// What `Sidebars` needs to line its rails up with the dock.
-    pub(crate) fn rail_link(&self) -> (Rc<RefCell<DockGeometryStyle>>, RailPadding, WeakEntity<DockArea>) {
-        (self.style.clone(), self.rail_padding.clone(), self.area.clone())
+    pub(crate) fn set_frame_padding(&self, padding: [Option<Pixels>; 4], cx: &mut App) {
+        if self.frame_padding.replace(padding) != padding {
+            if let Some(area) = self.area.upgrade() {
+                area.update(cx, |_, cx| cx.notify());
+            }
+        }
+    }
+
+    pub(crate) fn enable_managed_drag(&self) {
+        self.managed_drag.set(true);
+    }
+
+    /// Give a band its own renderer and group cache while sharing the main
+    /// dock's live pane appearance, including per-panel effects.
+    pub(crate) fn band_skin(&self, cx: &mut gpui_kit::gpui::Context<DockArea>) -> Rc<Self> {
+        let inner = DockSkin::new(cx);
+        let inner_group = inner.tab_group_renderer();
+        let area = cx.weak_entity();
+        self.peers.borrow_mut().push(area.clone());
+        Rc::new(Self {
+            inner,
+            inner_group,
+            area,
+            dock_resizing: Rc::default(),
+            dock_hovered: Rc::default(),
+            frame_padding: Rc::default(),
+            ..self.clone()
+        })
     }
 
     fn notify(&self, cx: &mut App) {
-        if let Some(area) = self.area.upgrade() {
+        self.peers.borrow_mut().retain(|weak| {
+            let Some(area) = weak.upgrade() else { return false };
             area.update(cx, |_, cx| cx.notify());
-        }
+            true
+        });
     }
 }
 
@@ -721,10 +756,11 @@ impl DockAreaRenderer for GeometryDockSkin {
             .frame(window, cx)
             .gap(dock_channel(&style, cx))
             .p(style.gap.outer);
-        let [left, right, bottom] = self.rail_padding.get();
+        let [left, right, bottom, top] = self.frame_padding.get();
         let frame = match left { Some(p) => frame.pl(p), None => frame };
         let frame = match right { Some(p) => frame.pr(p), None => frame };
         let frame = match bottom { Some(p) => frame.pb(p), None => frame };
+        let frame = match top { Some(p) => frame.pt(p), None => frame };
         match style.gap.background {
             Some(color) => frame.bg(color),
             None => frame.bg(cx.theme().tokens.background),
@@ -956,6 +992,7 @@ impl DockAreaRenderer for GeometryDockSkin {
         // missing and keeps the saved state, so a save after a load writes the
         // entry back out. See crate::placeholder.
         let placeholder = cx.new(|cx| crate::placeholder::MissingPanel::for_state(state.clone(), cx));
+        crate::restore::track(&placeholder);
         Some(std::sync::Arc::new(
             gpui_kit::component::dock::PanelHandle::new(placeholder),
         ))
@@ -971,6 +1008,7 @@ impl DockAreaRenderer for GeometryDockSkin {
             area: self.area.clone(),
             style: self.style.clone(),
             panel_effects: self.panel_effects.clone(),
+            managed_drag: self.managed_drag.clone(),
         })
     }
 }
@@ -1129,6 +1167,7 @@ struct GeometryTabGroup {
     area: WeakEntity<DockArea>,
     style: Rc<RefCell<DockGeometryStyle>>,
     panel_effects: Rc<RefCell<HashMap<PanelId, PanelEffect>>>,
+    managed_drag: Rc<Cell<bool>>,
 }
 
 impl GeometryTabGroup {
@@ -1240,11 +1279,7 @@ impl TabGroupRenderer for GeometryTabGroup {
             .children(card)
             // Note the group's painted size, so a pane dragged out of it
             // floats at the size it had in the dock.
-            .child(
-                canvas(move |bounds, _, _| crate::floating::record_group(node, bounds), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            )
+            .on_prepaint(move |bounds, _, _| crate::floating::record_group(node, bounds))
             // A collapsed group is a strip of tabs with no content; the
             // actions act on content, so gate them the same way the stock does.
             .when(!group.is_collapsed(), |this| {
@@ -1294,7 +1329,10 @@ impl TabGroupRenderer for GeometryTabGroup {
         let edges = TabEdgeStyle::current(cx);
         let focused = edge_tabs::group_focused(group, window, cx);
         let frame = edges.below_title_frame(focused, cx.theme().tab_active);
-        let content = self.inner.content_frame(group, window, cx);
+        let content = self.inner.content_frame(group, window, cx).when(
+            self.managed_drag.get() && group.is_droppable(),
+            |content| content.relative().children(crate::floating::cross_drop_targets(group)),
+        );
         // Left, right and bottom: the strip's rule is the fourth side.
         match frame {
             Some(color) if !group.is_collapsed() => content
@@ -1385,6 +1423,10 @@ impl TabGroupRenderer for GeometryTabGroup {
                 area: &self.area,
                 toggles_visible: self.dock.is_toggle_button_visible(),
                 close_visible: self.close_visible.get(),
+                managed_drag: self.managed_drag.get(),
+                emptiable: self.area.upgrade().is_some_and(|area| {
+                    area.read(cx).is_center_emptiable()
+                }),
                 pin,
                 corner,
             },
@@ -1409,8 +1451,11 @@ impl TabGroupRenderer for GeometryTabGroup {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let _ = window;
-        Some(crate::floating::drop_overlay(indicator, cx))
+        Some(if self.managed_drag.get() {
+            crate::floating::cross_drop_overlay(indicator, window, cx)
+        } else {
+            crate::floating::drop_overlay(indicator, cx)
+        })
     }
 
     fn render_empty(
