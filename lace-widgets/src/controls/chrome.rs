@@ -474,13 +474,13 @@ impl RenderOnce for Scrollbar {
                 let travel = (length - handle_len).max(0.0);
                 let pos = if max <= 0.0 { 0.0 } else { travel * (value / max).clamp(0.0, 1.0) as f32 };
                 let colors = rules::scrollbar(&style, s, on_handle);
-                // At rest an expanding bar hugs its far edge, slim; it
-                // grows toward the full width as `grow` runs to 1.
+                // Keep the track and thumb on the lane's centreline as the
+                // expanding bar grows from its rest width.
                 let slim = thick_full.min(rest + 2.0);
                 let thick = slim + (thick_full - slim) * grow;
                 let expanded = buttons && grow > 0.6;
-                let off = thick_full - thick;
-                // The track is as wide as the bar has grown, no wider.
+                let off = (thick_full - thick) * 0.5;
+                // The track grows with the bar and the thumb is inset equally.
                 if let Some(track) = colors.track {
                     let tb = if vertical { rect(x0 + off, y0, thick, h) } else { rect(x0, y0 + off, w, thick) };
                     round_rect(window, tb, 0.0, hsla(track), None);
@@ -498,15 +498,19 @@ impl RenderOnce for Scrollbar {
                         glyph::paint_triangle(window, r, dir, hsla(ink), btn * 0.5 + 2.0);
                     }
                 }
-                let pad = if thick >= 7.0 { 2.0 } else { 1.0 };
-                let hb = if vertical {
-                    rect(x0 + off + pad, y0 + btn + pos + pad, thick - 2.0 * pad, handle_len - 2.0 * pad)
-                } else {
-                    rect(x0 + btn + pos + pad, y0 + off + pad, handle_len - 2.0 * pad, thick - 2.0 * pad)
-                };
-                if max > 0.0 {
-                    let r = (thick - 2.0 * pad).min(handle_len - 2.0 * pad) / 2.0;
-                    round_rect(window, hb, r, hsla(colors.handle), None);
+                let pad: f32 = if thick >= 7.0 { 2.0 } else { 1.0 };
+                let cross_pad = pad.min((thick - 1.0).max(0.0) * 0.5);
+                let thumb_width = thick - 2.0 * cross_pad;
+                let thumb_length = handle_len - 2.0 * pad;
+                let cross = off + cross_pad;
+                let start = btn + pos + pad;
+                if max > 0.0 && thumb_length > 0.0 {
+                    let thumb = if vertical {
+                        rect(x0 + cross, y0 + start, thumb_width, thumb_length)
+                    } else {
+                        rect(x0 + start, y0 + cross, thumb_length, thumb_width)
+                    };
+                    round_rect(window, thumb, thumb_width.min(thumb_length) * 0.5, hsla(colors.handle), None);
                 }
 
                 // Pointer: handle hover, drag, page clicks, step buttons.
