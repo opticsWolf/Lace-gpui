@@ -22,7 +22,7 @@ use gpui_kit::AppContext;
 use gpui_kit::gpui::{
     canvas, div, point, ClickEvent, prelude::FluentBuilder, px, uniform_list, AnyElement, App, Context,
     DispatchPhase, Div, ElementId, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Role,
     ScrollStrategy, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription,
     TextRun, UniformListScrollHandle, Window,
 };
@@ -200,6 +200,8 @@ pub struct CellCtx<'a> {
 
 type CustomCell = Rc<dyn Fn(&CellCtx, &mut Window, &mut App) -> AnyElement>;
 type RowAction = Rc<dyn Fn(NodeId, &mut Window, &mut App)>;
+type RowLabel = Rc<dyn Fn(NodeId, &App) -> Option<SharedString>>;
+type CellLabel = Rc<dyn Fn(NodeId, usize, &Value, &App) -> Option<SharedString>>;
 
 /// How a column shows and edits its cells (`QStyledItemDelegate`).
 #[derive(Clone, Default)]
@@ -292,6 +294,16 @@ impl Delegate {
 
     fn editable(&self) -> bool {
         matches!(self, Delegate::Text | Delegate::Number { .. } | Delegate::Choice(_))
+    }
+
+    fn display_text(&self, value: &Value) -> SharedString {
+        match self {
+            Delegate::Number { decimals, .. } | Delegate::Slider { decimals, .. } => value.display(Some(*decimals)),
+            Delegate::DynamicSlider(range) => value.display(Some(range.decimals)),
+            Delegate::Button(label, _) | Delegate::Toggle(label) => label.clone(),
+            Delegate::Progress(max) => progress_label(value.as_f64().unwrap_or(0.0), *max),
+            _ => value.display(None),
+        }
     }
 }
 
@@ -465,6 +477,8 @@ pub struct ItemView {
     hscroll: f32,
     viewport: (f32, f32),
     visible_range: Option<VisibleRange>,
+    row_label: Option<RowLabel>,
+    cell_label: Option<CellLabel>,
     editing: Option<(NodeId, usize)>,
     editor: Option<Entity<InputState>>,
     editor_sub: Option<Subscription>,
@@ -515,6 +529,8 @@ impl ItemView {
             hscroll: 0.0,
             viewport: (0.0, 0.0),
             visible_range: None,
+            row_label: None,
+            cell_label: None,
             editing: None,
             editor: None,
             editor_sub: None,
@@ -544,6 +560,31 @@ impl ItemView {
         }
         self.columns[ix] = column;
         self
+    }
+
+    /// Customize accessible row names. Returning None uses the first cell's
+    /// accessible label.
+    pub fn row_accessibility_label(
+        mut self,
+        label: impl Fn(NodeId, &App) -> Option<SharedString> + 'static,
+    ) -> Self {
+        self.row_label = Some(Rc::new(label));
+        self
+    }
+
+    /// Customize accessible cell names, for example for a custom delegate.
+    /// Returning None uses the delegate's display text.
+    pub fn cell_accessibility_label(
+        mut self,
+        label: impl Fn(NodeId, usize, &Value, &App) -> Option<SharedString> + 'static,
+    ) -> Self {
+        self.cell_label = Some(Rc::new(label));
+        self
+    }
+
+    fn accessible_cell_label(&self, id: NodeId, column: usize, value: &Value, delegate: &Delegate, cx: &App) -> SharedString {
+        self.cell_label.as_ref().and_then(|label| label(id, column, value, cx))
+            .unwrap_or_else(|| delegate.display_text(value))
     }
 
     /// Selection behaviour.
@@ -1177,7 +1218,8 @@ impl ItemView {
         let style = cx.lace().clone();
         let pal = style.pal(State::NORMAL).clone();
         let grid = hsla(rules::frame_line(&style, State::NORMAL));
-        let focused = self.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
+        let has_focus = self.focus.contains_focused(window, cx);
+        let focused = has_focus && window.last_input_was_keyboard();
         let layout = self.column_layout(&style);
         let cols = self.scrolling_columns(&layout);
         let data = self.row_data(range, cx);
@@ -1194,6 +1236,21 @@ impl ItemView {
             let (fill, _) = rules::item_row(&style, s);
             let row = item_row_div(&style, s)
                 .id(ElementId::NamedInteger(self.id_name(), r.id as u64))
+                .aria_selected(selected)
+                .when(has_focus && self.current == Some(r.id) && self.editing.is_none(), |d| d.aria_active_descendant())
+                .map(|d| match self.mode {
+                    Mode::Table => d.role(Role::Row).aria_row_index(r.ix + usize::from(self.header)),
+                    Mode::Tree => d.role(Role::TreeItem).aria_level(r.depth + 1)
+                        .when(r.has_children, |d| d.aria_expanded(r.expanded)),
+                    Mode::List => d.role(Role::ListItem).aria_position_in_set(r.ix + 1).aria_size_of_set(self.rows.len()),
+                })
+                .when(window.is_a11y_active(), |d| {
+                    let label = self.row_label.as_ref().and_then(|label| label(r.id, cx)).unwrap_or_else(|| {
+                        let value = self.model.read(cx).value(r.id, 0);
+                        self.accessible_cell_label(r.id, 0, &value, &self.column_spec(0).delegate, cx)
+                    });
+                    d.aria_label(label)
+                })
                 .h(px(self.row_h()))
                 .w_full()
                 .flex_none()
@@ -1255,6 +1312,11 @@ impl ItemView {
             editing && matches!(spec.delegate, Delegate::Text | Delegate::Number { .. } | Delegate::Choice(_));
         let mut cell = div()
             .id(ElementId::NamedInteger(SharedString::from(format!("{}-c{c}", self.id_name())), id as u64))
+            .map(|d| match self.mode {
+                Mode::Table => d.role(Role::Cell).aria_column_index(c),
+                Mode::Tree | Mode::List => d.role(Role::Group),
+            })
+            .when(window.is_a11y_active(), |d| d.aria_label(self.accessible_cell_label(id, c, &value, &spec.delegate, cx)))
             .w(px(w))
             .h_full()
             .flex_none()
@@ -1440,8 +1502,7 @@ impl ItemView {
             }
             (Delegate::Progress(max), _) => {
                 let v = value.as_f64().unwrap_or(0.0);
-                let frac = (v / max.max(f64::EPSILON)).clamp(0.0, 1.0) as f32;
-                let label: SharedString = format!("{:.0}%", 100.0 * frac).into();
+                let label = progress_label(v, *max);
                 let h = (self.row_h() - 8.0 * self.scale).max(4.0);
                 let ps = State { disabled: s.disabled, ..State::NORMAL };
                 let (fill, ink) = progress_colors(style, ps);
@@ -1550,6 +1611,7 @@ impl ItemView {
             let resizable = matches!(self.column_spec(c).resize, Resize::Interactive(_));
             let section = header_section(style, s, title, sort)
                 .id(sid)
+                .when(self.mode == Mode::Table, |d| d.role(Role::ColumnHeader).aria_column_index(c))
                 .w(px(w))
                 .flex_none()
                 .relative()
@@ -1590,6 +1652,8 @@ impl ItemView {
             ix.bind(section, !self.sorting).into_any_element()
         });
         div().relative().w_full().h(px(style.control_height)).min_w_0().overflow_hidden().flex_none().flex()
+            .id("header")
+            .when(self.mode == Mode::Table, |d| d.role(Role::Row).aria_row_index(0))
             .child(header_section(style, State::NORMAL, SharedString::default(), None).absolute().inset_0())
             .children(groups)
             .into_any_element()
@@ -1763,6 +1827,12 @@ impl Render for ItemView {
         };
         div()
             .id(self.id.clone())
+            .map(|d| match self.mode {
+                Mode::Table => d.role(Role::Table)
+                    .aria_row_count(rows + usize::from(self.header)).aria_column_count(n),
+                Mode::Tree => d.role(Role::Tree),
+                Mode::List => d.role(Role::List),
+            })
             .key_context("ItemView")
             .track_focus(&self.focus)
             .tab_stop(true)
@@ -1840,6 +1910,11 @@ mod tests {
         next.rows = 0..0;
         assert!(visible_range_change(&mut last, next).is_some());
     }
+}
+
+fn progress_label(value: f64, max: f64) -> SharedString {
+    let fraction = (value / max.max(f64::EPSILON)).clamp(0.0, 1.0) as f32;
+    format!("{:.0}%", 100.0 * fraction).into()
 }
 
 /// OKLCH lightness step that tones an embedded progress fill.
