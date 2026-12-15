@@ -1,6 +1,6 @@
 [package]
 name = "lace-gpui"
-version = "0.0.13"
+version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Lace's OKLCH theming engine, ported to gpui-kit: 37 curated themes, a zero-dependency colour core, a bridge onto gpui_kit::ThemeColor, and Lace's dock look."
@@ -10,12 +10,12 @@ categories = ["gui"]
 
 [features]
 default = []
-# Bridge the Lace engine onto gpui-kit 0.8 (gpui_kit::Theme / ThemeColor).
+# Bridge the Lace engine onto gpui-kit 1.0 (gpui_kit::Theme / ThemeColor).
 # The colour core itself never pulls a dependency; only this feature does.
 gpui-kit = ["dep:gpui-kit"]
 
 [dependencies]
-gpui-kit = { version = "0.8", optional = true }
+gpui-kit = { version = "1.0", optional = true }
 
 [dev-dependencies]
 lace-widgets = { path = "lace-widgets" }

@@ -1,7 +1,7 @@
 # lace-gpui
 
 Lace's OKLCH theming engine and dock look, ported to
-[gpui-kit](https://crates.io/crates/gpui-kit) 0.8 (formerly `gpui-component`).
+[gpui-kit](https://crates.io/crates/gpui-kit) 1.0 (formerly `gpui-component`).
 
 [Lace](https://github.com/opticsWolf/Lace) (Apache-2.0, © opticsWolf) is a
 PySide6 docking framework. It derives a complete dock theme from three to five
@@ -19,7 +19,7 @@ The aim is screenshot parity with PySide Lace on the same theme.
 
 ```toml
 [dependencies]
-lace-gpui = { version = "0.0.13", features = ["gpui-kit"] }
+lace-gpui = { version = "0.1.0", features = ["gpui-kit"] }
 ```
 
 See [QUICKREF.md](QUICKREF.md) for the API at a glance and
@@ -123,7 +123,7 @@ What follows the theme:
   content, at 88 % opacity. The hovered area shows Lace's translucent overlay
   and the cross of five drop targets.
 
-What gpui-kit 0.8 can and cannot express is audited in
+What gpui-kit 0.8 could and could not express (audited before the 1.0 upgrade) is in
 [docs/gpui-kit-0.8-feasibility.md](docs/gpui-kit-0.8-feasibility.md). The
 short version:
 
@@ -216,7 +216,7 @@ against Lace 0.9.7. A few second-order differences remain outside them:
 
 ## The bridge
 
-`skin::apply_to_theme_color` maps about 125 of gpui-kit 0.8's `ThemeColor`
+`skin::apply_to_theme_color` maps about 125 of gpui-kit 1.0's `ThemeColor`
 fields from the `Tokens`:
 
 - backgrounds and text pairs;
