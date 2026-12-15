@@ -152,6 +152,12 @@ impl ColumnLayout {
         range.start.max(self.center.start)..range.end.min(self.center.end)
     }
 
+    fn visible(&self, edges: &[f32], scroll: f32) -> Range<usize> {
+        let x = edges[self.center.start] + scroll;
+        let range = intersecting_columns(edges, x, x + self.center_width);
+        range.start.min(self.center.end)..range.end.min(self.center.end)
+    }
+
     fn groups(
         &self,
         count: usize,
@@ -362,6 +368,28 @@ pub enum ViewEvent {
     CurrentChanged(Option<NodeId>),
     /// A row was activated (double-click, or Enter on a row with nothing to edit).
     Activated(NodeId),
+    /// The viewport intersects a different range of rows or unpinned columns.
+    VisibleRangeChanged {
+        /// Half-open display indices in the current row order.
+        rows: Range<usize>,
+        /// Half-open model column indices, excluding pinned columns and overscan.
+        columns: Range<usize>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VisibleRange {
+    rows: Range<usize>,
+    columns: Range<usize>,
+}
+
+fn visible_range_change(last: &mut Option<VisibleRange>, next: VisibleRange) -> Option<ViewEvent> {
+    if last.as_ref() == Some(&next) {
+        return None;
+    }
+    let event = ViewEvent::VisibleRangeChanged { rows: next.rows.clone(), columns: next.columns.clone() };
+    *last = Some(next);
+    Some(event)
 }
 
 #[derive(Clone)]
@@ -436,6 +464,7 @@ pub struct ItemView {
     scroll: UniformListScrollHandle,
     hscroll: f32,
     viewport: (f32, f32),
+    visible_range: Option<VisibleRange>,
     editing: Option<(NodeId, usize)>,
     editor: Option<Entity<InputState>>,
     editor_sub: Option<Subscription>,
@@ -485,6 +514,7 @@ impl ItemView {
             scroll: UniformListScrollHandle::new(),
             hscroll: 0.0,
             viewport: (0.0, 0.0),
+            visible_range: None,
             editing: None,
             editor: None,
             editor_sub: None,
@@ -1110,7 +1140,7 @@ impl ItemView {
     /// Ask a lazy model for the rows of `range` it lacks, and a page either
     /// side, so a scroll finds them there.
     fn fetch_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        if !self.model.read(cx).is_lazy() {
+        if range.is_empty() || !self.model.read(cx).is_lazy() {
             return;
         }
         let page = range.len().max(1);
@@ -1122,6 +1152,27 @@ impl ItemView {
         });
     }
 
+    fn report_viewport(&mut self, style: &LaceStyle, cx: &mut Context<Self>) {
+        let scroll = self.scroll.0.borrow().base_handle.offset().y;
+        let row_height = f64::from(self.row_h());
+        let top = (-scroll.to_f64()).max(0.0);
+        let first = ((top / row_height).floor() as usize).min(self.rows.len());
+        let end = if self.viewport.1 > 0.0 {
+            (((top + f64::from(self.viewport.1)) / row_height).ceil() as usize).min(self.rows.len())
+        } else {
+            first
+        };
+        let rows = first..end;
+        let layout = self.column_layout(style);
+        let columns = layout.visible(&self.column_edges, self.hscroll.min(layout.scroll_max));
+        if let Some(event) = visible_range_change(&mut self.visible_range, VisibleRange { rows: rows.clone(), columns }) {
+            cx.emit(event);
+        }
+        // The model's pending/cache tracking also handles partial fills,
+        // retries, and multiple views over the same lazy table.
+        self.fetch_rows(rows, cx);
+    }
+
     fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let style = cx.lace().clone();
         let pal = style.pal(State::NORMAL).clone();
@@ -1129,7 +1180,6 @@ impl ItemView {
         let focused = self.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
         let layout = self.column_layout(&style);
         let cols = self.scrolling_columns(&layout);
-        self.fetch_rows(range.clone(), cx);
         let data = self.row_data(range, cx);
         let mut out = Vec::with_capacity(data.len());
         for r in data {
@@ -1623,6 +1673,7 @@ impl Render for ItemView {
 
         let header = (self.header && self.mode != Mode::List).then(|| self.render_header(&style, window, cx));
         let measure = cx.entity().downgrade();
+        let measure_style = style.clone();
         let body = div()
             .relative()
             .flex_1()
@@ -1642,6 +1693,9 @@ impl Render for ItemView {
                                     this.viewport = size;
                                     cx.notify();
                                 }
+                                // This canvas follows the list in prepaint, after GPUI
+                                // applies its scroll offset and measures the viewport.
+                                this.report_viewport(&measure_style, cx);
                                 changed
                             })
                             .unwrap_or(false);
@@ -1758,13 +1812,33 @@ mod tests {
         assert_eq!(layout.scroll_max, 180.);
         assert_eq!(layout.rendered(&edges, 0.), 1..3);
         assert_eq!(layout.rendered(&edges, 180.), 2..4);
+        assert_eq!(layout.visible(&edges, 180.), 2..4);
+        assert_eq!(layout.visible(&edges, 100.), 2..4);
 
         let narrow = ColumnLayout::new(&edges, 70., |c| pins[c]);
         assert_eq!((narrow.left_width, narrow.center_width, narrow.right_width), (50., 0., 20.));
         assert_eq!(narrow.rendered(&edges, 0.), 1..1);
+        assert_eq!(narrow.visible(&edges, 0.), 1..1);
         let all_pinned = ColumnLayout::new(&edges, 500., |_| Some(Pin::Right));
         assert!(all_pinned.rendered(&edges, 0.).is_empty());
         assert_eq!(all_pinned.scroll_max, 0.);
+    }
+
+    #[test]
+    fn visible_range_is_emitted_once_and_changes_on_either_axis() {
+        let mut last = None;
+        let mut next = VisibleRange { rows: 0..4, columns: 1..5 };
+        assert_eq!(visible_range_change(&mut last, next.clone()), Some(ViewEvent::VisibleRangeChanged {
+            rows: 0..4,
+            columns: 1..5,
+        }));
+        assert_eq!(visible_range_change(&mut last, next.clone()), None);
+        next.rows = 1..5;
+        assert!(visible_range_change(&mut last, next.clone()).is_some());
+        next.columns = 2..6;
+        assert!(visible_range_change(&mut last, next.clone()).is_some());
+        next.rows = 0..0;
+        assert!(visible_range_change(&mut last, next).is_some());
     }
 }
 
