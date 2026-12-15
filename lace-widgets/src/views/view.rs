@@ -20,7 +20,7 @@ use std::rc::Rc;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::AppContext;
 use gpui_kit::gpui::{
-    canvas, div, point, ClickEvent, prelude::FluentBuilder, px, uniform_list, AnyElement, App, Context,
+    canvas, div, point, AccessibleAction, ClickEvent, prelude::FluentBuilder, px, uniform_list, AnyElement, App, Context,
     DispatchPhase, Div, ElementId, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Role,
     ScrollStrategy, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -163,6 +163,7 @@ impl ColumnLayout {
         count: usize,
         (center, offset): (Range<usize>, f32),
         separator: Hsla,
+        editor: Option<(f32, AnyElement)>,
         mut cell: impl FnMut(usize) -> AnyElement,
     ) -> [Div; 3] {
         let content = |width| div().flex().flex_none().relative().w(px(width)).h_full().overflow_hidden();
@@ -170,7 +171,8 @@ impl ColumnLayout {
             .children((0..self.center.start).map(&mut cell))
             .when(self.center.start > 0, |d| d.child(Self::separator(separator).right_0()));
         let middle = content(self.center_width)
-            .child(div().relative().left(px(offset)).flex().flex_none().h_full().children(center.map(&mut cell)));
+            .child(div().relative().left(px(offset)).flex().flex_none().h_full().children(center.map(&mut cell)))
+            .when_some(editor, |d, (x, cell)| d.child(div().absolute().left(px(x)).top_0().h_full().child(cell)));
         let right = content(self.right_width).justify_end()
             .children((self.center.end..count).map(cell))
             .when(self.center.end < count, |d| d.child(Self::separator(separator).left_0()));
@@ -870,7 +872,7 @@ impl ItemView {
         let mut widths = vec![0.0; n];
         let mut stretch = 0;
         for (c, w) in widths.iter_mut().enumerate() {
-            *w = k * match self.column_spec(c).resize {
+            *w = (k * match self.column_spec(c).resize {
                 Resize::Fixed(w) => w,
                 Resize::Interactive(w) => self.user_widths[c].unwrap_or(w),
                 Resize::Contents => contents[c],
@@ -878,7 +880,7 @@ impl ItemView {
                     stretch += 1;
                     0.0
                 }
-            };
+            }).max(0.0);
         }
         if stretch > 0 {
             let used: f32 = widths.iter().sum();
@@ -1208,17 +1210,20 @@ impl ItemView {
 
     /// Ask a lazy model for the rows of `range` it lacks, and a page either
     /// side, so a scroll finds them there.
-    fn fetch_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+    fn fetch_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> bool {
         if range.is_empty() || !self.model.read(cx).is_lazy() {
-            return;
+            return false;
         }
         let page = range.len().max(1);
         let want = range.start.saturating_sub(page)..range.end.saturating_add(page);
         self.model.update(cx, |m, cx| {
-            for r in m.request(want) {
+            let requests = m.request(want);
+            let requested = !requests.is_empty();
+            for r in requests {
                 cx.emit(ModelEvent::FetchRows { first: r.start, count: r.len() });
             }
-        });
+            requested
+        })
     }
 
     fn report_viewport(&mut self, style: &LaceStyle, cx: &mut Context<Self>) -> bool {
@@ -1239,9 +1244,9 @@ impl ItemView {
         }
         // The model's pending/cache tracking also handles partial fills,
         // retries, and multiple views over the same lazy table.
-        self.fetch_rows(rows.clone(), cx);
+        let requested = self.fetch_rows(rows.clone(), cx);
         if self.mode != Mode::Tree {
-            return false;
+            return requested;
         }
         // Model-side expansion (including expand_all) also requests children
         // when an expanded branch comes into view.
@@ -1252,12 +1257,12 @@ impl ItemView {
         for &id in &unloaded {
             self.set_expanded(id, true, cx);
         }
-        !unloaded.is_empty()
+        requested || !unloaded.is_empty()
     }
 
     fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let style = cx.lace().clone();
-        let pal = style.pal(State::NORMAL).clone();
+        let pal = *style.pal(State::NORMAL);
         let grid = hsla(rules::frame_line(&style, State::NORMAL));
         let has_focus = self.focus.contains_focused(window, cx);
         let focused = has_focus && window.last_input_was_keyboard();
@@ -1282,7 +1287,17 @@ impl ItemView {
                 .map(|d| match self.mode {
                     Mode::Table => d.role(Role::Row).aria_row_index(r.ix + usize::from(self.header)),
                     Mode::Tree => d.role(Role::TreeItem).aria_level(r.depth + 1)
-                        .when(r.has_children, |d| d.aria_expanded(r.expanded))
+                        .when(r.has_children, |d| {
+                            let (action, open) = if r.expanded {
+                                (AccessibleAction::Collapse, false)
+                            } else {
+                                (AccessibleAction::Expand, true)
+                            };
+                            let view = cx.entity().downgrade();
+                            d.aria_expanded(r.expanded).on_a11y_action(action, move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| this.set_expanded(r.id, open, cx));
+                            })
+                        })
                         .when(r.loading, |d| d.aria_description("Loading children")),
                     Mode::List => d.role(Role::ListItem).aria_position_in_set(r.ix + 1).aria_size_of_set(self.rows.len()),
                 })
@@ -1306,7 +1321,13 @@ impl ItemView {
                     }
                     cx.notify();
                 }));
-            let groups = layout.groups(self.widths.len(), cols.clone(), grid, |c| {
+            // Keep an open editor mounted if its column scrolls offscreen.
+            let editor = self.editing.filter(|&(id, c)| id == r.id && layout.center.contains(&c) && !cols.0.contains(&c))
+                .map(|(_, c)| {
+                    let x = self.column_edges[c] - self.column_edges[layout.center.start] - self.hscroll;
+                    (x, self.render_cell(&r, c, self.widths[c], s, &style, grid, window, cx))
+                });
+            let groups = layout.groups(self.widths.len(), cols.clone(), grid, editor, |c| {
                 self.render_cell(&r, c, self.widths[c], s, &style, grid, window, cx)
             });
             out.push(row.children(groups).into_any_element());
@@ -1643,7 +1664,7 @@ impl ItemView {
     fn render_header(&mut self, style: &LaceStyle, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let layout = self.column_layout(style);
         let line = hsla(rules::header(style, State::NORMAL).line);
-        let groups = layout.groups(self.widths.len(), self.scrolling_columns(&layout), line, |c| {
+        let groups = layout.groups(self.widths.len(), self.scrolling_columns(&layout), line, None, |c| {
             let w = self.widths[c];
             let pinned_right = c >= layout.center.end;
             let sid = ElementId::NamedInteger(SharedString::from(format!("{}-h", self.id_name())), c as u64);
@@ -1707,14 +1728,14 @@ impl ItemView {
 impl Render for ItemView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = cx.lace().clone();
-        let pal = style.pal(State::NORMAL).clone();
+        let pal = *style.pal(State::NORMAL);
         self.scale = style.font_scale;
         self.refresh_rows(cx);
         // A table with no headers and no rows has no columns: its header is
         // a bare band, as a QTableView over an empty model draws it.
         let n = {
             let m = self.model.read(cx);
-            if self.mode == Mode::Table && m.headers().is_empty() && self.rows.len() == 0 {
+            if self.mode == Mode::Table && m.headers().is_empty() && self.rows.is_empty() {
                 0
             } else {
                 m.column_count()
@@ -1806,8 +1827,8 @@ impl Render for ItemView {
                                 this.report_viewport(&measure_style, cx) || changed
                             })
                             .unwrap_or(false);
-                        // A notify raised mid-draw is dropped; ask for the next
-                        // frame so the new column widths show without input.
+                        // A notify raised mid-draw is dropped. Request another
+                        // frame after a resize or synchronous load response.
                         if changed {
                             window.request_animation_frame();
                         }
@@ -1900,6 +1921,39 @@ impl Render for ItemView {
     }
 }
 
+fn progress_label(value: f64, max: f64) -> SharedString {
+    let fraction = (value / max.max(f64::EPSILON)).clamp(0.0, 1.0) as f32;
+    format!("{:.0}%", 100.0 * fraction).into()
+}
+
+/// OKLCH lightness step that tones an embedded progress fill.
+const PROGRESS_TONE: f64 = 0.10;
+
+/// The toned fill of an embedded progress bar, and one label colour that
+/// reads on both that fill and the track.
+///
+/// The accent sinks 10 % toward a dark theme's background (darker) or a
+/// light theme's (brighter), flipping when that would push it past a
+/// usable lightness.
+fn progress_colors(style: &LaceStyle, s: State) -> (lace_gpui::color::Rgba, lace_gpui::color::Rgba) {
+    use lace_gpui::color;
+    let pal = style.pal(s);
+    let accent = crate::style::paint::accent(style, s);
+    let l = color::to_oklch(accent).0;
+    let mut dl = if color::is_dark(pal.window) { -PROGRESS_TONE } else { PROGRESS_TONE };
+    if !(0.25..=0.92).contains(&(l + dl)) {
+        dl = -dl;
+    }
+    let fill = color::step(accent, dl);
+    let track = rules::track(style, s);
+    let worst = |c| color::contrast_ratio(c, fill).min(color::contrast_ratio(c, track));
+    let ink = [pal.text, pal.highlighted_text]
+        .into_iter()
+        .max_by(|a, b| worst(*a).total_cmp(&worst(*b)))
+        .unwrap_or(pal.text);
+    (fill, ink)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1987,37 +2041,4 @@ mod tests {
         assert!(!model.has_children(a));
         assert!(!model.is_loading_children(a));
     }
-}
-
-fn progress_label(value: f64, max: f64) -> SharedString {
-    let fraction = (value / max.max(f64::EPSILON)).clamp(0.0, 1.0) as f32;
-    format!("{:.0}%", 100.0 * fraction).into()
-}
-
-/// OKLCH lightness step that tones an embedded progress fill.
-const PROGRESS_TONE: f64 = 0.10;
-
-/// The toned fill of an embedded progress bar, and one label colour that
-/// reads on both that fill and the track.
-///
-/// The accent sinks 10 % toward a dark theme's background (darker) or a
-/// light theme's (brighter), flipping when that would push it past a
-/// usable lightness.
-fn progress_colors(style: &LaceStyle, s: State) -> (lace_gpui::color::Rgba, lace_gpui::color::Rgba) {
-    use lace_gpui::color;
-    let pal = style.pal(s);
-    let accent = crate::style::paint::accent(style, s);
-    let l = color::to_oklch(accent).0;
-    let mut dl = if color::is_dark(pal.window) { -PROGRESS_TONE } else { PROGRESS_TONE };
-    if !(0.25..=0.92).contains(&(l + dl)) {
-        dl = -dl;
-    }
-    let fill = color::step(accent, dl);
-    let track = rules::track(style, s);
-    let worst = |c| color::contrast_ratio(c, fill).min(color::contrast_ratio(c, track));
-    let ink = [pal.text, pal.highlighted_text]
-        .into_iter()
-        .max_by(|a, b| worst(*a).total_cmp(&worst(*b)))
-        .unwrap_or(pal.text);
-    (fill, ink)
 }
