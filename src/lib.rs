@@ -29,6 +29,8 @@
 //! - [`overrides`] *(feature `gpui-kit`)* — a sparse set of colour-role
 //!   changes on top of a resolved theme, checked and bounded by the
 //!   rulebook.
+//! - [`placeholder`] *(feature `gpui-kit`)* — the Lace-styled stand-in for a
+//!   panel a saved layout names and this build cannot construct.
 //! - [`sidebar`] *(feature `gpui-kit`)* — auto-hide sidebars with peek,
 //!   pin/unpin, drag-to-dock and Lace's three focus modes.
 //! - [`floating`] *(feature `gpui-kit`)* — the whole-pane drag preview and
@@ -76,6 +78,9 @@ pub mod theme_json;
 
 #[cfg(feature = "gpui-kit")]
 pub mod overrides;
+
+#[cfg(feature = "gpui-kit")]
+pub mod placeholder;
 
 #[cfg(feature = "gpui-kit")]
 pub mod modern;
