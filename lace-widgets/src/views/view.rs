@@ -387,6 +387,9 @@ pub enum ViewEvent {
         /// Half-open model column indices, excluding pinned columns and overscan.
         columns: Range<usize>,
     },
+    /// An expanded tree branch needs its children. Add the rows to the
+    /// model and call ItemModel::finish_children, even for an empty result.
+    ExpandRequested(NodeId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -404,6 +407,18 @@ fn visible_range_change(last: &mut Option<VisibleRange>, next: VisibleRange) -> 
     Some(event)
 }
 
+fn change_expansion(model: &mut ItemModel, id: NodeId, open: Option<bool>) -> Option<ViewEvent> {
+    let node = model.node(id)?;
+    if !model.has_children(id) {
+        return None;
+    }
+    let to = open.unwrap_or(!node.expanded);
+    if to != node.expanded {
+        model.set_expanded(id, to);
+    }
+    (to && model.request_children(id)).then_some(ViewEvent::ExpandRequested(id))
+}
+
 #[derive(Clone)]
 struct RowData {
     id: NodeId,
@@ -412,6 +427,7 @@ struct RowData {
     check: Option<crate::controls::CheckState>,
     has_children: bool,
     expanded: bool,
+    loading: bool,
     enabled: bool,
     editable: bool,
 }
@@ -951,15 +967,27 @@ impl ItemView {
 
     // ----------------------------------------------------------- tree, checks
 
+    /// Open or close a branch in a tree view. Opening an unloaded branch
+    /// emits an expansion request.
+    pub fn set_expanded(&mut self, id: NodeId, open: bool, cx: &mut Context<Self>) {
+        self.toggle_expanded(id, Some(open), cx);
+    }
+
     fn toggle_expanded(&mut self, id: NodeId, open: Option<bool>, cx: &mut Context<Self>) {
-        self.model.update(cx, |m, cx| {
-            let Some(n) = m.node(id) else { return };
-            let to = open.unwrap_or(!n.expanded);
-            if n.expanded != to && !n.children.is_empty() {
-                m.set_expanded(id, to);
+        if self.mode != Mode::Tree {
+            return;
+        }
+        let event = self.model.update(cx, |m, cx| {
+            let revision = m.revision();
+            let event = change_expansion(m, id, open);
+            if m.revision() != revision {
                 cx.notify();
             }
+            event
         });
+        if let Some(event) = event {
+            cx.emit(event);
+        }
     }
 
     fn toggle_check(&mut self, id: NodeId, cx: &mut Context<Self>) {
@@ -1102,19 +1130,17 @@ impl ItemView {
             "end" => self.move_current(isize::MAX / 2, false, m.shift, cx),
             "left" | "right" if self.mode == Mode::Tree => {
                 let Some(id) = self.current else { return };
-                let (open, parent, has_kids) = {
-                    let n = self.model.read(cx).node(id);
-                    (n.is_some_and(|n| n.expanded), n.and_then(|n| n.parent), n.is_some_and(|n| !n.children.is_empty()))
-                };
+                let model = self.model.read(cx);
+                let Some(node) = model.node(id) else { return };
                 if key == "right" {
-                    if has_kids && !open {
+                    if model.has_children(id) && !node.expanded {
                         self.toggle_expanded(id, Some(true), cx);
-                    } else if has_kids {
+                    } else if node.expanded && !node.children.is_empty() {
                         self.move_current(1, true, false, cx);
                     }
-                } else if open {
+                } else if node.expanded {
                     self.toggle_expanded(id, Some(false), cx);
-                } else if let Some(p) = parent {
+                } else if let Some(p) = node.parent {
                     self.select(p, cx);
                 }
             }
@@ -1159,6 +1185,7 @@ impl ItemView {
                         check: None,
                         has_children: false,
                         expanded: false,
+                        loading: false,
                         enabled: true,
                         editable: false,
                     });
@@ -1169,8 +1196,9 @@ impl ItemView {
                     ix,
                     depth,
                     check: n.check,
-                    has_children: !n.children.is_empty(),
+                    has_children: m.has_children(id),
                     expanded: n.expanded,
+                    loading: n.expanded && m.is_loading_children(id),
                     enabled: n.enabled,
                     editable: n.editable,
                 })
@@ -1193,7 +1221,7 @@ impl ItemView {
         });
     }
 
-    fn report_viewport(&mut self, style: &LaceStyle, cx: &mut Context<Self>) {
+    fn report_viewport(&mut self, style: &LaceStyle, cx: &mut Context<Self>) -> bool {
         let scroll = self.scroll.0.borrow().base_handle.offset().y;
         let row_height = f64::from(self.row_h());
         let top = (-scroll.to_f64()).max(0.0);
@@ -1211,7 +1239,20 @@ impl ItemView {
         }
         // The model's pending/cache tracking also handles partial fills,
         // retries, and multiple views over the same lazy table.
-        self.fetch_rows(rows, cx);
+        self.fetch_rows(rows.clone(), cx);
+        if self.mode != Mode::Tree {
+            return false;
+        }
+        // Model-side expansion (including expand_all) also requests children
+        // when an expanded branch comes into view.
+        let model = self.model.read(cx);
+        let unloaded: Vec<_> = rows.filter_map(|ix| self.rows.get(ix).map(|(id, _)| id))
+            .filter(|&id| model.needs_children(id) && model.node(id).is_some_and(|node| node.expanded))
+            .collect();
+        for &id in &unloaded {
+            self.set_expanded(id, true, cx);
+        }
+        !unloaded.is_empty()
     }
 
     fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1241,7 +1282,8 @@ impl ItemView {
                 .map(|d| match self.mode {
                     Mode::Table => d.role(Role::Row).aria_row_index(r.ix + usize::from(self.header)),
                     Mode::Tree => d.role(Role::TreeItem).aria_level(r.depth + 1)
-                        .when(r.has_children, |d| d.aria_expanded(r.expanded)),
+                        .when(r.has_children, |d| d.aria_expanded(r.expanded))
+                        .when(r.loading, |d| d.aria_description("Loading children")),
                     Mode::List => d.role(Role::ListItem).aria_position_in_set(r.ix + 1).aria_size_of_set(self.rows.len()),
                 })
                 .when(window.is_a11y_active(), |d| {
@@ -1566,7 +1608,9 @@ impl ItemView {
                     .into_any_element()
             }
         };
-        cell = cell.child(content);
+        cell = cell.child(content).when(r.loading && c == 0 && self.mode == Mode::Tree, |d| {
+            d.child(div().flex_none().opacity(0.7).child("Loading…"))
+        });
 
         // Press selects; a double press edits or activates.
         cell.on_mouse_down(
@@ -1759,8 +1803,7 @@ impl Render for ItemView {
                                 }
                                 // This canvas follows the list in prepaint, after GPUI
                                 // applies its scroll offset and measures the viewport.
-                                this.report_viewport(&measure_style, cx);
-                                changed
+                                this.report_viewport(&measure_style, cx) || changed
                             })
                             .unwrap_or(false);
                         // A notify raised mid-draw is dropped; ask for the next
@@ -1909,6 +1952,40 @@ mod tests {
         assert!(visible_range_change(&mut last, next.clone()).is_some());
         next.rows = 0..0;
         assert!(visible_range_change(&mut last, next).is_some());
+    }
+
+    #[test]
+    fn expanding_a_lazy_branch_requests_once_and_applies_check_and_sort_on_fill() {
+        use crate::controls::CheckState;
+
+        let mut model = ItemModel::new(["Name"]);
+        let branch = model.add_row(None, vec!["branch".into()]);
+        model.set_checkable(branch, Some(CheckState::Unchecked));
+        assert!(model.mark_children_unloaded(branch));
+        assert!(model.has_children(branch));
+        assert_eq!(change_expansion(&mut model, branch, Some(true)), Some(ViewEvent::ExpandRequested(branch)));
+        assert!(model.is_loading_children(branch));
+        assert_eq!(change_expansion(&mut model, branch, Some(false)), None);
+        assert_eq!(change_expansion(&mut model, branch, Some(true)), None);
+        model.set_check(branch, CheckState::Checked);
+        model.sort(0, true);
+
+        let b = model.add_row(Some(branch), vec!["b".into()]);
+        let a = model.add_row(Some(branch), vec!["a".into()]);
+        model.set_checkable(a, Some(CheckState::Unchecked));
+        model.set_checkable(b, Some(CheckState::Unchecked));
+        model.finish_children(branch);
+        assert!(!model.is_loading_children(branch));
+        assert_eq!(model.visible(false), vec![(branch, 0), (a, 1), (b, 1)]);
+        assert_eq!(model.node(a).unwrap().check, Some(CheckState::Checked));
+        assert_eq!(model.node(b).unwrap().check, Some(CheckState::Checked));
+        assert_eq!(change_expansion(&mut model, branch, Some(true)), None);
+
+        assert!(model.mark_children_unloaded(a));
+        assert_eq!(change_expansion(&mut model, a, Some(true)), Some(ViewEvent::ExpandRequested(a)));
+        model.finish_children(a);
+        assert!(!model.has_children(a));
+        assert!(!model.is_loading_children(a));
     }
 }
 

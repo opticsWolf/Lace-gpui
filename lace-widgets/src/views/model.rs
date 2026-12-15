@@ -223,6 +223,12 @@ struct Lazy {
     limit: usize,
 }
 
+#[derive(Clone, Debug, Default)]
+struct LazyChildren {
+    requested: bool,
+    inherited_check: Option<CheckState>,
+}
+
 /// The item store.
 #[derive(Clone, Debug, Default)]
 pub struct ItemModel {
@@ -233,6 +239,8 @@ pub struct ItemModel {
     pub auto_tristate: bool,
     revision: u64,
     lazy: Option<Lazy>,
+    lazy_children: BTreeMap<NodeId, LazyChildren>,
+    sort_order: Option<(usize, bool)>,
 }
 
 impl EventEmitter<ModelEvent> for ItemModel {}
@@ -435,6 +443,7 @@ impl ItemModel {
     /// Remove `id` and its subtree.
     pub fn remove(&mut self, id: NodeId) {
         let Some(node) = self.nodes.get_mut(id).and_then(Option::take) else { return };
+        self.lazy_children.remove(&id);
         match node.parent {
             Some(p) => {
                 if let Some(pn) = self.node_mut(p) {
@@ -456,6 +465,7 @@ impl ItemModel {
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.roots.clear();
+        self.lazy_children.clear();
         self.reset_rows(0);
         self.touch();
     }
@@ -480,6 +490,73 @@ impl ItemModel {
             Some(p) => self.node(p).map(|n| n.children.as_slice()).unwrap_or(&[]),
             None => &self.roots,
         }
+    }
+
+    /// Mark an empty row as a branch whose children are loaded on expansion.
+    /// A tree view emits ExpandRequested when it requests those children.
+    /// Returns whether the row was newly marked.
+    pub fn mark_children_unloaded(&mut self, id: NodeId) -> bool {
+        if self.lazy.is_some() || !self.node(id).is_some_and(|n| n.children.is_empty()) || self.lazy_children.contains_key(&id) {
+            return false;
+        }
+        self.lazy_children.insert(id, LazyChildren::default());
+        self.touch();
+        true
+    }
+
+    /// Whether this row has loaded children or is waiting to load them.
+    pub fn has_children(&self, id: NodeId) -> bool {
+        self.lazy_children.contains_key(&id) || !self.children(Some(id)).is_empty()
+    }
+
+    /// Whether an expansion request for the row is pending.
+    pub fn is_loading_children(&self, id: NodeId) -> bool {
+        self.lazy_children.get(&id).is_some_and(|load| load.requested)
+    }
+
+    pub(super) fn needs_children(&self, id: NodeId) -> bool {
+        self.lazy_children.get(&id).is_some_and(|load| !load.requested)
+    }
+
+    pub(super) fn request_children(&mut self, id: NodeId) -> bool {
+        let Some(load) = self.lazy_children.get_mut(&id) else { return false };
+        if load.requested {
+            return false;
+        }
+        load.requested = true;
+        self.touch();
+        true
+    }
+
+    /// Finish an expansion request, including an empty result. Add rows with
+    /// the normal model methods, configure their checkability, then call this
+    /// method in the same model update. The branch's check state and the last
+    /// sort order apply to the arriving children.
+    pub fn finish_children(&mut self, id: NodeId) {
+        let Some(load) = self.lazy_children.remove(&id) else { return };
+        let inherited = self.node(id).and_then(|n| n.check).or(load.inherited_check);
+        let mut children = self.children(Some(id)).to_vec();
+        if self.auto_tristate {
+            if let Some(state) = inherited.filter(|state| *state != CheckState::Partial) {
+                let mut changed = Vec::new();
+                for &child in &children {
+                    self.set_check_down(child, state, &mut changed);
+                }
+            }
+            let mut parent = Some(id);
+            while let Some(p) = parent {
+                self.refresh_tristate(p);
+                parent = self.node(p).and_then(|n| n.parent);
+            }
+        }
+        if let Some(order) = self.sort_order {
+            self.sort_children(id, order);
+            while let Some(child) = children.pop() {
+                self.sort_children(child, order);
+                children.extend_from_slice(self.children(Some(child)));
+            }
+        }
+        self.touch();
     }
 
     /// A cell (Empty when missing).
@@ -570,6 +647,9 @@ impl ItemModel {
             changed.push((id, state));
         }
         if self.auto_tristate && state != CheckState::Partial {
+            if let Some(load) = self.lazy_children.get_mut(&id) {
+                load.inherited_check = Some(state);
+            }
             let kids = self.node(id).map(|n| n.children.clone()).unwrap_or_default();
             for c in kids {
                 self.set_check_down(c, state, changed);
@@ -622,21 +702,30 @@ impl ItemModel {
         if self.lazy.is_some() {
             return;
         }
-        let key = |m: &ItemModel, a: &NodeId, b: &NodeId| {
-            let o = m.value(*a, column).compare(&m.value(*b, column));
-            if ascending { o } else { o.reverse() }
-        };
+        let order = (column, ascending);
+        self.sort_order = Some(order);
         let mut roots = std::mem::take(&mut self.roots);
-        roots.sort_by(|a, b| key(self, a, b));
+        self.sort_ids(&mut roots, order);
         self.roots = roots;
         for i in 0..self.nodes.len() {
-            let Some(mut kids) = self.node_mut(i).map(|n| std::mem::take(&mut n.children)) else { continue };
-            kids.sort_by(|a, b| key(self, a, b));
-            if let Some(n) = self.node_mut(i) {
-                n.children = kids;
-            }
+            self.sort_children(i, order);
         }
         self.touch();
+    }
+
+    fn sort_children(&mut self, id: NodeId, order: (usize, bool)) {
+        let Some(mut kids) = self.node_mut(id).map(|n| std::mem::take(&mut n.children)) else { return };
+        self.sort_ids(&mut kids, order);
+        if let Some(n) = self.node_mut(id) {
+            n.children = kids;
+        }
+    }
+
+    fn sort_ids(&self, ids: &mut [NodeId], (column, ascending): (usize, bool)) {
+        ids.sort_by(|&a, &b| {
+            let order = self.value(a, column).compare(&self.value(b, column));
+            if ascending { order } else { order.reverse() }
+        });
     }
 
     /// The rows a view shows, in order, with their depth: children of
@@ -719,6 +808,21 @@ mod tests {
         let changed = m.set_check(src, CheckState::Checked);
         assert_eq!(changed.len(), 4);
         assert!(kids.iter().all(|&k| m.node(k).unwrap().check == Some(CheckState::Checked)));
+    }
+
+    #[test]
+    fn a_checked_ancestor_propagates_through_an_unloaded_uncheckable_branch() {
+        let mut m = ItemModel::new(["Name"]);
+        let parent = m.add_row(None, vec!["parent".into()]);
+        let branch = m.add_row(Some(parent), vec!["branch".into()]);
+        m.set_checkable(parent, Some(CheckState::Unchecked));
+        assert!(m.mark_children_unloaded(branch));
+        m.set_check(parent, CheckState::Checked);
+        let child = m.add_row(Some(branch), vec!["child".into()]);
+        m.set_checkable(child, Some(CheckState::Unchecked));
+        m.finish_children(branch);
+        assert_eq!(m.node(child).unwrap().check, Some(CheckState::Checked));
+        assert!(!m.mark_children_unloaded(branch));
     }
 
     #[test]
