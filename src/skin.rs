@@ -358,10 +358,20 @@ pub fn apply_spec(spec: &ThemeSpec, cx: &mut App) {
     apply_spec_styled(spec, WidgetStyle::Theme, cx);
 }
 
-#[derive(Clone, Copy, Default)]
+/// The recipe the running app was painted with, kept so the modern-look
+/// toggle can repaint without the caller having to hand it back: a spec, a
+/// widget rendering, and whatever role overrides sat on top.
+#[derive(Clone, Debug)]
+struct Recipe {
+    spec: ThemeSpec,
+    style: WidgetStyle,
+    overrides: crate::overrides::ThemeOverrides,
+}
+
+#[derive(Clone, Default)]
 struct Appearance {
     modern: bool,
-    applied: Option<(ThemeSpec, WidgetStyle)>,
+    applied: Option<Recipe>,
 }
 
 impl Global for Appearance {}
@@ -374,52 +384,159 @@ pub fn modern_look(cx: &App) -> bool {
 /// Toggle the modern look and refresh open windows. The choice carries over
 /// when applying another theme. Defaults to off.
 pub fn set_modern_look(enabled: bool, cx: &mut App) {
-    let mut settings = cx.try_global::<Appearance>().copied().unwrap_or_default();
+    let mut settings = cx.try_global::<Appearance>().cloned().unwrap_or_default();
     if settings.modern == enabled {
         return;
     }
     settings.modern = enabled;
+    let applied = settings.applied.clone();
     cx.set_global(settings);
-    if let Some((spec, style)) = settings.applied {
-        apply_spec_styled(&spec, style, cx);
-    } else {
-        cx.refresh_windows();
+    match applied {
+        Some(recipe) => {
+            apply_recipe(recipe, cx);
+        }
+        None => cx.refresh_windows(),
     }
 }
 
 /// Build and apply a [`ThemeSpec`] with the chosen widget rendering.
 pub fn apply_spec_styled(spec: &ThemeSpec, style: WidgetStyle, cx: &mut App) {
-    let modern = modern_look(cx);
-    cx.set_global(Appearance { modern, applied: Some((*spec, style)) });
-    let tokens = crate::build(spec);
-    let adjusted;
-    let (spec, tokens) = if modern {
-        adjusted = crate::modern::theme_spec(spec, &tokens);
-        (&adjusted, crate::build(&adjusted))
-    } else {
-        (spec, tokens)
+    apply_recipe(
+        Recipe {
+            spec: *spec,
+            style,
+            overrides: crate::overrides::ThemeOverrides::default(),
+        },
+        cx,
+    );
+}
+
+/// A theme as it reached the screen: the spec that derived it, its tokens —
+/// role overrides included — and what Lace had to adjust to publish them.
+///
+/// A host that builds a palette of its own from the same theme (lace-widgets
+/// does) takes both halves from here, so its widgets and gpui-kit's agree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Published {
+    pub spec: ThemeSpec,
+    pub tokens: Tokens,
+    pub report: crate::overrides::OverrideReport,
+}
+
+/// Apply a [`ThemeSpec`] with a sparse set of role overrides on top, through
+/// the normal apply path: `ThemeColor`, the dock tab strips, the sidebar
+/// rails and the drop overlay all follow, and so does anything the host
+/// derives from the returned [`Published`].
+///
+/// The overrides are held to Lace's rules by
+/// [`crate::overrides::resolve`], which reports what it had to move.
+pub fn apply_overrides(
+    base: &ThemeSpec,
+    overrides: &crate::overrides::ThemeOverrides,
+    cx: &mut App,
+) -> Published {
+    apply_overrides_styled(base, overrides, WidgetStyle::Theme, cx)
+}
+
+/// [`apply_overrides`] with a chosen widget rendering.
+pub fn apply_overrides_styled(
+    base: &ThemeSpec,
+    overrides: &crate::overrides::ThemeOverrides,
+    style: WidgetStyle,
+    cx: &mut App,
+) -> Published {
+    apply_recipe(
+        Recipe {
+            spec: *base,
+            style,
+            overrides: overrides.clone(),
+        },
+        cx,
+    )
+}
+
+/// Read a theme out of `json` ([`crate::theme_json::parse_one`]), put
+/// `overrides` on top, and apply it.
+///
+/// The one call a host needs for "load a theme file": a parse failure is a
+/// value, and the running theme is left alone.
+pub fn apply_theme_json(
+    json: &str,
+    overrides: Option<&crate::overrides::ThemeOverrides>,
+    cx: &mut App,
+) -> Result<Published, crate::theme_json::ThemeJsonError> {
+    let spec = crate::theme_json::parse_one(json)?;
+    let published = match overrides {
+        Some(overrides) => apply_overrides(&spec, overrides, cx),
+        None => {
+            apply_spec(&spec, cx);
+            Published {
+                spec,
+                tokens: crate::build(&spec),
+                report: crate::overrides::OverrideReport::default(),
+            }
+        }
     };
+    Ok(published)
+}
+
+/// Build, resolve and publish one recipe, keeping it for the modern-look
+/// toggle.
+fn apply_recipe(recipe: Recipe, cx: &mut App) -> Published {
+    let modern = modern_look(cx);
+    cx.set_global(Appearance {
+        modern,
+        applied: Some(recipe.clone()),
+    });
+    let (spec, tokens, report) = resolve_recipe(&recipe, modern);
+    publish(&spec, &tokens, recipe.style, modern, cx);
+    Published {
+        spec,
+        tokens,
+        report,
+    }
+}
+
+/// The spec and tokens a recipe resolves to: the modern look adjusts the
+/// spec, and role overrides land last so they win.
+fn resolve_recipe(
+    recipe: &Recipe,
+    modern: bool,
+) -> (ThemeSpec, Tokens, crate::overrides::OverrideReport) {
+    let base;
+    let spec = if modern {
+        base = crate::modern::theme_spec(&recipe.spec, &crate::build(&recipe.spec));
+        &base
+    } else {
+        &recipe.spec
+    };
+    crate::overrides::resolve(spec, &recipe.overrides)
+}
+
+/// Paint an app with tokens that are already resolved.
+fn publish(spec: &ThemeSpec, tokens: &Tokens, style: WidgetStyle, modern: bool, cx: &mut App) {
     {
         let theme = Theme::global_mut(cx);
-        apply_tokens(theme, &tokens);
+        apply_tokens(theme, tokens);
         if style == WidgetStyle::LaceBase {
-            crate::base_style::BaseStyle::from_spec(spec, &tokens).apply(theme, &tokens);
+            crate::base_style::BaseStyle::from_spec(spec, tokens).apply(theme, tokens);
         } else {
             // LaceStyle gates the ring on focus_width; gpui-kit's stock
             // default is on.
             theme.focus_ring = true;
             if modern {
                 let neutral = crate::modern::raised_fill(tokens.button_bg, tokens.text);
-                let primary = crate::modern::raised_fill(tokens.accent_color, tokens.highlighted_text);
+                let primary =
+                    crate::modern::raised_fill(tokens.accent_color, tokens.highlighted_text);
                 theme.tokens.button.background = neutral;
                 theme.tokens.button_secondary.background = neutral;
                 theme.tokens.button_primary.background = primary;
             }
         }
     }
-    crate::edge_tabs::TabEdgeStyle::install(tab_edges(&tokens), cx);
-    crate::sidebar::SidebarStyle::install(sidebar_style(&tokens), cx);
-    crate::floating::DropOverlayStyle::install(drop_overlay_style(&tokens), cx);
+    crate::edge_tabs::TabEdgeStyle::install(tab_edges(tokens), cx);
+    crate::sidebar::SidebarStyle::install(sidebar_style(tokens), cx);
+    crate::floating::DropOverlayStyle::install(drop_overlay_style(tokens), cx);
     // Colors were edited through `global_mut`, which does not rebuild the
     // Base projection (the stock scrollbar and resize handles) on its own.
     Theme::sync_base(cx);

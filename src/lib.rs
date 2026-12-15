@@ -26,6 +26,9 @@
 //!   the accent stripe, overflow, close and pin buttons.
 //! - [`theme_json`] *(feature `gpui-kit`)* — theme files in and out: Lace's
 //!   own five-seed form and gpui-kit's `ThemeSet`.
+//! - [`overrides`] *(feature `gpui-kit`)* — a sparse set of colour-role
+//!   changes on top of a resolved theme, checked and bounded by the
+//!   rulebook.
 //! - [`sidebar`] *(feature `gpui-kit`)* — auto-hide sidebars with peek,
 //!   pin/unpin, drag-to-dock and Lace's three focus modes.
 //! - [`floating`] *(feature `gpui-kit`)* — the whole-pane drag preview and
@@ -70,6 +73,9 @@ pub mod skin;
 
 #[cfg(feature = "gpui-kit")]
 pub mod theme_json;
+
+#[cfg(feature = "gpui-kit")]
+pub mod overrides;
 
 #[cfg(feature = "gpui-kit")]
 pub mod modern;
