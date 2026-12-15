@@ -46,6 +46,17 @@ pub const CELL_PAD: f32 = 4.0;
 const GRIP: f32 = 6.0;
 /// Smallest column a drag leaves, px.
 const MIN_COLUMN: f32 = 24.0;
+const COLUMN_OVERSCAN: f32 = 64.0;
+
+/// Indices of columns overlapping a half-open pixel interval.
+fn intersecting_columns(edges: &[f32], left: f32, right: f32) -> Range<usize> {
+    let first = edges[1..].partition_point(|&end| end <= left);
+    if right <= left {
+        return first..first;
+    }
+    let end = edges[..edges.len() - 1].partition_point(|&start| start < right);
+    first..end.max(first)
+}
 
 /// How the view lays out rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -282,7 +293,6 @@ struct RowData {
     id: NodeId,
     ix: usize,
     depth: usize,
-    cells: Vec<Value>,
     check: Option<crate::controls::CheckState>,
     has_children: bool,
     expanded: bool,
@@ -337,6 +347,7 @@ pub struct ItemView {
     columns: Vec<Column>,
     user_widths: Vec<Option<f32>>,
     widths: Vec<f32>,
+    column_edges: Vec<f32>,
     content_widths: (u64, Vec<f32>),
     rows: RowList,
     rows_rev: Option<u64>,
@@ -385,6 +396,7 @@ impl ItemView {
             columns: Vec::new(),
             user_widths: Vec::new(),
             widths: Vec::new(),
+            column_edges: vec![0.0],
             content_widths: (u64::MAX, Vec::new()),
             rows: RowList::Listed(Vec::new()),
             rows_rev: None,
@@ -640,7 +652,7 @@ impl ItemView {
         if self.content_widths.0 == rev && self.content_widths.1.len() == n {
             return self.content_widths.1.clone();
         }
-        let m = self.model.read(cx).clone();
+        let m = self.model.read(cx);
         // Text is measured at the style's size, so back to scale 1.
         let unscale = 1.0 / self.scale.max(0.01);
         let mut out = vec![0.0; n];
@@ -689,7 +701,7 @@ impl ItemView {
             self.user_widths.resize(n, None);
         }
         // Nothing to scroll, nothing to reserve.
-        let avail = (self.viewport.0 - if self.needs_vbar() { self.bar_gutter(style) } else { 0.0 }).max(0.0);
+        let avail = self.body_width(style);
         // Widths are set at font scale 1 and drawn at the style's.
         let k = self.scale;
         let mut widths = vec![0.0; n];
@@ -714,7 +726,30 @@ impl ItemView {
                 }
             }
         }
+        self.column_edges.clear();
+        self.column_edges.push(0.0);
+        let mut edge = 0.0;
+        for &width in &widths {
+            edge += width;
+            self.column_edges.push(edge);
+        }
         self.widths = widths;
+    }
+
+    fn body_width(&self, style: &LaceStyle) -> f32 {
+        (self.viewport.0 - if self.needs_vbar() { self.bar_gutter(style) } else { 0.0 }).max(0.0)
+    }
+
+    fn rendered_columns(&self, style: &LaceStyle) -> Range<usize> {
+        // The viewport is measured after the initial render.
+        if self.viewport.0 == 0.0 {
+            return 0..self.widths.len().min(1);
+        }
+        intersecting_columns(
+            &self.column_edges,
+            self.hscroll - COLUMN_OVERSCAN,
+            self.hscroll + self.body_width(style) + COLUMN_OVERSCAN,
+        )
     }
 
     // ------------------------------------------------------------- selection
@@ -976,7 +1011,6 @@ impl ItemView {
                         id,
                         ix,
                         depth,
-                        cells: m.cells(id),
                         check: None,
                         has_children: false,
                         expanded: false,
@@ -989,7 +1023,6 @@ impl ItemView {
                     id,
                     ix,
                     depth,
-                    cells: n.cells.clone(),
                     check: n.check,
                     has_children: !n.children.is_empty(),
                     expanded: n.expanded,
@@ -1020,7 +1053,8 @@ impl ItemView {
         let pal = style.pal(State::NORMAL).clone();
         let grid = hsla(rules::frame_line(&style, State::NORMAL));
         let focused = self.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
-        let total: f32 = self.widths.iter().sum();
+        let total = self.column_edges[self.widths.len()];
+        let cols = self.rendered_columns(&style);
         self.fetch_rows(range.clone(), cx);
         let data = self.row_data(range, cx);
         let mut out = Vec::with_capacity(data.len());
@@ -1042,6 +1076,7 @@ impl ItemView {
                 .relative()
                 .left(px(-self.hscroll))
                 .when(fill.is_none() && self.alternating && r.ix % 2 == 1, |d| d.bg(hsla(pal.alternate_base)))
+                .child(div().w(px(self.column_edges[cols.start])).flex_none())
                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                     if *h {
                         this.hovered = Some(r.id);
@@ -1050,8 +1085,8 @@ impl ItemView {
                     }
                     cx.notify();
                 }));
-            for (c, w) in self.widths.clone().into_iter().enumerate() {
-                row = row.child(self.render_cell(&r, c, w, s, &style, grid, window, cx));
+            for c in cols.clone() {
+                row = row.child(self.render_cell(&r, c, self.widths[c], s, &style, grid, window, cx));
             }
             out.push(row.into_any_element());
         }
@@ -1078,7 +1113,7 @@ impl ItemView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let spec = self.column_spec(c);
-        let value = r.cells.get(c).cloned().unwrap_or_default();
+        let value = self.model.read(cx).value(r.id, c);
         let (id, ix) = (r.id, r.ix);
         let editing = self.editing == Some((id, c));
         let align = match spec.align {
@@ -1379,15 +1414,17 @@ impl ItemView {
     }
 
     fn render_header(&mut self, style: &LaceStyle, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let headers = self.model.read(cx).headers().to_vec();
-        let mut row = div().flex().flex_none().relative().left(px(-self.hscroll));
-        for (c, w) in self.widths.clone().into_iter().enumerate() {
+        let cols = self.rendered_columns(style);
+        let mut row = div().flex().flex_none().relative().left(px(-self.hscroll))
+            .child(div().w(px(self.column_edges[cols.start])).flex_none());
+        for c in cols {
+            let w = self.widths[c];
             let sid = ElementId::NamedInteger(SharedString::from(format!("{}-h", self.id_name())), c as u64);
             let ix = Interaction::new(sid.clone(), window, cx);
             let mut s = ix.state(window, cx);
             s.hovered &= self.sorting;
             let sort = self.sort.filter(|(sc, _)| *sc == c).map(|(_, asc)| if asc { Sort::Ascending } else { Sort::Descending });
-            let title = headers.get(c).cloned().unwrap_or_default();
+            let title = self.model.read(cx).headers().get(c).cloned().unwrap_or_default();
             let resizable = matches!(self.column_spec(c).resize, Resize::Interactive(_));
             let section = header_section(style, s, title, sort)
                 .id(sid)
@@ -1454,11 +1491,10 @@ impl Render for ItemView {
             }
         };
         self.layout_columns(n, window, &style, cx);
-        let total: f32 = self.widths.iter().sum();
+        let total = self.column_edges[self.widths.len()];
         let extent = self.bar_extent(&style);
         let gutter = self.bar_gutter(&style);
-        let v_gutter = if self.needs_vbar() { gutter } else { 0.0 };
-        let max_h = (total - (self.viewport.0 - v_gutter)).max(0.0);
+        let max_h = (total - self.body_width(&style)).max(0.0);
         self.hscroll = self.hscroll.clamp(0.0, max_h);
 
         let rows = self.rows.len();
@@ -1620,6 +1656,22 @@ impl Render for ItemView {
             .child(body)
             .children(hbar)
             .child(tracker)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_intersections_use_half_open_edges() {
+        let edges = [0., 40., 75., 100., 160.];
+        assert_eq!(intersecting_columns(&edges, -64., 1.), 0..1);
+        assert_eq!(intersecting_columns(&edges, 40., 100.), 1..3);
+        assert_eq!(intersecting_columns(&edges, 41., 101.), 1..4);
+        assert_eq!(intersecting_columns(&edges, 75., 75.), 2..2);
+        assert_eq!(intersecting_columns(&edges, 200., 300.), 4..4);
+        assert_eq!(intersecting_columns(&[0.], 0., 100.), 0..0);
     }
 }
 
