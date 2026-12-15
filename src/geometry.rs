@@ -588,6 +588,9 @@ pub struct GeometryDockSkin {
     // The wrapper sets this on rail edges and inner band seams. Outer
     // edges without a rail keep the style's outer gap.
     frame_padding: FramePadding,
+    // A collapsed bottom dock's height. Base asks for it without an `App`,
+    // so `frame` measures it from the live tab strip and keeps it here.
+    closed_strip: Rc<Cell<Pixels>>,
 }
 
 /// Frame overrides in left, right, bottom, top order.
@@ -621,6 +624,7 @@ impl GeometryDockSkin {
             panel_effects: Rc::new(RefCell::new(HashMap::new())),
             close_visible: Rc::new(Cell::new(false)),
             pin: Rc::new(RefCell::new(None)),
+            closed_strip: Rc::new(Cell::new(gpui_kit::base::dock::CLOSED_BOTTOM_STRIP)),
             dock_resizing: Rc::new(Cell::new(None)),
             dock_hovered: Rc::new(Cell::new(None)),
             peers: Rc::new(RefCell::new(vec![cx.weak_entity()])),
@@ -751,6 +755,15 @@ impl DockAreaRenderer for GeometryDockSkin {
         // the inter-dock channel; painting it with the gap colour backs both
         // that channel and the outer padding.
         let style = *self.style.borrow();
+        // A collapsed bottom dock shows only its tab strip, framed like a
+        // pane, beneath the seam: base's fixed strip is shorter than Lace's,
+        // which pushed the tabs off the bottom.
+        let edges = crate::edge_tabs::TabEdgeStyle::current(cx);
+        let rim = pane_outline(&style, &edges, false).map_or(px(0.), |o| o.width);
+        self.closed_strip.set(
+            (edges.height + rim * 2. + dock_channel(&style, cx))
+                .max(gpui_kit::base::dock::CLOSED_BOTTOM_STRIP),
+        );
         let frame = self
             .inner
             .frame(window, cx)
@@ -980,6 +993,13 @@ impl DockAreaRenderer for GeometryDockSkin {
             .child(strip)
             .child(tracker)
             .into_any_element()
+    }
+
+    fn closed_dock_extent(&self, placement: DockPlacement) -> Pixels {
+        match placement {
+            DockPlacement::Bottom => self.closed_strip.get(),
+            _ => px(0.),
+        }
     }
 
     fn build_placeholder(

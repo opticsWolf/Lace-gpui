@@ -216,6 +216,8 @@ const TAB_SPACING: Pixels = px(3.);
 /// The ‹ › pair's share of the strip: its 4px lead, two title buttons and
 /// the 2px between them.
 const TAB_ARROWS_WIDTH: Pixels = px(4. + 22. + 2. + 22.);
+/// How much room the tabs must have to spare before the arrows go again.
+const ARROW_HOLD: Pixels = px(8.);
 /// A title may shrink to this multiple of its elided stub (two characters
 /// and an ellipsis), Lace's `CRAMPED_FACTOR`; a lone tab, with nowhere to
 /// scroll to, goes down to the stub itself.
@@ -346,7 +348,10 @@ impl TabOverflow {
     /// the tabs fit again, not once they fit beside the arrows.
     pub fn from_excess(tabs: usize, excess: Pixels, was_shown: bool, back: bool, forward: bool) -> Self {
         let slack = px(0.5);
-        let room = if was_shown { TAB_ARROWS_WIDTH } else { px(0.) };
+        // Once up, they hold until the tabs fit with `ARROW_HOLD` to
+        // spare: a resize that ends right at the threshold would otherwise
+        // bring them up and take them down on alternate frames.
+        let room = if was_shown { TAB_ARROWS_WIDTH - ARROW_HOLD } else { px(0.) };
         let shown = tabs > 1 && excess > room + slack;
         Self {
             shown,
@@ -952,6 +957,10 @@ impl EdgeTabBar {
         });
 
         let leading = left.is_some() || bottom.is_some();
+        // The tabs run up against the buttons: overflowing, or elided to
+        // fill the row. Read from the last layout; the card it draws is
+        // absolutely placed, so it cannot change the answer.
+        let crowded = overflow.shown || tabs_reach_end(&self.scroll, tab_n);
         let trailing = (!collapsed).then(|| {
             let suffix = group
                 .active_panel()
@@ -1014,8 +1023,62 @@ impl EdgeTabBar {
                     .track_scroll(&self.scroll)
                     .children(tabs),
             )
-            .children(arrows)
-            .children(trailing)
+            // Tabs that run under the buttons would end in a hard vertical
+            // cut. While they overflow, the buttons sit on a card of the strip
+            // colour, its leading corner rounded like a tab, that casts a
+            // shadow over the tabs. The card is absolutely placed, so it
+            // changes no layout: a layout change here would flip the
+            // overflow test and make the arrows flicker. With no overflow
+            // there is no card, and the title bar keeps its straight line.
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(edges.height - rule)
+                    .when(crowded, |this| {
+                        // The theme's tab corner, held to the panel's: a
+                        // square dock (the Minimal preset) keeps it square.
+                        let r = edges.radius.min(corner);
+                        // A shade tinted from the strip itself, so it reads
+                        // as the strip in shadow rather than grey.
+                        let mut shade = strip_bg;
+                        shade.l *= 0.45;
+                        shade.a = CARD_SHADE_ALPHA;
+                        // The shade wraps the card's outline: as wide as the
+                        // shade plus the corner, rounded by both, so it bends
+                        // around the corner instead of ending square.
+                        let span = CARD_SHADE + r;
+                        let solid = CARD_SHADE / span;
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(-CARD_SHADE)
+                                .w(span)
+                                .rounded_tl(span)
+                                .bg(gpui_kit::gpui::linear_gradient(
+                                    90.,
+                                    gpui_kit::gpui::linear_color_stop(shade.opacity(0.), 0.),
+                                    gpui_kit::gpui::linear_color_stop(shade, solid),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right_0()
+                                .left_0()
+                                .bg(strip_bg)
+                                .rounded_tl(r),
+                        )
+                    })
+                    .children(arrows)
+                    .children(trailing),
+            )
             // The wheel over the tab row scrolls it through gpui's own
             // handler (a vertical wheel turns into horizontal scrolling).
             // The arrows follow the last layout. When this frame's layout
@@ -1058,10 +1121,26 @@ mod tests {
         assert_eq!((end.left, end.right), (true, false));
         let middle = TabOverflow::from_excess(3, px(80.), true, true, true);
         assert_eq!((middle.left, middle.right), (true, true));
-        // Once up, the arrows go as soon as the tabs would fit without them,
-        // not only once they fit beside them.
-        let fits_without = super::TAB_ARROWS_WIDTH - px(1.);
+        // Once up, the arrows go once the tabs would fit without them with
+        // `ARROW_HOLD` to spare, not only once they fit beside them.
+        let fits_without = super::TAB_ARROWS_WIDTH - super::ARROW_HOLD - px(1.);
         assert!(!TabOverflow::from_excess(3, fits_without, true, true, false).shown);
         assert!(TabOverflow::from_excess(3, fits_without, false, true, false).shown);
+        // Just inside the hold they stay up.
+        let held = super::TAB_ARROWS_WIDTH - px(1.);
+        assert!(TabOverflow::from_excess(3, held, true, true, false).shown);
     }
 }
+
+/// Whether the last tab ends at the tab row's right edge.
+fn tabs_reach_end(scroll: &ScrollHandle, tabs: usize) -> bool {
+    let Some(last) = tabs.checked_sub(1).and_then(|ix| scroll.bounds_for_item(ix)) else {
+        return false;
+    };
+    last.right() >= scroll.bounds().right() - px(1.)
+}
+
+/// How wide the shade beside the title-bar button card is.
+const CARD_SHADE: Pixels = px(10.);
+/// How strong that shade is at the card's edge.
+const CARD_SHADE_ALPHA: f32 = 0.18;
