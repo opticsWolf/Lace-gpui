@@ -56,7 +56,7 @@ const MIN_HEIGHT: Pixels = px(150.);
 /// What a resize always leaves of the dock behind the overlay.
 const MIN_CENTER_GAP: Pixels = px(50.);
 /// The resize grip on the overlay's inner edge.
-const GRIP: Pixels = px(6.);
+const GRIP: Pixels = px(8.);
 /// Space between a rail and its overlay, and around a maximized one.
 const INSET: Pixels = px(2.);
 /// The space a centred tab leaves between itself and its rail's edge.
@@ -478,6 +478,9 @@ pub struct Sidebars {
     pending: Option<Task<()>>,
     resizing: Rc<Cell<bool>>,
     center: Rc<Cell<Bounds<Pixels>>>,
+    /// The slide-out's margins from the last render: the dock's outer inset
+    /// along the rail, and the gap on the rail's side.
+    margins: Cell<(Pixels, Pixels)>,
     /// Drops of sidebar tabs on the dock; taken on the first render, which
     /// has the window the docking needs.
     dock_events: Option<Subscription>,
@@ -548,6 +551,7 @@ impl Sidebars {
             pending: None,
             resizing: Rc::new(Cell::new(false)),
             center: Rc::new(Cell::new(Bounds::default())),
+            margins: Cell::new((INSET, INSET)),
             dock_events: None,
             focus_mode: SidebarFocus::default(),
             restore: None,
@@ -1273,7 +1277,10 @@ impl Sidebars {
         } else {
             (px(220.), MIN_HEIGHT, center.height)
         };
-        let room = room - INSET * 2.;
+        // The slide-out sits `side` from its rail and must keep the dock's
+        // outer inset (`lead`) at the far edge, as a docked pane does.
+        let (lead, side) = self.margins.get();
+        let room = room - lead - side;
         if self.maximized {
             return room.max(min);
         }
@@ -1286,10 +1293,11 @@ impl Sidebars {
             return;
         };
         let center = self.center.get();
+        let side = self.margins.get().1;
         let extent = match pinned.edge {
-            SideEdge::Left => position.x - center.left() - INSET,
-            SideEdge::Right => center.right() - position.x - INSET,
-            SideEdge::Bottom => center.bottom() - position.y - INSET,
+            SideEdge::Left => position.x - center.left() - side,
+            SideEdge::Right => center.right() - position.x - side,
+            SideEdge::Bottom => center.bottom() - position.y - side,
         };
         let id = pinned.id;
         self.maximized = false;
@@ -1531,13 +1539,19 @@ impl Sidebars {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.resizing.set(true);
+                    // Resizing a peeked panel is working in it: keep it open.
+                    this.peek = false;
+                    this.pending = None;
                     cx.stop_propagation();
                 }),
             );
+        // The grip lies wholly inside the panel. Half outside, a press there
+        // counted as a click outside the panel, which closes it before the
+        // resize could start.
         let grip = match edge {
-            SideEdge::Left => grip.top_0().bottom_0().right(-GRIP / 2.).w(GRIP).cursor_ew_resize(),
-            SideEdge::Right => grip.top_0().bottom_0().left(-GRIP / 2.).w(GRIP).cursor_ew_resize(),
-            SideEdge::Bottom => grip.left_0().right_0().top(-GRIP / 2.).h(GRIP).cursor_ns_resize(),
+            SideEdge::Left => grip.top_0().bottom_0().right_0().w(GRIP).cursor_ew_resize(),
+            SideEdge::Right => grip.top_0().bottom_0().left_0().w(GRIP).cursor_ew_resize(),
+            SideEdge::Bottom => grip.left_0().right_0().top_0().h(GRIP).cursor_ns_resize(),
         };
 
         let panel = div()
@@ -1622,7 +1636,7 @@ impl Sidebars {
             center.width
         } else {
             center.height
-        } - INSET * 2.;
+        } - self.margins.get().0 - self.margins.get().1;
         let default = if entry.edge.vertical() {
             px(300.)
         } else {
@@ -1862,6 +1876,7 @@ impl Render for Sidebars {
         let top = top_band.map(|band| band_element(BandEdge::Top, band));
         let bottom_band = bottom_band.map(|band| band_element(BandEdge::Bottom, band));
         let spacing = DockSpacing { dock, lead, side: pad };
+        self.margins.set((lead, pad));
         let overlay = self.overlay(style, spacing, window, cx);
         let center_cell = self.center.clone();
         let workspace = cx.weak_entity();
