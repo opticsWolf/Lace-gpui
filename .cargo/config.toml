@@ -1,0 +1,5 @@
+# GPUI Fast overflows the default 1 MB main-thread stack on Windows in
+# unoptimised builds. Give this workspace's binaries (examples, tests) 8 MB.
+# Applications built on lace-gpui set their own stack size.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "link-arg=/STACK:8388608"]

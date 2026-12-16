@@ -2066,6 +2066,7 @@ dependencies = [
  "data-url",
  "futures",
  "gpui",
+ "gpui-fast",
  "gpui-pre-macros",
  "gpui_sum_tree",
  "html5ever",
@@ -2107,6 +2108,7 @@ dependencies = [
  "gpui",
  "gpui-base",
  "gpui-component-macros",
+ "gpui-fast",
  "gpui-kit-assets",
  "gpui-pre-macros",
  "gpui_sum_tree",
@@ -2489,8 +2491,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast-windows"
 version = "0.1.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "990758fb623aff96f8d097d103cd41e6ad1c6538ae9399c8d3346b0b99a703ab"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_windows 0.35.3",
@@ -2526,6 +2526,7 @@ dependencies = [
  "gpui",
  "gpui-base",
  "gpui-component",
+ "gpui-fast",
  "gpui-fast-platform",
  "gpui-fast-web",
  "gpui-kit-assets",
@@ -2542,6 +2543,7 @@ checksum = "7bf6f23ad9a0092be888e41ae8d9b7f4eba4d269353c0e26490ed9e4aba0a874"
 dependencies = [
  "anyhow",
  "gpui",
+ "gpui-fast",
  "log",
  "reqwest",
  "rust-embed",
@@ -3735,7 +3737,7 @@ dependencies = [
 
 [[package]]
 name = "lace-gpui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gpui-kit",
  "lace-widgets",

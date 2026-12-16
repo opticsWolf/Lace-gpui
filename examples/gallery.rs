@@ -3,7 +3,7 @@
 //! Run it with:
 //!
 //! ```sh
-//! cargo run --example gallery --features gpui-kit
+//! cargo run --example gallery --features gpui-fast
 //! ```
 //!
 //! A dock area (left rail 240px, right outline 220px, bottom log 140px,

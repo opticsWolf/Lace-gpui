@@ -18,7 +18,7 @@
 //! horizontally only, so the label is drawn as SVG text (gpui's SVG renderer
 //! shapes text with the system fonts) and tinted like an icon.
 
-use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::{Duration, Instant}};
 
 use gpui_kit::base::dock::{
     AnyDrag, DockArea, DockEvent, DockLayout, DockPlacement, DragPanel, DropTarget, InsertTarget,
@@ -50,6 +50,7 @@ use crate::geometry::GeometryDockSkin;
 const SHOW_DELAY: Duration = Duration::from_millis(150);
 /// Grace after the pointer leaves before a peeked panel hides.
 const HIDE_DELAY: Duration = Duration::from_millis(400);
+const SLIDE_DURATION: Duration = Duration::from_millis(145);
 /// The smallest panel Lace lets a sidebar overlay shrink to.
 const MIN_WIDTH: Pixels = px(200.);
 const MIN_HEIGHT: Pixels = px(150.);
@@ -431,6 +432,21 @@ struct SidebarDrag {
     panel: PanelId,
 }
 
+struct Slide {
+    panel: PanelId,
+    from: f32,
+    to: f32,
+    started: Instant,
+}
+
+impl Slide {
+    fn progress(&self, now: Instant) -> f32 {
+        let time = (now.duration_since(self.started).as_secs_f32() / SLIDE_DURATION.as_secs_f32()).min(1.0);
+        let eased = 1.0 - (1.0 - time).powi(3);
+        self.from + (self.to - self.from) * eased
+    }
+}
+
 /// gpui-base handles ordinary tab drags within one area. Its host drop
 /// event lets the wrapper resolve a tab from any of its three areas.
 pub(crate) struct AreaDrag {
@@ -469,6 +485,7 @@ pub struct Sidebars {
     pinnable: HashMap<PanelId, Pinnable>,
     pinned: Vec<Pinned>,
     open: Option<PanelId>,
+    slide: Option<Slide>,
     /// Opened by hovering: hides again once the pointer leaves.
     peek: bool,
     maximized: bool,
@@ -477,6 +494,8 @@ pub struct Sidebars {
     over_panel: bool,
     pending: Option<Task<()>>,
     resizing: Rc<Cell<bool>>,
+    /// Distance from the pointer to the panel edge when a resize began.
+    grab: Pixels,
     center: Rc<Cell<Bounds<Pixels>>>,
     /// The slide-out's margins from the last render: the dock's outer inset
     /// along the rail, and the gap on the rail's side.
@@ -543,6 +562,7 @@ impl Sidebars {
             pinnable: HashMap::new(),
             pinned: Vec::new(),
             open: None,
+            slide: None,
             peek: false,
             maximized: false,
             extents: HashMap::new(),
@@ -550,6 +570,7 @@ impl Sidebars {
             over_panel: false,
             pending: None,
             resizing: Rc::new(Cell::new(false)),
+            grab: px(0.),
             center: Rc::new(Cell::new(Bounds::default())),
             margins: Cell::new((INSET, INSET)),
             dock_events: None,
@@ -1135,7 +1156,13 @@ impl Sidebars {
             return;
         };
         if self.open != Some(panel) {
-            self.maximized = false;
+            if !self.slide.as_ref().is_some_and(|slide| slide.panel == panel && slide.to == 0.0) {
+                self.maximized = false;
+            }
+            let now = Instant::now();
+            let from = self.slide.as_ref().filter(|slide| slide.panel == panel)
+                .map_or(0.0, |slide| slide.progress(now));
+            self.slide = Some(Slide { panel, from, to: 1.0, started: now });
         }
         let handle = pinned.view.focus_handle(cx);
         self.open = Some(panel);
@@ -1194,10 +1221,14 @@ impl Sidebars {
                 self.restore = None;
             }
         }
-        self.open = None;
+        if let Some(panel) = self.open.take() {
+            let now = Instant::now();
+            let from = self.slide.as_ref().filter(|slide| slide.panel == panel)
+                .map_or(1.0, |slide| slide.progress(now));
+            self.slide = Some(Slide { panel, from, to: 0.0, started: now });
+        }
         self.missing_open = None;
         self.peek = false;
-        self.maximized = false;
         self.over_panel = false;
         self.pending = None;
         cx.notify();
@@ -1298,7 +1329,7 @@ impl Sidebars {
             SideEdge::Left => position.x - center.left() - side,
             SideEdge::Right => center.right() - position.x - side,
             SideEdge::Bottom => center.bottom() - position.y - side,
-        };
+        } + self.grab;
         let id = pinned.id;
         self.maximized = false;
         self.extents.insert(id, extent);
@@ -1338,6 +1369,16 @@ impl Sidebars {
                 if !*hovered {
                     this.schedule_hide(window, cx);
                 }
+            }))
+            .on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
+                this.drop_on_rail(drag.panel(), edge, window, cx);
+            }))
+            .on_drop(cx.listener(move |this, drag: &AnyDrag, window, cx| {
+                let panel = drag.value().downcast_ref::<SidebarDrag>().map(|drag| drag.panel)
+                    .or_else(|| drag.value().downcast_ref::<AreaDrag>().map(|drag| drag.panel));
+                if let Some(panel) = panel {
+                    this.drop_on_rail(panel, edge, window, cx);
+                }
             }));
         let rail = if edge.vertical() {
             // The first tab starts where the panes do (the dock's outer inset).
@@ -1346,6 +1387,16 @@ impl Sidebars {
             rail.h(style.rail).w_full().flex_row().items_center().pl(lead).pr(INSET)
         };
         Some(rail.children(tabs).into_any_element())
+    }
+
+    fn drop_on_rail(&mut self, panel: PanelId, edge: SideEdge, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_pinned(panel) {
+            self.pin(panel, None, window, cx);
+        }
+        if let Some(pinned) = self.pinned.iter_mut().find(|pinned| pinned.id == panel) {
+            pinned.edge = edge;
+            cx.notify();
+        }
     }
 
     fn tab(&self, pinned: &Pinned, style: SidebarStyle, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1468,7 +1519,8 @@ impl Sidebars {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let Some(pinned) = self.open_pinned() else {
+        let displayed = self.open.or_else(|| self.slide.as_ref().map(|slide| slide.panel));
+        let Some(pinned) = displayed.and_then(|id| self.pinned.iter().find(|p| p.id == id)) else {
             return self.missing_overlay(style, spacing, cx);
         };
         let id = pinned.id;
@@ -1487,6 +1539,17 @@ impl Sidebars {
         let maximized = self.maximized;
 
         let title = div()
+            .id("lace-sidebar-title")
+            .on_drag(AnyDrag::new(SidebarDrag { panel: id }), {
+                let view = pinned.view.clone();
+                let size = self.float_size(pinned);
+                let me = cx.weak_entity();
+                move |_: &AnyDrag, _, _, cx| {
+                    cx.stop_propagation();
+                    _ = me.update(cx, |this, cx| this.close_overlay(cx));
+                    cx.new(|_| FloatingPane::new(view.clone(), size))
+                }
+            })
             .flex()
             .flex_none()
             .items_center()
@@ -1537,7 +1600,19 @@ impl Sidebars {
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, event: &gpui_kit::gpui::MouseDownEvent, _, cx| {
+                    // Keep the edge where it was grabbed instead of jumping
+                    // it under the pointer.
+                    if let Some(pinned) = this.open_pinned() {
+                        let center = this.center.get();
+                        let side = this.margins.get().1;
+                        let pointer = match pinned.edge {
+                            SideEdge::Left => event.position.x - center.left() - side,
+                            SideEdge::Right => center.right() - event.position.x - side,
+                            SideEdge::Bottom => center.bottom() - event.position.y - side,
+                        };
+                        this.grab = this.extent(pinned) - pointer;
+                    }
                     this.resizing.set(true);
                     // Resizing a peeked panel is working in it: keep it open.
                     this.peek = false;
@@ -1569,12 +1644,20 @@ impl Sidebars {
                     .border_color(outline.color.unwrap_or(cx.theme().border))
             })
             .map(|frame| {
-                if crate::skin::modern_look(cx) {
-                    let is_light = !cx.theme().mode.is_dark();
-                    frame.shadow(crate::modern::box_shadows(crate::modern::Elevation::Overlay, is_light))
-                } else {
-                    frame.shadow_lg()
+                let mut shadows = crate::modern::box_shadows(
+                    crate::modern::Elevation::Overlay,
+                    !cx.theme().mode.is_dark(),
+                );
+                for (index, shadow) in shadows.iter_mut().enumerate() {
+                    let distance = if index == 0 { px(2.) } else { px(4.) };
+                    shadow.offset = match edge {
+                        SideEdge::Left => gpui_kit::gpui::point(distance, px(0.)),
+                        SideEdge::Right => gpui_kit::gpui::point(-distance, px(0.)),
+                        SideEdge::Bottom => gpui_kit::gpui::point(px(0.), -distance),
+                    };
+                    shadow.blur_radius = if index == 0 { px(6.) } else { px(16.) };
                 }
+                frame.shadow(shadows)
             })
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 this.over_panel = *hovered;
@@ -1616,7 +1699,16 @@ impl Sidebars {
                     .child(pinned.view.view()),
             )
             .child(grip);
-        Some(place(panel, edge, extent, spacing).into_any_element())
+        let progress = self.slide.as_ref().filter(|slide| slide.panel == id)
+            .map_or(1.0, |slide| slide.progress(Instant::now()));
+        let offset = (extent + spacing.side) * (1.0 - progress);
+        let panel = place(panel, edge, extent, spacing);
+        let panel = match edge {
+            SideEdge::Left => panel.left(spacing.side - offset),
+            SideEdge::Right => panel.right(spacing.side - offset),
+            SideEdge::Bottom => panel.bottom(spacing.side - offset),
+        };
+        Some(panel.into_any_element())
     }
 
     /// The slide-out for a saved entry the host cannot provide: the same
@@ -1795,6 +1887,7 @@ impl Sidebars {
         tab.on_click(cx.listener(move |this, _, _, cx| {
             this.missing_open = Some(index);
             this.open = None;
+            this.slide = None;
             this.peek = false;
             cx.notify();
         }))
@@ -1815,6 +1908,13 @@ fn place<E: gpui_kit::gpui::Styled>(panel: E, edge: SideEdge, extent: Pixels, sp
 
 impl Render for Sidebars {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(slide) = &self.slide {
+            if slide.started.elapsed() >= SLIDE_DURATION {
+                self.slide = None;
+            } else {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        }
         if self.dock_events.is_none() {
             let area = self.area.clone();
             self.dock_events = Some(cx.subscribe_in(&area, window, Self::on_dock_event));
@@ -1885,6 +1985,7 @@ impl Render for Sidebars {
 
         let center = div()
             .relative()
+            .overflow_hidden()
             .flex_1()
             .min_h_0()
             .size_full()
@@ -2011,6 +2112,8 @@ impl Sidebars {
                 .on_drop(cx.listener(move |this, item: &AnyDrag, window, cx| {
                     if let Some(drag) = item.value().downcast_ref::<AreaDrag>() {
                         this.dock_edge(drag.panel, side, window, cx);
+                    } else if let Some(drag) = item.value().downcast_ref::<SidebarDrag>() {
+                        this.dock_edge(drag.panel, side, window, cx);
                     }
                 }))
                 .into_any_element()
@@ -2027,7 +2130,7 @@ impl Sidebars {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel_home(panel, cx).is_none() {
+        if !self.is_pinned(panel) && self.panel_home(panel, cx).is_none() {
             return;
         }
         let (dest, region) = match side {
@@ -2039,7 +2142,25 @@ impl Sidebars {
         let insert = dest.read(cx).layout(region)
             .filter(|tree| tree.panels().any(|id| id != panel))
             .map(|tree| InsertTarget::Split { node: tree.root().id(), placement: side, size: None });
-        self.move_docked(panel, &dest, region, insert, window, cx);
+        if let Some(ix) = self.pinned.iter().position(|pinned| pinned.id == panel) {
+            let pinned = self.pinned.remove(ix);
+            if self.open == Some(panel) {
+                self.close_overlay(cx);
+            }
+            dest.update(cx, |area, cx| {
+                area.add_panel_view(pinned.view, region, None, window, cx);
+                if let Some(insert) = insert {
+                    area.move_panel(panel, insert, window, cx);
+                }
+                if region != DockPlacement::Center && !area.is_dock_open(region) {
+                    area.toggle_dock(region, window, cx);
+                }
+                area.select_panel(panel, window, cx);
+            });
+            cx.notify();
+        } else {
+            self.move_docked(panel, &dest, region, insert, window, cx);
+        }
     }
 
     pub(crate) fn resize_band(&mut self, edge: BandEdge, y: Pixels, cx: &mut Context<Self>) {
@@ -2208,6 +2329,19 @@ fn xml_escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slide_eases_and_reverses_without_jumping() {
+        let started = Instant::now();
+        let opening = Slide { panel: PanelId::from_u64(1), from: 0.0, to: 1.0, started };
+        assert_eq!(opening.progress(started), 0.0);
+        assert_eq!(opening.progress(started + SLIDE_DURATION), 1.0);
+        let halfway = opening.progress(started + SLIDE_DURATION / 2);
+        assert!(halfway > 0.5 && halfway < 1.0);
+        let closing = Slide { panel: opening.panel, from: halfway, to: 0.0, started };
+        assert_eq!(closing.progress(started), halfway);
+        assert_eq!(closing.progress(started + SLIDE_DURATION), 0.0);
+    }
 
     fn keyed(id: u64, key: &str) -> (PanelId, SharedString) {
         (PanelId::from_u64(id), SharedString::from(key.to_string()))

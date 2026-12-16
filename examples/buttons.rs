@@ -3,7 +3,7 @@
 //! Run it with:
 //!
 //! ```sh
-//! cargo run --example buttons --features gpui-kit
+//! cargo run --example buttons --features gpui-fast
 //! ```
 //!
 //! Styling is the Lace palette plus Lace radii only

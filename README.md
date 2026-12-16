@@ -19,7 +19,7 @@ The aim is screenshot parity with PySide Lace on the same theme.
 
 ```toml
 [dependencies]
-lace-gpui = { version = "0.2.0", features = ["gpui-kit"] }
+lace-gpui = { version = "0.2.0", features = ["gpui-fast"] }
 ```
 
 See [QUICKREF.md](QUICKREF.md) for the API at a glance and
@@ -43,7 +43,36 @@ See [QUICKREF.md](QUICKREF.md) for the API at a glance and
 | `dock_icons` | The tabler icons Lace draws its close and title-bar buttons with | `gpui-kit` |
 
 The colour core, the engine, the contrast pass and the themes have **zero
-dependencies**. Only the `gpui-kit` feature pulls in a crate.
+dependencies**. Only the GUI features pull in crates.
+
+### GPUI backend
+
+The gpui-kit modules need a GPUI backend, chosen by feature:
+
+| Feature | Backend |
+|---|---|
+| `gpui-fast` (recommended) | [GPUI Fast](https://github.com/longbridge/gpui-fast) |
+| `gpui-pre` | gpui 0.3 |
+
+`gpui-kit` alone names no backend and fails to build with a message saying
+so. `lace-widgets` defaults to `gpui-fast`; build it with
+`default-features = false, features = ["gpui-pre"]` for gpui 0.3.
+
+On Windows, GPUI Fast overflows the default 1 MB main-thread stack in debug
+builds. This workspace links its examples and tests with an 8 MB stack
+(`.cargo/config.toml`); an application should do the same, for example
+`-C link-arg=/STACK:8388608` under MSVC.
+
+GPUI Fast 0.1.23 on Windows stops redrawing a window after its first frame
+([longbridge/gpui-fast#268](https://github.com/longbridge/gpui-fast/pull/268),
+fixed after that release). This workspace patches it from
+`patches/gpui-fast-windows`. A `[patch]` only applies to the workspace that
+declares it, so an application on gpui-fast 0.1.23 needs the same entry:
+
+```toml
+[patch.crates-io]
+gpui-fast-windows = { path = "path/to/patches/gpui-fast-windows" }
+```
 
 The workspace also holds **`lace-widgets`**, which draws LaceStyle as custom
 gpui widgets (push buttons, checks, fields, ranges, containers, chrome, item
@@ -142,7 +171,7 @@ short version:
 
 ## Examples
 
-All but `dump_tokens` need `--features gpui-kit`.
+All but `dump_tokens` need `--features gpui-fast`.
 
 | Example | What it shows |
 |---|---|
@@ -156,11 +185,11 @@ All but `dump_tokens` need `--features gpui-kit`.
 | `lace-widgets`: `lacestyle` | The LaceStyle widget catalogue. |
 
 ```sh
-cargo run --release --features gpui-kit --example lace_workbench -- violet_haze
+cargo run --release --features gpui-fast --example lace_workbench -- violet_haze
 ```
 
 ```sh
-cargo run --features gpui-kit --example dock_geometry
+cargo run --features gpui-fast --example dock_geometry
 ```
 
 ```sh
@@ -248,7 +277,7 @@ cargo test
 ```
 
 ```sh
-cargo test --features gpui-kit
+cargo test --features gpui-fast
 ```
 
 ```sh
@@ -256,17 +285,17 @@ cargo test -p lace-widgets
 ```
 
 ```sh
-cargo check --all-targets --features gpui-kit
+cargo check --all-targets --features gpui-fast
 ```
 
 | Suite | Tests | Covers |
 |---|---|---|
-| lib (`--features gpui-kit`) | 48 | Colour math, `BaseStyle`, the skin's theme-to-dock mapping (tab stripes, sidebar rings), geometry defaults and side ownership, overflow, floating sizes and sidebar layout |
+| lib (`--features gpui-fast`) | 48 | Colour math, `BaseStyle`, the skin's theme-to-dock mapping (tab stripes, sidebar rings), geometry defaults and side ownership, overflow, floating sizes and sidebar layout |
 | `tests/engine.rs` | 16 | Every theme derives with a unique fingerprint. Text, surface and status floors, `keep_tint`, geometry passthrough, explicit-colour caps |
 | `tests/classic_parity.rs` | 1 | The classic Basics' shared tokens pinned to Lace 0.9.7 |
 | `lace-widgets` | 29 | LaceStyle tones, rules and paint |
 
-The `gpui-kit` feature build links gpui's windowing stack. On a headless Linux
+A GUI build (`gpui-fast` or `gpui-pre`) links GPUI's windowing stack. On a headless Linux
 box it needs `libxkbcommon`, `libxkbcommon-x11` and related packages;
 `cargo check` needs none of them.
 

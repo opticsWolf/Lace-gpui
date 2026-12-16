@@ -4,6 +4,32 @@ All notable changes to lace-gpui are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.2.1] - 2026-12-16
+
+### Added
+
+- Sidebar panels slide out and back in (145 ms ease-out).
+- A sidebar panel can be dragged out of the sidebar by its titlebar.
+
+### Fixed
+
+- Resizing a sidebar panel keeps its edge where it was grabbed instead of
+  jumping it under the pointer.
+
+### Changed
+
+- **Breaking:** the GPUI backend is now chosen by feature. `gpui-fast`
+  ([GPUI Fast](https://github.com/longbridge/gpui-fast)) is the recommended
+  backend and `gpui-pre` keeps gpui 0.3. `gpui-kit` alone no longer builds;
+  dependents that enabled it should enable `gpui-fast` instead.
+- gpui-kit is used without its default features, so only the chosen backend
+  is built.
+- `lace-widgets` defaults to `gpui-fast`.
+- The workspace links its examples and tests with an 8 MB stack on Windows,
+  because GPUI Fast overflows the default 1 MB stack in debug builds.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
@@ -141,5 +167,7 @@ the 0.0.x series.
   - a kit page;
   - the workbench.
 
+[Unreleased]: https://github.com/opticsWolf/Lace-gpui/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/opticsWolf/Lace-gpui/compare/a5fdcc7...v0.2.1
 [0.2.0]: https://github.com/opticsWolf/Lace-gpui/compare/369daf7...a5fdcc7
 [0.1.0]: https://github.com/opticsWolf/Lace-gpui/commits/369daf7

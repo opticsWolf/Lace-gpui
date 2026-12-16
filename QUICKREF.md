@@ -6,7 +6,7 @@ for, and [ARCHITECTURE.md](ARCHITECTURE.md) explains how the pieces connect.
 ## Setup
 
 ```toml
-lace-gpui = { version = "0.2.0", features = ["gpui-kit"] }
+lace-gpui = { version = "0.2.0", features = ["gpui-fast"] }
 ```
 
 ```rust
@@ -212,19 +212,19 @@ A lazy table never sorts, and a row's `NodeId` is its index. `cargo run -p lace-
 ## Commands
 
 ```sh
-cargo run --release --features gpui-kit --example lace_workbench -- dark_neo
+cargo run --release --features gpui-fast --example lace_workbench -- dark_neo
 ```
 
 ```sh
-cargo run --features gpui-kit --example dock_geometry
+cargo run --features gpui-fast --example dock_geometry
 ```
 
 ```sh
-cargo run --features gpui-kit --example gallery
+cargo run --features gpui-fast --example gallery
 ```
 
 ```sh
-cargo run --features gpui-kit --example widgets
+cargo run --features gpui-fast --example widgets
 ```
 
 ```sh
@@ -236,7 +236,7 @@ cargo run --example dump_tokens > tokens.json
 ```
 
 ```sh
-cargo test --features gpui-kit
+cargo test --features gpui-fast
 ```
 
 ```sh
