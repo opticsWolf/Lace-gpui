@@ -6,7 +6,7 @@ for, and [ARCHITECTURE.md](ARCHITECTURE.md) explains how the pieces connect.
 ## Setup
 
 ```toml
-lace-gpui = { version = "0.1.0", features = ["gpui-kit"] }
+lace-gpui = { version = "0.2.0", features = ["gpui-kit"] }
 ```
 
 ```rust
