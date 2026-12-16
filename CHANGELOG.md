@@ -4,6 +4,20 @@ All notable changes to lace-gpui are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking:** the GPUI backend is now chosen by feature. `gpui-fast`
+  ([GPUI Fast](https://github.com/longbridge/gpui-fast)) is the recommended
+  backend and `gpui-pre` keeps gpui 0.3. `gpui-kit` alone no longer builds;
+  dependents that enabled it should enable `gpui-fast` instead.
+- gpui-kit is used without its default features, so only the chosen backend
+  is built.
+- `lace-widgets` defaults to `gpui-fast`.
+- The workspace links its examples and tests with an 8 MB stack on Windows,
+  because GPUI Fast overflows the default 1 MB stack in debug builds.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

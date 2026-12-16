@@ -3,7 +3,7 @@
 //! Run it with:
 //!
 //! ```sh
-//! cargo run --example dock_geometry --features gpui-kit
+//! cargo run --example dock_geometry --features gpui-fast
 //! ```
 //!
 //! The area has four dock regions: a left Navigator, a centre workbench, a
@@ -369,7 +369,7 @@ impl DockGeometryDemo {
         let terminal = cx.new(|cx| {
             InfoPanel::new(
                 "Terminal",
-                "$ cargo run --example dock_geometry --features gpui-kit\n    Finished dev profile\n     Running `target/debug/examples/dock_geometry.exe`",
+                "$ cargo run --example dock_geometry --features gpui-fast\n    Finished dev profile\n     Running `target/debug/examples/dock_geometry.exe`",
                 cx,
             )
         });

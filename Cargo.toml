@@ -10,22 +10,36 @@ categories = ["gui"]
 
 [features]
 default = []
-# Bridge the Lace engine onto gpui-kit 1.0 (gpui_kit::Theme / ThemeColor), and
-# with it the JSON theme import, per-role overrides and the dock state that
-# talk to gpui.
-# The colour core itself never pulls a dependency; only this feature does.
+# The bridge onto gpui-kit 1.0 (gpui_kit::Theme / ThemeColor), and with it
+# the JSON theme import, per-role overrides, the dock skin and the dock state.
+# The colour core itself never pulls a dependency; only these features do.
+#
+# Pick a GPUI backend; `gpui-kit` alone names none:
+# - `gpui-fast`: GPUI Fast (longbridge/gpui-fast), the recommended backend.
+# - `gpui-pre`:  gpui 0.3.
+gpui-fast = ["gpui-kit", "gpui-kit/gpui-fast"]
+gpui-pre = ["gpui-kit", "gpui-kit/gpui-pre"]
+# Backend-neutral bridge; enabled by either backend feature.
 gpui-kit = ["dep:gpui-kit", "dep:serde", "dep:serde_json"]
 
 [dependencies]
-gpui-kit = { version = "1.0", optional = true }
+# Without default features, so only the chosen backend is built.
+gpui-kit = { version = "1.0", optional = true, default-features = false, features = [
+    "component",
+    "assets",
+    "x11",
+    "web-threads",
+] }
 serde = { version = "1", optional = true, features = ["derive"] }
 serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
-lace-widgets = { path = "lace-widgets" }
+# The backend follows this crate's own feature.
+lace-widgets = { path = "lace-widgets", default-features = false }
 
 [workspace]
 members = [".", "lace-widgets"]
+exclude = ["patches"]
 
 [[example]]
 name = "buttons"
@@ -50,6 +64,12 @@ required-features = ["gpui-kit"]
 [[example]]
 name = "lace_workbench"
 required-features = ["gpui-kit"]
+
+[patch.crates-io]
+# gpui-fast 0.1.23 with longbridge/gpui-fast#268 applied (merged after the
+# release): without it a Windows window stops redrawing after its first frame.
+# Drop this once a gpui-fast release includes the fix. See patches/README.md.
+gpui-fast-windows = { path = "patches/gpui-fast-windows" }
 
 [profile.release]
 opt-level = 2

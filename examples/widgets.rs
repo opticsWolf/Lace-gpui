@@ -3,7 +3,7 @@
 //! Run it with:
 //!
 //! ```sh
-//! cargo run --example widgets --features gpui-kit
+//! cargo run --example widgets --features gpui-fast
 //! ```
 //!
 //! The window follows the usual desktop shape: a title strip with theme

@@ -181,5 +181,5 @@ the selected layer. The status bar shows it as `widgets: Lace style` or
 modes because they are application presentation rather than theme tokens.
 
 ```sh
-cargo run --example widgets --features gpui-kit
+cargo run --example widgets --features gpui-fast
 ```

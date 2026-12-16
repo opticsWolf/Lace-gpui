@@ -2,7 +2,7 @@
 //! full-width edge bands and auto-hide sidebars) filled with LaceStyle widgets.
 //!
 //! ```sh
-//! cargo run --release --features gpui-kit --example lace_workbench -- [theme]
+//! cargo run --release --features gpui-fast --example lace_workbench -- [theme]
 //! ```
 //!
 //! Layout:

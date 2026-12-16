@@ -59,6 +59,11 @@
 //! Fusion bevel tokens ride along unused; and status colours gain a small
 //! visibility floor Lace applies at a different layer.
 
+#[cfg(all(feature = "gpui-kit", not(any(feature = "gpui-fast", feature = "gpui-pre"))))]
+compile_error!(
+    "lace-gpui: pick a GPUI backend: enable `gpui-fast` (recommended) or `gpui-pre`, not `gpui-kit` alone"
+);
+
 pub mod color;
 pub mod contrast;
 pub mod engine;
