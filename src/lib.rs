@@ -24,6 +24,13 @@
 //!   gaps, rounded panels, outlines, shadow/glow and configurable splitters.
 //! - [`edge_tabs`] *(feature `gpui-kit`)* — Lace's dock tab strip: outlines,
 //!   the accent stripe, overflow, close and pin buttons.
+//! - [`theme_json`] *(feature `gpui-kit`)* — theme files in and out: Lace's
+//!   own five-seed form and gpui-kit's `ThemeSet`.
+//! - [`overrides`] *(feature `gpui-kit`)* — a sparse set of colour-role
+//!   changes on top of a resolved theme, checked and bounded by the
+//!   rulebook.
+//! - [`placeholder`] *(feature `gpui-kit`)* — the Lace-styled stand-in for a
+//!   panel a saved layout names and this build cannot construct.
 //! - [`sidebar`] *(feature `gpui-kit`)* — auto-hide sidebars with peek,
 //!   pin/unpin, drag-to-dock and Lace's three focus modes.
 //! - [`floating`] *(feature `gpui-kit`)* — the whole-pane drag preview and
@@ -67,6 +74,15 @@ pub mod button;
 pub mod skin;
 
 #[cfg(feature = "gpui-kit")]
+pub mod theme_json;
+
+#[cfg(feature = "gpui-kit")]
+pub mod overrides;
+
+#[cfg(feature = "gpui-kit")]
+pub mod placeholder;
+
+#[cfg(feature = "gpui-kit")]
 pub mod modern;
 
 #[cfg(feature = "gpui-kit")]
@@ -81,7 +97,11 @@ pub mod icons;
 #[cfg(feature = "gpui-kit")]
 pub mod sidebar;
 #[cfg(feature = "gpui-kit")]
+pub mod edge_bands;
+#[cfg(feature = "gpui-kit")]
 pub mod floating;
+#[cfg(feature = "gpui-kit")]
+pub mod restore;
 
 /// The Lace release this crate was ported from.
 pub const LACE_VERSION: &str = "0.9.7";

@@ -20,9 +20,9 @@ use std::rc::Rc;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::AppContext;
 use gpui_kit::gpui::{
-    canvas, div, point, ClickEvent, prelude::FluentBuilder, px, uniform_list, AnyElement, App, Context,
-    DispatchPhase, ElementId, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    canvas, div, point, AccessibleAction, ClickEvent, prelude::FluentBuilder, px, uniform_list, AnyElement, App, Context,
+    DispatchPhase, Div, ElementId, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Role,
     ScrollStrategy, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription,
     TextRun, UniformListScrollHandle, Window,
 };
@@ -46,6 +46,17 @@ pub const CELL_PAD: f32 = 4.0;
 const GRIP: f32 = 6.0;
 /// Smallest column a drag leaves, px.
 const MIN_COLUMN: f32 = 24.0;
+const COLUMN_OVERSCAN: f32 = 64.0;
+
+/// Indices of columns overlapping a half-open pixel interval.
+fn intersecting_columns(edges: &[f32], left: f32, right: f32) -> Range<usize> {
+    let first = edges[1..].partition_point(|&end| end <= left);
+    if right <= left {
+        return first..first;
+    }
+    let end = edges[..edges.len() - 1].partition_point(|&start| start < right);
+    first..end.max(first)
+}
 
 /// How the view lays out rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,6 +109,81 @@ pub enum Align {
     Right,
 }
 
+/// Which edge of the viewport anchors a pinned column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pin {
+    /// Before the scrolling columns.
+    Left,
+    /// After the scrolling columns.
+    Right,
+}
+
+struct ColumnLayout {
+    center: Range<usize>,
+    left_width: f32,
+    center_width: f32,
+    right_width: f32,
+    scroll_max: f32,
+}
+
+impl ColumnLayout {
+    fn new(edges: &[f32], viewport: f32, pin: impl Fn(usize) -> Option<Pin>) -> Self {
+        let count = edges.len() - 1;
+        let left = (0..count).take_while(|&c| pin(c) == Some(Pin::Left)).count();
+        let right = (left..count).rev().take_while(|&c| pin(c) == Some(Pin::Right)).count();
+        let center = left..count - right;
+        let left_width = edges[left].min(viewport);
+        let right_width = (edges[count] - edges[center.end]).min(viewport - left_width);
+        let center_width = viewport - left_width - right_width;
+        let scroll_max = if center_width > 0.0 {
+            (edges[center.end] - edges[left] - center_width).max(0.0)
+        } else {
+            0.0
+        };
+        Self { center, left_width, center_width, right_width, scroll_max }
+    }
+
+    fn rendered(&self, edges: &[f32], scroll: f32) -> Range<usize> {
+        if self.center_width <= 0.0 {
+            return self.center.start..self.center.start;
+        }
+        let x = edges[self.center.start] + scroll;
+        let range = intersecting_columns(edges, x - COLUMN_OVERSCAN, x + self.center_width + COLUMN_OVERSCAN);
+        range.start.max(self.center.start)..range.end.min(self.center.end)
+    }
+
+    fn visible(&self, edges: &[f32], scroll: f32) -> Range<usize> {
+        let x = edges[self.center.start] + scroll;
+        let range = intersecting_columns(edges, x, x + self.center_width);
+        range.start.min(self.center.end)..range.end.min(self.center.end)
+    }
+
+    fn groups(
+        &self,
+        count: usize,
+        (center, offset): (Range<usize>, f32),
+        separator: Hsla,
+        editor: Option<(f32, AnyElement)>,
+        mut cell: impl FnMut(usize) -> AnyElement,
+    ) -> [Div; 3] {
+        let content = |width| div().flex().flex_none().relative().w(px(width)).h_full().overflow_hidden();
+        let left = content(self.left_width)
+            .children((0..self.center.start).map(&mut cell))
+            .when(self.center.start > 0, |d| d.child(Self::separator(separator).right_0()));
+        let middle = content(self.center_width)
+            .child(div().relative().left(px(offset)).flex().flex_none().h_full().children(center.map(&mut cell)))
+            .when_some(editor, |d, (x, cell)| d.child(div().absolute().left(px(x)).top_0().h_full().child(cell)));
+        let right = content(self.right_width).justify_end()
+            .children((self.center.end..count).map(cell))
+            .when(self.center.end < count, |d| d.child(Self::separator(separator).left_0()));
+        [left, middle, right]
+    }
+
+    fn separator(color: Hsla) -> Div {
+        div().absolute().top_0().bottom_0().w(px(1.)).bg(color)
+    }
+}
+
 /// What a custom delegate gets to paint a cell.
 pub struct CellCtx<'a> {
     /// Row.
@@ -116,6 +202,8 @@ pub struct CellCtx<'a> {
 
 type CustomCell = Rc<dyn Fn(&CellCtx, &mut Window, &mut App) -> AnyElement>;
 type RowAction = Rc<dyn Fn(NodeId, &mut Window, &mut App)>;
+type RowLabel = Rc<dyn Fn(NodeId, &App) -> Option<SharedString>>;
+type CellLabel = Rc<dyn Fn(NodeId, usize, &Value, &App) -> Option<SharedString>>;
 
 /// How a column shows and edits its cells (`QStyledItemDelegate`).
 #[derive(Clone, Default)]
@@ -209,6 +297,16 @@ impl Delegate {
     fn editable(&self) -> bool {
         matches!(self, Delegate::Text | Delegate::Number { .. } | Delegate::Choice(_))
     }
+
+    fn display_text(&self, value: &Value) -> SharedString {
+        match self {
+            Delegate::Number { decimals, .. } | Delegate::Slider { decimals, .. } => value.display(Some(*decimals)),
+            Delegate::DynamicSlider(range) => value.display(Some(range.decimals)),
+            Delegate::Button(label, _) | Delegate::Toggle(label) => label.clone(),
+            Delegate::Progress(max) => progress_label(value.as_f64().unwrap_or(0.0), *max),
+            _ => value.display(None),
+        }
+    }
 }
 
 /// A column's layout and delegate.
@@ -223,11 +321,13 @@ pub struct Column {
     /// Margin of the editor or button delegate inside the cell; `None`
     /// takes the view's (see [`ItemView::delegate_margins`]).
     pub margin: Option<Margin>,
+    /// Pinned edge. See the pin builder for the required ordering.
+    pub pin: Option<Pin>,
 }
 
 impl Default for Column {
     fn default() -> Self {
-        Self { resize: Resize::Interactive(120.0), delegate: Delegate::Text, align: Align::Auto, margin: None }
+        Self { resize: Resize::Interactive(120.0), delegate: Delegate::Text, align: Align::Auto, margin: None, pin: None }
     }
 }
 
@@ -264,6 +364,13 @@ impl Column {
         self.margin = Some(margin.into());
         self
     }
+
+    /// Pin this column. Left pins must form a prefix and right pins a suffix
+    /// of the model's column order. Pins outside these runs scroll normally.
+    pub fn pin(mut self, side: Pin) -> Self {
+        self.pin = Some(side);
+        self
+    }
 }
 
 /// What a view tells its owner.
@@ -275,6 +382,61 @@ pub enum ViewEvent {
     CurrentChanged(Option<NodeId>),
     /// A row was activated (double-click, or Enter on a row with nothing to edit).
     Activated(NodeId),
+    /// The viewport intersects a different range of rows or unpinned columns.
+    VisibleRangeChanged {
+        /// Half-open display indices in the current row order.
+        rows: Range<usize>,
+        /// Half-open model column indices, excluding pinned columns and overscan.
+        columns: Range<usize>,
+    },
+    /// An expanded tree branch needs its children. Add the rows to the
+    /// model and call ItemModel::finish_children, even for an empty result.
+    ExpandRequested(NodeId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VisibleRange {
+    rows: Range<usize>,
+    columns: Range<usize>,
+}
+
+/// The sort keys after a click on column `c`'s header, and that column's
+/// new direction. A plain click sorts by `c` alone, flipping it when it
+/// already leads ascending; a shift-click adds `c` as the lowest-priority key,
+/// or flips it in place when it is already a key.
+fn next_sort(keys: &mut Vec<(usize, bool)>, c: usize, add: bool) -> (usize, bool) {
+    if add {
+        if let Some(key) = keys.iter_mut().find(|(sc, _)| *sc == c) {
+            key.1 = !key.1;
+            return *key;
+        }
+        keys.push((c, true));
+        return (c, true);
+    }
+    let asc = !matches!(keys.first(), Some(&(sc, true)) if sc == c);
+    *keys = vec![(c, asc)];
+    (c, asc)
+}
+
+fn visible_range_change(last: &mut Option<VisibleRange>, next: VisibleRange) -> Option<ViewEvent> {
+    if last.as_ref() == Some(&next) {
+        return None;
+    }
+    let event = ViewEvent::VisibleRangeChanged { rows: next.rows.clone(), columns: next.columns.clone() };
+    *last = Some(next);
+    Some(event)
+}
+
+fn change_expansion(model: &mut ItemModel, id: NodeId, open: Option<bool>) -> Option<ViewEvent> {
+    let node = model.node(id)?;
+    if !model.has_children(id) {
+        return None;
+    }
+    let to = open.unwrap_or(!node.expanded);
+    if to != node.expanded {
+        model.set_expanded(id, to);
+    }
+    (to && model.request_children(id)).then_some(ViewEvent::ExpandRequested(id))
 }
 
 #[derive(Clone)]
@@ -282,10 +444,10 @@ struct RowData {
     id: NodeId,
     ix: usize,
     depth: usize,
-    cells: Vec<Value>,
     check: Option<crate::controls::CheckState>,
     has_children: bool,
     expanded: bool,
+    loading: bool,
     enabled: bool,
     editable: bool,
 }
@@ -337,6 +499,7 @@ pub struct ItemView {
     columns: Vec<Column>,
     user_widths: Vec<Option<f32>>,
     widths: Vec<f32>,
+    column_edges: Vec<f32>,
     content_widths: (u64, Vec<f32>),
     rows: RowList,
     rows_rev: Option<u64>,
@@ -344,15 +507,19 @@ pub struct ItemView {
     current: Option<NodeId>,
     anchor: Option<usize>,
     selection_mode: SelectionMode,
-    sort: Option<(usize, bool)>,
+    /// Sort keys in priority order, `(column, ascending)`.
+    sort: Vec<(usize, bool)>,
     sorting: bool,
     scroll: UniformListScrollHandle,
     hscroll: f32,
     viewport: (f32, f32),
+    visible_range: Option<VisibleRange>,
+    row_label: Option<RowLabel>,
+    cell_label: Option<CellLabel>,
     editing: Option<(NodeId, usize)>,
     editor: Option<Entity<InputState>>,
     editor_sub: Option<Subscription>,
-    resizing: Option<(usize, f32, f32)>,
+    resizing: Option<(usize, f32, f32, bool)>,
     hovered: Option<NodeId>,
     focus: FocusHandle,
     row_height: f32,
@@ -385,6 +552,7 @@ impl ItemView {
             columns: Vec::new(),
             user_widths: Vec::new(),
             widths: Vec::new(),
+            column_edges: vec![0.0],
             content_widths: (u64::MAX, Vec::new()),
             rows: RowList::Listed(Vec::new()),
             rows_rev: None,
@@ -392,11 +560,14 @@ impl ItemView {
             current: None,
             anchor: None,
             selection_mode: SelectionMode::Single,
-            sort: None,
+            sort: Vec::new(),
             sorting: false,
             scroll: UniformListScrollHandle::new(),
             hscroll: 0.0,
             viewport: (0.0, 0.0),
+            visible_range: None,
+            row_label: None,
+            cell_label: None,
             editing: None,
             editor: None,
             editor_sub: None,
@@ -428,6 +599,31 @@ impl ItemView {
         self
     }
 
+    /// Customize accessible row names. Returning None uses the first cell's
+    /// accessible label.
+    pub fn row_accessibility_label(
+        mut self,
+        label: impl Fn(NodeId, &App) -> Option<SharedString> + 'static,
+    ) -> Self {
+        self.row_label = Some(Rc::new(label));
+        self
+    }
+
+    /// Customize accessible cell names, for example for a custom delegate.
+    /// Returning None uses the delegate's display text.
+    pub fn cell_accessibility_label(
+        mut self,
+        label: impl Fn(NodeId, usize, &Value, &App) -> Option<SharedString> + 'static,
+    ) -> Self {
+        self.cell_label = Some(Rc::new(label));
+        self
+    }
+
+    fn accessible_cell_label(&self, id: NodeId, column: usize, value: &Value, delegate: &Delegate, cx: &App) -> SharedString {
+        self.cell_label.as_ref().and_then(|label| label(id, column, value, cx))
+            .unwrap_or_else(|| delegate.display_text(value))
+    }
+
     /// Selection behaviour.
     pub fn selection_mode(mut self, mode: SelectionMode) -> Self {
         self.selection_mode = mode;
@@ -438,6 +634,13 @@ impl ItemView {
     pub fn sorting(mut self, on: bool) -> Self {
         self.sorting = on;
         self
+    }
+
+    /// The sort keys in priority order, `(column, ascending)`. Shift-click a
+    /// header to add a secondary key; a lazy table's owner sorts by these
+    /// when it sees [`ModelEvent::Sorted`].
+    pub fn sort_keys(&self) -> &[(usize, bool)] {
+        &self.sort
     }
 
     /// A row's drawn height: the set one at the style's font scale.
@@ -640,7 +843,7 @@ impl ItemView {
         if self.content_widths.0 == rev && self.content_widths.1.len() == n {
             return self.content_widths.1.clone();
         }
-        let m = self.model.read(cx).clone();
+        let m = self.model.read(cx);
         // Text is measured at the style's size, so back to scale 1.
         let unscale = 1.0 / self.scale.max(0.01);
         let mut out = vec![0.0; n];
@@ -689,13 +892,13 @@ impl ItemView {
             self.user_widths.resize(n, None);
         }
         // Nothing to scroll, nothing to reserve.
-        let avail = (self.viewport.0 - if self.needs_vbar() { self.bar_gutter(style) } else { 0.0 }).max(0.0);
+        let avail = self.body_width(style);
         // Widths are set at font scale 1 and drawn at the style's.
         let k = self.scale;
         let mut widths = vec![0.0; n];
         let mut stretch = 0;
         for (c, w) in widths.iter_mut().enumerate() {
-            *w = k * match self.column_spec(c).resize {
+            *w = (k * match self.column_spec(c).resize {
                 Resize::Fixed(w) => w,
                 Resize::Interactive(w) => self.user_widths[c].unwrap_or(w),
                 Resize::Contents => contents[c],
@@ -703,7 +906,7 @@ impl ItemView {
                     stretch += 1;
                     0.0
                 }
-            };
+            }).max(0.0);
         }
         if stretch > 0 {
             let used: f32 = widths.iter().sum();
@@ -714,7 +917,28 @@ impl ItemView {
                 }
             }
         }
+        self.column_edges.clear();
+        self.column_edges.push(0.0);
+        let mut edge = 0.0;
+        for &width in &widths {
+            edge += width;
+            self.column_edges.push(edge);
+        }
         self.widths = widths;
+    }
+
+    fn body_width(&self, style: &LaceStyle) -> f32 {
+        (self.viewport.0 - if self.needs_vbar() { self.bar_gutter(style) } else { 0.0 }).max(0.0)
+    }
+
+    fn column_layout(&self, style: &LaceStyle) -> ColumnLayout {
+        ColumnLayout::new(&self.column_edges, self.body_width(style), |c| self.columns.get(c).and_then(|c| c.pin))
+    }
+
+    fn scrolling_columns(&self, layout: &ColumnLayout) -> (Range<usize>, f32) {
+        let range = layout.rendered(&self.column_edges, self.hscroll);
+        let offset = self.column_edges[range.start] - self.column_edges[layout.center.start] - self.hscroll;
+        (range, offset)
     }
 
     // ------------------------------------------------------------- selection
@@ -771,15 +995,27 @@ impl ItemView {
 
     // ----------------------------------------------------------- tree, checks
 
+    /// Open or close a branch in a tree view. Opening an unloaded branch
+    /// emits an expansion request.
+    pub fn set_expanded(&mut self, id: NodeId, open: bool, cx: &mut Context<Self>) {
+        self.toggle_expanded(id, Some(open), cx);
+    }
+
     fn toggle_expanded(&mut self, id: NodeId, open: Option<bool>, cx: &mut Context<Self>) {
-        self.model.update(cx, |m, cx| {
-            let Some(n) = m.node(id) else { return };
-            let to = open.unwrap_or(!n.expanded);
-            if n.expanded != to && !n.children.is_empty() {
-                m.set_expanded(id, to);
+        if self.mode != Mode::Tree {
+            return;
+        }
+        let event = self.model.update(cx, |m, cx| {
+            let revision = m.revision();
+            let event = change_expansion(m, id, open);
+            if m.revision() != revision {
                 cx.notify();
             }
+            event
         });
+        if let Some(event) = event {
+            cx.emit(event);
+        }
     }
 
     fn toggle_check(&mut self, id: NodeId, cx: &mut Context<Self>) {
@@ -922,19 +1158,17 @@ impl ItemView {
             "end" => self.move_current(isize::MAX / 2, false, m.shift, cx),
             "left" | "right" if self.mode == Mode::Tree => {
                 let Some(id) = self.current else { return };
-                let (open, parent, has_kids) = {
-                    let n = self.model.read(cx).node(id);
-                    (n.is_some_and(|n| n.expanded), n.and_then(|n| n.parent), n.is_some_and(|n| !n.children.is_empty()))
-                };
+                let model = self.model.read(cx);
+                let Some(node) = model.node(id) else { return };
                 if key == "right" {
-                    if has_kids && !open {
+                    if model.has_children(id) && !node.expanded {
                         self.toggle_expanded(id, Some(true), cx);
-                    } else if has_kids {
+                    } else if node.expanded && !node.children.is_empty() {
                         self.move_current(1, true, false, cx);
                     }
-                } else if open {
+                } else if node.expanded {
                     self.toggle_expanded(id, Some(false), cx);
-                } else if let Some(p) = parent {
+                } else if let Some(p) = node.parent {
                     self.select(p, cx);
                 }
             }
@@ -976,10 +1210,10 @@ impl ItemView {
                         id,
                         ix,
                         depth,
-                        cells: m.cells(id),
                         check: None,
                         has_children: false,
                         expanded: false,
+                        loading: false,
                         enabled: true,
                         editable: false,
                     });
@@ -989,10 +1223,10 @@ impl ItemView {
                     id,
                     ix,
                     depth,
-                    cells: n.cells.clone(),
                     check: n.check,
-                    has_children: !n.children.is_empty(),
+                    has_children: m.has_children(id),
                     expanded: n.expanded,
+                    loading: n.expanded && m.is_loading_children(id),
                     enabled: n.enabled,
                     editable: n.editable,
                 })
@@ -1002,25 +1236,77 @@ impl ItemView {
 
     /// Ask a lazy model for the rows of `range` it lacks, and a page either
     /// side, so a scroll finds them there.
-    fn fetch_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        if !self.model.read(cx).is_lazy() {
-            return;
+    fn fetch_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> bool {
+        if range.is_empty() || !self.model.read(cx).is_lazy() {
+            return false;
         }
         let page = range.len().max(1);
         let want = range.start.saturating_sub(page)..range.end.saturating_add(page);
         self.model.update(cx, |m, cx| {
-            for r in m.request(want) {
+            let requests = m.request(want);
+            let requested = !requests.is_empty();
+            for r in requests {
                 cx.emit(ModelEvent::FetchRows { first: r.start, count: r.len() });
             }
-        });
+            requested
+        })
+    }
+
+    fn report_viewport(&mut self, style: &LaceStyle, cx: &mut Context<Self>) -> bool {
+        let (scroll, measured) = {
+            let state = self.scroll.0.borrow();
+            (state.base_handle.offset().y, state.last_item_size)
+        };
+        // The list's measured content height over its row count is the row
+        // pitch it actually lays out; `row_h()` alone drifts from it on long
+        // tables (fractional scale, rounding), which offsets every range.
+        let row_height = measured
+            .filter(|_| !self.rows.is_empty())
+            .map(|size| size.contents.height.to_f64() / self.rows.len() as f64)
+            .filter(|h| *h > 0.0)
+            .unwrap_or_else(|| f64::from(self.row_h()));
+        let top = (-scroll.to_f64()).max(0.0);
+        let first = ((top / row_height).floor() as usize).min(self.rows.len());
+        let end = if self.viewport.1 > 0.0 {
+            (((top + f64::from(self.viewport.1)) / row_height).ceil() as usize).min(self.rows.len())
+        } else {
+            first
+        };
+        let rows = first..end;
+        let layout = self.column_layout(style);
+        let columns = layout.visible(&self.column_edges, self.hscroll.min(layout.scroll_max));
+        if let Some(event) = visible_range_change(&mut self.visible_range, VisibleRange { rows: rows.clone(), columns }) {
+            cx.emit(event);
+        }
+        // The model's pending/cache tracking also handles partial fills,
+        // retries, and multiple views over the same lazy table.
+        let requested = self.fetch_rows(rows.clone(), cx);
+        if self.mode != Mode::Tree {
+            return requested;
+        }
+        // Model-side expansion (including expand_all) also requests children
+        // when an expanded branch comes into view.
+        let model = self.model.read(cx);
+        let unloaded: Vec<_> = rows.filter_map(|ix| self.rows.get(ix).map(|(id, _)| id))
+            .filter(|&id| model.needs_children(id) && model.node(id).is_some_and(|node| node.expanded))
+            .collect();
+        for &id in &unloaded {
+            self.set_expanded(id, true, cx);
+        }
+        requested || !unloaded.is_empty()
     }
 
     fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let style = cx.lace().clone();
-        let pal = style.pal(State::NORMAL).clone();
+        let pal = *style.pal(State::NORMAL);
         let grid = hsla(rules::frame_line(&style, State::NORMAL));
-        let focused = self.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
-        let total: f32 = self.widths.iter().sum();
+        let has_focus = self.focus.contains_focused(window, cx);
+        let focused = has_focus && window.last_input_was_keyboard();
+        let layout = self.column_layout(&style);
+        let cols = self.scrolling_columns(&layout);
+        // Fetch exactly what the list draws. The viewport report estimates
+        // its range from the scroll offset; this one is authoritative, and
+        // the model's pending set keeps the two from double-fetching.
         self.fetch_rows(range.clone(), cx);
         let data = self.row_data(range, cx);
         let mut out = Vec::with_capacity(data.len());
@@ -1034,13 +1320,38 @@ impl ItemView {
                 ..State::NORMAL
             };
             let (fill, _) = rules::item_row(&style, s);
-            let mut row = item_row_div(&style, s)
+            let row = item_row_div(&style, s)
                 .id(ElementId::NamedInteger(self.id_name(), r.id as u64))
+                .aria_selected(selected)
+                .when(has_focus && self.current == Some(r.id) && self.editing.is_none(), |d| d.aria_active_descendant())
+                .map(|d| match self.mode {
+                    Mode::Table => d.role(Role::Row).aria_row_index(r.ix + usize::from(self.header)),
+                    Mode::Tree => d.role(Role::TreeItem).aria_level(r.depth + 1)
+                        .when(r.has_children, |d| {
+                            let (action, open) = if r.expanded {
+                                (AccessibleAction::Collapse, false)
+                            } else {
+                                (AccessibleAction::Expand, true)
+                            };
+                            let view = cx.entity().downgrade();
+                            d.aria_expanded(r.expanded).on_a11y_action(action, move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| this.set_expanded(r.id, open, cx));
+                            })
+                        })
+                        .when(r.loading, |d| d.aria_description("Loading children")),
+                    Mode::List => d.role(Role::ListItem).aria_position_in_set(r.ix + 1).aria_size_of_set(self.rows.len()),
+                })
+                .when(window.is_a11y_active(), |d| {
+                    let label = self.row_label.as_ref().and_then(|label| label(r.id, cx)).unwrap_or_else(|| {
+                        let value = self.model.read(cx).value(r.id, 0);
+                        self.accessible_cell_label(r.id, 0, &value, &self.column_spec(0).delegate, cx)
+                    });
+                    d.aria_label(label)
+                })
                 .h(px(self.row_h()))
-                .w(px(total.max(self.viewport.0)))
+                .w_full()
                 .flex_none()
                 .relative()
-                .left(px(-self.hscroll))
                 .when(fill.is_none() && self.alternating && r.ix % 2 == 1, |d| d.bg(hsla(pal.alternate_base)))
                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                     if *h {
@@ -1050,10 +1361,16 @@ impl ItemView {
                     }
                     cx.notify();
                 }));
-            for (c, w) in self.widths.clone().into_iter().enumerate() {
-                row = row.child(self.render_cell(&r, c, w, s, &style, grid, window, cx));
-            }
-            out.push(row.into_any_element());
+            // Keep an open editor mounted if its column scrolls offscreen.
+            let editor = self.editing.filter(|&(id, c)| id == r.id && layout.center.contains(&c) && !cols.0.contains(&c))
+                .map(|(_, c)| {
+                    let x = self.column_edges[c] - self.column_edges[layout.center.start] - self.hscroll;
+                    (x, self.render_cell(&r, c, self.widths[c], s, &style, grid, window, cx))
+                });
+            let groups = layout.groups(self.widths.len(), cols.clone(), grid, editor, |c| {
+                self.render_cell(&r, c, self.widths[c], s, &style, grid, window, cx)
+            });
+            out.push(row.children(groups).into_any_element());
         }
         out
     }
@@ -1078,7 +1395,7 @@ impl ItemView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let spec = self.column_spec(c);
-        let value = r.cells.get(c).cloned().unwrap_or_default();
+        let value = self.model.read(cx).value(r.id, c);
         let (id, ix) = (r.id, r.ix);
         let editing = self.editing == Some((id, c));
         let align = match spec.align {
@@ -1098,6 +1415,11 @@ impl ItemView {
             editing && matches!(spec.delegate, Delegate::Text | Delegate::Number { .. } | Delegate::Choice(_));
         let mut cell = div()
             .id(ElementId::NamedInteger(SharedString::from(format!("{}-c{c}", self.id_name())), id as u64))
+            .map(|d| match self.mode {
+                Mode::Table => d.role(Role::Cell).aria_column_index(c),
+                Mode::Tree | Mode::List => d.role(Role::Group),
+            })
+            .when(window.is_a11y_active(), |d| d.aria_label(self.accessible_cell_label(id, c, &value, &spec.delegate, cx)))
             .w(px(w))
             .h_full()
             .flex_none()
@@ -1283,8 +1605,7 @@ impl ItemView {
             }
             (Delegate::Progress(max), _) => {
                 let v = value.as_f64().unwrap_or(0.0);
-                let frac = (v / max.max(f64::EPSILON)).clamp(0.0, 1.0) as f32;
-                let label: SharedString = format!("{:.0}%", 100.0 * frac).into();
+                let label = progress_label(v, *max);
                 let h = (self.row_h() - 8.0 * self.scale).max(4.0);
                 let ps = State { disabled: s.disabled, ..State::NORMAL };
                 let (fill, ink) = progress_colors(style, ps);
@@ -1348,7 +1669,9 @@ impl ItemView {
                     .into_any_element()
             }
         };
-        cell = cell.child(content);
+        cell = cell.child(content).when(r.loading && c == 0 && self.mode == Mode::Tree, |d| {
+            d.child(div().flex_none().opacity(0.7).child("Loading…"))
+        });
 
         // Press selects; a double press edits or activates.
         cell.on_mouse_down(
@@ -1379,18 +1702,27 @@ impl ItemView {
     }
 
     fn render_header(&mut self, style: &LaceStyle, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let headers = self.model.read(cx).headers().to_vec();
-        let mut row = div().flex().flex_none().relative().left(px(-self.hscroll));
-        for (c, w) in self.widths.clone().into_iter().enumerate() {
+        let layout = self.column_layout(style);
+        let line = hsla(rules::header(style, State::NORMAL).line);
+        let groups = layout.groups(self.widths.len(), self.scrolling_columns(&layout), line, None, |c| {
+            let w = self.widths[c];
+            let pinned_right = c >= layout.center.end;
             let sid = ElementId::NamedInteger(SharedString::from(format!("{}-h", self.id_name())), c as u64);
             let ix = Interaction::new(sid.clone(), window, cx);
             let mut s = ix.state(window, cx);
             s.hovered &= self.sorting;
-            let sort = self.sort.filter(|(sc, _)| *sc == c).map(|(_, asc)| if asc { Sort::Ascending } else { Sort::Descending });
-            let title = headers.get(c).cloned().unwrap_or_default();
+            let key = self.sort.iter().position(|(sc, _)| *sc == c);
+            let sort = key.map(|k| if self.sort[k].1 { Sort::Ascending } else { Sort::Descending });
+            // With several keys, number each sorted header by its priority.
+            let rank = key.filter(|_| self.sort.len() > 1).map(|k| k + 1);
+            let title = self.model.read(cx).headers().get(c).cloned().unwrap_or_default();
             let resizable = matches!(self.column_spec(c).resize, Resize::Interactive(_));
             let section = header_section(style, s, title, sort)
+                .when_some(rank, |d, rank| {
+                    d.child(div().flex_none().text_size(px(style.font_size * 0.75)).child(rank.to_string()))
+                })
                 .id(sid)
+                .when(self.mode == Mode::Table, |d| d.role(Role::ColumnHeader).aria_column_index(c))
                 .w(px(w))
                 .flex_none()
                 .relative()
@@ -1402,10 +1734,10 @@ impl ItemView {
                                 return;
                             }
                         }
-                        let asc = !matches!(this.sort, Some((sc, true)) if sc == c);
-                        this.sort = Some((c, asc));
+                        let (c, asc) = next_sort(&mut this.sort, c, ev.modifiers().shift);
+                        let keys = this.sort.clone();
                         this.model.update(cx, |m, cx| {
-                            m.sort(c, asc);
+                            m.sort_by(&keys);
                             cx.emit(ModelEvent::Sorted { column: c, ascending: asc });
                             cx.notify();
                         });
@@ -1418,47 +1750,48 @@ impl ItemView {
                             .absolute()
                             .top_0()
                             .bottom_0()
-                            .right(px(-GRIP / 2.0))
+                            .when_else(pinned_right, |d| d.left_0(), |d| d.right_0())
                             .w(px(GRIP))
                             .cursor_col_resize()
                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 let w = this.widths.get(c).copied().unwrap_or(100.0);
-                                this.resizing = Some((c, f32::from(ev.position.x), w));
+                                this.resizing = Some((c, f32::from(ev.position.x), w, pinned_right));
                             })),
                     )
                 });
-            row = row.child(ix.bind(section, !self.sorting));
-        }
-        // An empty section runs on to the right edge, over the scrollbar's
-        // gutter too, so the header leaves no hole above the bar.
-        let filler = header_section(style, State::NORMAL, SharedString::default(), None).flex_none().w(px(4000.));
-        div().w_full().min_w_0().overflow_hidden().flex_none().child(row.child(filler)).into_any_element()
+            ix.bind(section, !self.sorting).into_any_element()
+        });
+        div().relative().w_full().h(px(style.control_height)).min_w_0().overflow_hidden().flex_none().flex()
+            .id("header")
+            .when(self.mode == Mode::Table, |d| d.role(Role::Row).aria_row_index(0))
+            .child(header_section(style, State::NORMAL, SharedString::default(), None).absolute().inset_0())
+            .children(groups)
+            .into_any_element()
     }
 }
 
 impl Render for ItemView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = cx.lace().clone();
-        let pal = style.pal(State::NORMAL).clone();
+        let pal = *style.pal(State::NORMAL);
         self.scale = style.font_scale;
         self.refresh_rows(cx);
         // A table with no headers and no rows has no columns: its header is
         // a bare band, as a QTableView over an empty model draws it.
         let n = {
             let m = self.model.read(cx);
-            if self.mode == Mode::Table && m.headers().is_empty() && self.rows.len() == 0 {
+            if self.mode == Mode::Table && m.headers().is_empty() && self.rows.is_empty() {
                 0
             } else {
                 m.column_count()
             }
         };
         self.layout_columns(n, window, &style, cx);
-        let total: f32 = self.widths.iter().sum();
         let extent = self.bar_extent(&style);
         let gutter = self.bar_gutter(&style);
-        let v_gutter = if self.needs_vbar() { gutter } else { 0.0 };
-        let max_h = (total - (self.viewport.0 - v_gutter)).max(0.0);
+        let layout = self.column_layout(&style);
+        let max_h = layout.scroll_max;
         self.hscroll = self.hscroll.clamp(0.0, max_h);
 
         let rows = self.rows.len();
@@ -1488,7 +1821,7 @@ impl Render for ItemView {
                 ElementId::Name(format!("{}-hsb", self.id_name()).into()),
                 self.hscroll as f64,
                 max_h as f64,
-                self.viewport.0 as f64,
+                layout.center_width as f64,
             )
             .width(extent)
             .on_scroll(cx.processor(|this, v: f64, _, cx| {
@@ -1503,7 +1836,8 @@ impl Render for ItemView {
                 .relative()
                 .flex_none()
                 .h(px(gutter))
-                .child(div().absolute().left_0().right_0().bottom_0().h(px(extent)).child(bar))
+                .child(div().absolute().left(px(layout.left_width)).w(px(layout.center_width))
+                    .bottom_0().h(px(extent)).child(bar))
         });
         let vbar = div()
             .relative()
@@ -1514,13 +1848,14 @@ impl Render for ItemView {
 
         let header = (self.header && self.mode != Mode::List).then(|| self.render_header(&style, window, cx));
         let measure = cx.entity().downgrade();
+        let measure_style = style.clone();
         let body = div()
             .relative()
             .flex_1()
             .min_h_0()
             .flex()
             .child(div().flex_1().min_w_0().h_full().child(list))
-            .when(self.needs_vbar() && f32::from(max.y) > 0.5, |d| d.child(vbar))
+            .when(self.needs_vbar(), |d| d.child(vbar))
             .child(
                 canvas(
                     move |b, window, cx| {
@@ -1533,11 +1868,13 @@ impl Render for ItemView {
                                     this.viewport = size;
                                     cx.notify();
                                 }
-                                changed
+                                // This canvas follows the list in prepaint, after GPUI
+                                // applies its scroll offset and measures the viewport.
+                                this.report_viewport(&measure_style, cx) || changed
                             })
                             .unwrap_or(false);
-                        // A notify raised mid-draw is dropped; ask for the next
-                        // frame so the new column widths show without input.
+                        // A notify raised mid-draw is dropped. Request another
+                        // frame after a resize or synchronous load response.
                         if changed {
                             window.request_animation_frame();
                         }
@@ -1567,12 +1904,13 @@ impl Render for ItemView {
                         return;
                     }
                     let _ = mv.update(cx, |this, cx| {
-                        if let Some((c, x0, w0)) = this.resizing {
+                        if let Some((c, x0, w0, pinned_right)) = this.resizing {
                             if !ev.dragging() {
                                 this.resizing = None;
                                 return;
                             }
-                            let w = (w0 + f32::from(ev.position.x) - x0).max(MIN_COLUMN * this.scale);
+                            let dx = f32::from(ev.position.x) - x0;
+                            let w = (w0 + if pinned_right { -dx } else { dx }).max(MIN_COLUMN * this.scale);
                             if this.user_widths.len() <= c {
                                 this.user_widths.resize(c + 1, None);
                             }
@@ -1599,6 +1937,12 @@ impl Render for ItemView {
         };
         div()
             .id(self.id.clone())
+            .map(|d| match self.mode {
+                Mode::Table => d.role(Role::Table)
+                    .aria_row_count(rows + usize::from(self.header)).aria_column_count(n),
+                Mode::Tree => d.role(Role::Tree),
+                Mode::List => d.role(Role::List),
+            })
             .key_context("ItemView")
             .track_focus(&self.focus)
             .tab_stop(true)
@@ -1621,6 +1965,11 @@ impl Render for ItemView {
             .children(hbar)
             .child(tracker)
     }
+}
+
+fn progress_label(value: f64, max: f64) -> SharedString {
+    let fraction = (value / max.max(f64::EPSILON)).clamp(0.0, 1.0) as f32;
+    format!("{:.0}%", 100.0 * fraction).into()
 }
 
 /// OKLCH lightness step that tones an embedded progress fill.
@@ -1649,4 +1998,110 @@ fn progress_colors(style: &LaceStyle, s: State) -> (lace_gpui::color::Rgba, lace
         .max_by(|a, b| worst(*a).total_cmp(&worst(*b)))
         .unwrap_or(pal.text);
     (fill, ink)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_intersections_use_half_open_edges() {
+        let edges = [0., 40., 75., 100., 160.];
+        assert_eq!(intersecting_columns(&edges, -64., 1.), 0..1);
+        assert_eq!(intersecting_columns(&edges, 40., 100.), 1..3);
+        assert_eq!(intersecting_columns(&edges, 41., 101.), 1..4);
+        assert_eq!(intersecting_columns(&edges, 75., 75.), 2..2);
+        assert_eq!(intersecting_columns(&edges, 200., 300.), 4..4);
+        assert_eq!(intersecting_columns(&[0.], 0., 100.), 0..0);
+    }
+
+    #[test]
+    fn pins_reserve_space_at_the_edges_and_only_contiguous_pins_count() {
+        let edges = [0., 50., 150., 250., 350., 425.];
+        let pins = [Some(Pin::Left), None, Some(Pin::Left), None, Some(Pin::Right)];
+        let layout = ColumnLayout::new(&edges, 245., |c| pins[c]);
+        assert_eq!(layout.center, 1..4);
+        assert_eq!((layout.left_width, layout.center_width, layout.right_width), (50., 120., 75.));
+        assert_eq!(layout.scroll_max, 180.);
+        assert_eq!(layout.rendered(&edges, 0.), 1..3);
+        assert_eq!(layout.rendered(&edges, 180.), 2..4);
+        assert_eq!(layout.visible(&edges, 180.), 2..4);
+        assert_eq!(layout.visible(&edges, 100.), 2..4);
+
+        let narrow = ColumnLayout::new(&edges, 70., |c| pins[c]);
+        assert_eq!((narrow.left_width, narrow.center_width, narrow.right_width), (50., 0., 20.));
+        assert_eq!(narrow.rendered(&edges, 0.), 1..1);
+        assert_eq!(narrow.visible(&edges, 0.), 1..1);
+        let all_pinned = ColumnLayout::new(&edges, 500., |_| Some(Pin::Right));
+        assert!(all_pinned.rendered(&edges, 0.).is_empty());
+        assert_eq!(all_pinned.scroll_max, 0.);
+    }
+
+    #[test]
+    fn header_clicks_build_sort_keys() {
+        let mut keys = Vec::new();
+        // Plain clicks: one key, flipped when it already leads ascending.
+        assert_eq!(next_sort(&mut keys, 2, false), (2, true));
+        assert_eq!(next_sort(&mut keys, 2, false), (2, false));
+        assert_eq!(next_sort(&mut keys, 2, false), (2, true));
+        // Shift adds keys in order, and flips an existing one in place.
+        assert_eq!(next_sort(&mut keys, 0, true), (0, true));
+        assert_eq!(next_sort(&mut keys, 5, true), (5, true));
+        assert_eq!(next_sort(&mut keys, 0, true), (0, false));
+        assert_eq!(keys, vec![(2, true), (0, false), (5, true)]);
+        // A plain click on any column starts over with that column alone.
+        assert_eq!(next_sort(&mut keys, 0, false), (0, true));
+        assert_eq!(keys, vec![(0, true)]);
+    }
+
+    #[test]
+    fn visible_range_is_emitted_once_and_changes_on_either_axis() {
+        let mut last = None;
+        let mut next = VisibleRange { rows: 0..4, columns: 1..5 };
+        assert_eq!(visible_range_change(&mut last, next.clone()), Some(ViewEvent::VisibleRangeChanged {
+            rows: 0..4,
+            columns: 1..5,
+        }));
+        assert_eq!(visible_range_change(&mut last, next.clone()), None);
+        next.rows = 1..5;
+        assert!(visible_range_change(&mut last, next.clone()).is_some());
+        next.columns = 2..6;
+        assert!(visible_range_change(&mut last, next.clone()).is_some());
+        next.rows = 0..0;
+        assert!(visible_range_change(&mut last, next).is_some());
+    }
+
+    #[test]
+    fn expanding_a_lazy_branch_requests_once_and_applies_check_and_sort_on_fill() {
+        use crate::controls::CheckState;
+
+        let mut model = ItemModel::new(["Name"]);
+        let branch = model.add_row(None, vec!["branch".into()]);
+        model.set_checkable(branch, Some(CheckState::Unchecked));
+        assert!(model.mark_children_unloaded(branch));
+        assert!(model.has_children(branch));
+        assert_eq!(change_expansion(&mut model, branch, Some(true)), Some(ViewEvent::ExpandRequested(branch)));
+        assert!(model.is_loading_children(branch));
+        assert_eq!(change_expansion(&mut model, branch, Some(false)), None);
+        assert_eq!(change_expansion(&mut model, branch, Some(true)), None);
+        model.set_check(branch, CheckState::Checked);
+        model.sort(0, true);
+
+        let b = model.add_row(Some(branch), vec!["b".into()]);
+        let a = model.add_row(Some(branch), vec!["a".into()]);
+        model.set_checkable(a, Some(CheckState::Unchecked));
+        model.set_checkable(b, Some(CheckState::Unchecked));
+        model.finish_children(branch);
+        assert!(!model.is_loading_children(branch));
+        assert_eq!(model.visible(false), vec![(branch, 0), (a, 1), (b, 1)]);
+        assert_eq!(model.node(a).unwrap().check, Some(CheckState::Checked));
+        assert_eq!(model.node(b).unwrap().check, Some(CheckState::Checked));
+        assert_eq!(change_expansion(&mut model, branch, Some(true)), None);
+
+        assert!(model.mark_children_unloaded(a));
+        assert_eq!(change_expansion(&mut model, a, Some(true)), Some(ViewEvent::ExpandRequested(a)));
+        model.finish_children(a);
+        assert!(!model.has_children(a));
+        assert!(!model.is_loading_children(a));
+    }
 }

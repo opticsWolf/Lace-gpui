@@ -267,6 +267,10 @@ impl RenderOnce for Segmented {
             let face = rules::button_face(&style, s, ButtonKind::Normal);
             let line = face.ring.or(face.line).unwrap_or(style.pal(s).button);
             let (first, last) = (i == 0, i + 1 == n);
+            // A checked or ringed segment owns its whole outline: it draws
+            // its left edge too, over the neighbour's right one (it paints
+            // later), so no side of it is left in the plain line colour.
+            let own_left = !first && (s.checked || face.ring.is_some());
             let el = div()
                 .id(id)
                 .h_full()
@@ -282,8 +286,9 @@ impl RenderOnce for Segmented {
                 .border_r_1()
                 .when(first, |d| d.border_l_1().rounded_l(px(r)))
                 .when(last, |d| d.rounded_r(px(r)))
-                // Each segment draws its right edge; the one before a checked
-                // segment hands it the shared line.
+                // Each segment draws its right edge; a checked one also takes
+                // the shared line on its left (see `own_left`).
+                .when(own_left, |d| d.border_l_1().ml(px(-1.)))
                 .border_color(hsla(line))
                 .when(self.fill, |d| d.flex_1().min_w_0())
                 .child(label.clone());

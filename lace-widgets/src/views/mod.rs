@@ -5,4 +5,4 @@ pub mod model;
 pub mod view;
 
 pub use model::{ItemModel, ModelEvent, Node, NodeId, Value};
-pub use view::{Align, CellCtx, Column, Delegate, ItemView, Mode, Resize, SelectionMode, ViewEvent};
+pub use view::{Align, CellCtx, Column, Delegate, ItemView, Mode, Pin, Resize, SelectionMode, ViewEvent};
