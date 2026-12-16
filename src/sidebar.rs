@@ -1358,6 +1358,7 @@ impl Sidebars {
         if tabs.is_empty() {
             return None;
         }
+        let highlight = crate::floating::DropOverlayStyle::current(cx).frame;
         let rail = div()
             .id(SharedString::from(format!("lace-sidebar-rail:{edge:?}")))
             .flex()
@@ -1370,6 +1371,11 @@ impl Sidebars {
                     this.schedule_hide(window, cx);
                 }
             }))
+            // The rail lights up while a pane hovers it as a drop target.
+            .drag_over::<DragPanel>(move |this, _, _, _| this.bg(highlight))
+            .drag_over::<AnyDrag>(move |this, _, _, cx| {
+                if resize_drag(cx) { this } else { this.bg(highlight) }
+            })
             .on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
                 this.drop_on_rail(drag.panel(), edge, window, cx);
             }))
@@ -1629,10 +1635,27 @@ impl Sidebars {
             SideEdge::Bottom => grip.left_0().right_0().top_0().h(GRIP).cursor_ns_resize(),
         };
 
+        let highlight = crate::floating::DropOverlayStyle::current(cx).frame;
         let panel = div()
             .id("lace-sidebar-panel")
             .absolute()
             .occlude()
+            // A visible sidebar panel takes drops too: the pane joins this
+            // sidebar. Only an existing sidebar does; none is created.
+            .drag_over::<DragPanel>(move |this, _, _, _| this.border_2().border_color(highlight))
+            .drag_over::<AnyDrag>(move |this, _, _, cx| {
+                if resize_drag(cx) { this } else { this.border_2().border_color(highlight) }
+            })
+            .on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
+                this.drop_on_rail(drag.panel(), edge, window, cx);
+            }))
+            .on_drop(cx.listener(move |this, drag: &AnyDrag, window, cx| {
+                let panel = drag.value().downcast_ref::<SidebarDrag>().map(|drag| drag.panel)
+                    .or_else(|| drag.value().downcast_ref::<AreaDrag>().map(|drag| drag.panel));
+                if let Some(panel) = panel {
+                    this.drop_on_rail(panel, edge, window, cx);
+                }
+            }))
             .flex()
             .flex_col()
             .bg(style.panel_bg)

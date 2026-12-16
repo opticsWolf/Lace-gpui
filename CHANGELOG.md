@@ -6,6 +6,15 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
+### Added
+
+- An existing sidebar is a drop target: dropping a pane on its tab rail or on
+  its open panel adds the pane to that sidebar. The rail fills and the panel
+  outline lights up while a pane hovers them. No sidebar is created when none
+  is shown.
+
 ## [0.2.1] - 2026-12-16
 
 ### Added
@@ -167,7 +176,8 @@ the 0.0.x series.
   - a kit page;
   - the workbench.
 
-[Unreleased]: https://github.com/opticsWolf/Lace-gpui/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/opticsWolf/Lace-gpui/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/opticsWolf/Lace-gpui/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/opticsWolf/Lace-gpui/compare/a5fdcc7...v0.2.1
 [0.2.0]: https://github.com/opticsWolf/Lace-gpui/compare/369daf7...a5fdcc7
 [0.1.0]: https://github.com/opticsWolf/Lace-gpui/commits/369daf7
