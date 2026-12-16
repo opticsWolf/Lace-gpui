@@ -1,0 +1,145 @@
+# Changelog
+
+All notable changes to lace-gpui are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate uses
+[Semantic Versioning](https://semver.org/).
+
+## [0.2.0] - 2026-12-16
+
+### Added
+
+- **Item views.**
+  - Columns outside the horizontal viewport are culled.
+  - Columns can be pinned to either viewport edge.
+  - Item views report changes to their visible row and column ranges.
+  - Item views can sort by several columns.
+- **Lazy tables and trees.**
+  - A lazy table fetches only the rows it draws, and measures its row pitch to
+    work out the visible ranges.
+  - Lazy tree children are requested when a node is expanded.
+- **Accessibility:** item views expose accessible row and cell labels.
+- **Theme JSON import**, in Lace's own form and as gpui-kit's `ThemeSet`.
+- **Colour-role overrides** on a resolved theme. They are checked and bounded.
+- **Saved sidebar pins:** pinned sidebar panels are saved and restored.
+- **Floating panes:** panes can float out of the dock and keep their own saved
+  state.
+- **Missing panels:** a dock panel this build cannot construct is drawn as a
+  Lace placeholder.
+- **Restore tracking (`restore`):** restored panes go back where they were, and
+  are pinned again after a load.
+- **Window-edge drop targets:** a pane dropped on one docks outermost on that
+  side of the window.
+- **Edge bands:** full-width top and bottom dock bands.
+- **Workbench demos:** wide lazy tables, on-demand tree branches, layout
+  save/restore and a theme file.
+
+### Changed
+
+- The drop cross uses theme colours at 75% opacity.
+- The collapsed bottom strip fits its contents.
+- Tab scroll arrows have hysteresis, so they no longer flicker.
+- The title-bar buttons sit on a card with a rounded corner and a soft, tinted
+  shade.
+
+### Fixed
+
+- A selected segment in a segmented control shows its full outline.
+- Window-edge drop targets no longer appear while a splitter or band is being
+  resized.
+- Resizing a sidebar panel no longer closes it.
+- A maximized sidebar keeps the dock's margins for the current mode.
+
+## [0.1.0] - 2026-12-15
+
+The first release under this version line. It brings together all work from
+the 0.0.x series.
+
+### Breaking
+
+- Built on gpui-kit 1.0 (gpui 0.3). Dependents must move to gpui-kit 1.0
+  together with this release.
+
+### Theming
+
+- Lace OKLCH theming for gpui-kit. Shared tokens propagate as in Lace, and
+  Lace's sidebar tab outline overrides are carried over.
+- Themes:
+  - 25 themes with per-theme radii;
+  - the 37 Edge Treatments presets.
+- A central font scale.
+- A scoped accent colour, through `with_accent` and `FontScaled::accent`.
+- An opt-in modern look applied at runtime, with refined elevation and
+  stronger Neo outlines.
+
+### Dock
+
+- **Skin:** a geometric dock skin. Dock regions and the outer frame have gaps,
+  which are painted as window-colour seams with no panel shadow.
+- **Splitters:**
+  - Lace splitters on dock edges, with bars that animate on hover and grow
+    faster;
+  - even split gaps in columns and nested splits;
+  - a restacking splitter with 30 px hysteresis and an across guard.
+- **Tabs:**
+  - Lace dock chrome and edge tab outlines;
+  - tab overflow;
+  - rounded strip corners;
+  - tabs that reach the top of the tab strip.
+- **Sidebars:**
+  - auto-hide sidebars that match Lace's sidebar focus, pane colours and tab
+    styling;
+  - sidebar and dock alignment;
+  - thinner indicators.
+- **Dragging:** dragged panes float whole, over Lace's drop overlay.
+
+### Widgets (`lace-widgets`)
+
+- **The crate:** LaceStyle controls and tree, table and list item views.
+- **Style:** LaceStyle's flat controls with a gradient depth pass.
+- **States:**
+  - softer borders;
+  - glow halos for hover, press, focus and active states;
+  - a `depth_scale` parameter;
+  - a radio disc with an 8 px dot.
+- **Coverage:** Lace widgets for the remaining kit types, and a Kit style
+  toggle.
+- **Item views:**
+  - delegate margins, alternating rows and overlay scrollbars;
+  - more table delegates;
+  - tables that scale with the font;
+  - long cell text elides;
+  - item views redraw after a resize.
+- **Lazy tables:** an item model is fetched as the view draws it.
+- **Controls:**
+  - a collapsible group box;
+  - a dynamic slider;
+  - a typeable spin box, like QSpinBox;
+  - larger tags, badges and avatars, with centred text;
+  - a centred icon in icon-only push buttons.
+- **Icons and menus:**
+  - an icon provider;
+  - a QMenu with fan-out submenus that open level with their item;
+  - menus with a fixed width;
+  - long menu labels elide;
+  - a widget menu row.
+- **Scrollbars:** thumbs centred in their tracks.
+
+### Fixes along the way
+
+- The slider cover's hit area.
+- Progress bars embedded in item views are toned to match.
+- The button-group repro builds again, with `usize` ids and gated on
+  gpui-kit.
+
+### Documentation
+
+- README, quick reference and architecture notes for the Lace dock.
+- GPUI ecosystem integration options.
+- Demos:
+  - a tabbed multi-dock lab;
+  - a widget gallery;
+  - a kit page;
+  - the workbench.
+
+[0.2.0]: https://github.com/opticsWolf/Lace-gpui/compare/369daf7...a5fdcc7
+[0.1.0]: https://github.com/opticsWolf/Lace-gpui/commits/369daf7
