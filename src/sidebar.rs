@@ -50,7 +50,7 @@ use crate::geometry::GeometryDockSkin;
 const SHOW_DELAY: Duration = Duration::from_millis(150);
 /// Grace after the pointer leaves before a peeked panel hides.
 const HIDE_DELAY: Duration = Duration::from_millis(400);
-const SLIDE_DURATION: Duration = Duration::from_millis(180);
+const SLIDE_DURATION: Duration = Duration::from_millis(145);
 /// The smallest panel Lace lets a sidebar overlay shrink to.
 const MIN_WIDTH: Pixels = px(200.);
 const MIN_HEIGHT: Pixels = px(150.);
@@ -494,6 +494,8 @@ pub struct Sidebars {
     over_panel: bool,
     pending: Option<Task<()>>,
     resizing: Rc<Cell<bool>>,
+    /// Distance from the pointer to the panel edge when a resize began.
+    grab: Pixels,
     center: Rc<Cell<Bounds<Pixels>>>,
     /// The slide-out's margins from the last render: the dock's outer inset
     /// along the rail, and the gap on the rail's side.
@@ -568,6 +570,7 @@ impl Sidebars {
             over_panel: false,
             pending: None,
             resizing: Rc::new(Cell::new(false)),
+            grab: px(0.),
             center: Rc::new(Cell::new(Bounds::default())),
             margins: Cell::new((INSET, INSET)),
             dock_events: None,
@@ -1326,7 +1329,7 @@ impl Sidebars {
             SideEdge::Left => position.x - center.left() - side,
             SideEdge::Right => center.right() - position.x - side,
             SideEdge::Bottom => center.bottom() - position.y - side,
-        };
+        } + self.grab;
         let id = pinned.id;
         self.maximized = false;
         self.extents.insert(id, extent);
@@ -1597,7 +1600,19 @@ impl Sidebars {
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, event: &gpui_kit::gpui::MouseDownEvent, _, cx| {
+                    // Keep the edge where it was grabbed instead of jumping
+                    // it under the pointer.
+                    if let Some(pinned) = this.open_pinned() {
+                        let center = this.center.get();
+                        let side = this.margins.get().1;
+                        let pointer = match pinned.edge {
+                            SideEdge::Left => event.position.x - center.left() - side,
+                            SideEdge::Right => center.right() - event.position.x - side,
+                            SideEdge::Bottom => center.bottom() - event.position.y - side,
+                        };
+                        this.grab = this.extent(pinned) - pointer;
+                    }
                     this.resizing.set(true);
                     // Resizing a peeked panel is working in it: keep it open.
                     this.peek = false;
