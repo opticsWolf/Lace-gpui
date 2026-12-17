@@ -741,19 +741,18 @@ impl ItemView {
         self.bar_width.unwrap_or(style.scrollbar_width)
     }
 
-    /// Width a bar takes from the layout: its slim resting width when it
-    /// overlays the content, else its full width.
+    /// Width a bar takes from the layout. An always-shown bar keeps its
+    /// whole lane, so the cells end where the lane starts and the track's
+    /// gap is the same on both sides (as in `ScrollArea`). Bars that come
+    /// and go, or that are explicitly overlaid, take no space.
     fn bar_gutter(&self, style: &LaceStyle) -> f32 {
-        let extent = self.bar_extent(style);
-        if matches!(self.bar_visibility, ScrollbarVisibility::Scrolling | ScrollbarVisibility::Never) {
+
+        if matches!(self.bar_visibility, ScrollbarVisibility::Scrolling | ScrollbarVisibility::Never)
+            || self.overlay == Some(true)
+        {
             return 0.0;
         }
-        let overlay = self.overlay.unwrap_or(style.scrollbar_overlay);
-        if overlay && style.scrollbar == crate::style::ScrollbarMode::Expanding {
-            (style.scrollbar_rest + 2.0).min(extent)
-        } else {
-            extent
-        }
+        self.bar_extent(style)
     }
 
     /// Whether the rows overflow the viewport, so a vertical bar shows.
