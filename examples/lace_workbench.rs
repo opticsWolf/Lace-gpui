@@ -2705,8 +2705,7 @@ fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
         | ChartModel::Sankey(_)
         | ChartModel::Chord(_)
         | ChartModel::Network(_) => "hover for details",
-        ChartModel::Line(_) => "drag to pan · wheel to zoom · hover tooltip",
-        _ => "drag to pan · wheel to zoom · hover tooltip · click + arrows/0",
+        _ => "wheel/box zoom · middle-drag pan · Ctrl+drag axis zoom · right-click menu",
     }
 }
 

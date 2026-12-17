@@ -83,8 +83,10 @@ pub use annotations::{
 };
 pub use color::{AutoOrFixed, ColorRange, ColorScale, Rgb};
 pub use interaction::{
-    ChartInteraction, ChartKeyboardAction, InteractionMode, InteractiveConfig, apply_wheel_zoom,
-    keyboard_action_for_key, pinch_zoom_factor, wheel_zoom_factor,
+    ChartInteraction, ChartKeyboardAction, InteractionMode, InteractiveConfig,
+    MIN_BOX_ZOOM_PIXELS, apply_wheel_zoom, axis_zoom_factor, axis_zoom_factors,
+    box_zoom_domains, keyboard_action_for_key, pinch_zoom_factor, scale_domain_around,
+    wheel_zoom_factor,
 };
 pub use error::ChartError;
 pub use layout::{

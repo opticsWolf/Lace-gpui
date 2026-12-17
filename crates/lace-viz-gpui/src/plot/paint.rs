@@ -95,6 +95,47 @@ impl LinePlot {
         self.paint_labels(&geometry, origin, window, cx);
         self.paint_series(&geometry, origin, window);
         self.paint_hover(&geometry, bounds, window, cx);
+        self.paint_box_zoom(&geometry, origin, window);
+    }
+
+    /// The translucent rectangle drawn while dragging a box zoom.
+    fn paint_box_zoom(&self, geometry: &PlotGeometry, origin: [f32; 2], window: &mut Window) {
+        let Some((x0, y0, x1, y1)) = self.interaction.current_brush_selection() else {
+            return;
+        };
+        let [left, top, right, bottom] = geometry.plot;
+        let plot_w = right - left;
+        let plot_h = bottom - top;
+        let rx0 = x0.min(x1).clamp(0.0, plot_w);
+        let rx1 = x0.max(x1).clamp(0.0, plot_w);
+        let ry0 = y0.min(y1).clamp(0.0, plot_h);
+        let ry1 = y0.max(y1).clamp(0.0, plot_h);
+        if rx1 <= rx0 || ry1 <= ry0 {
+            return;
+        }
+        let fill_bounds = Bounds::new(
+            point(px(origin[0] + left + rx0), px(origin[1] + top + ry0)),
+            size(px(rx1 - rx0), px(ry1 - ry0)),
+        );
+        let mut fill = self.style.axis;
+        fill.a = 0.15;
+        window.paint_quad(quad(
+            fill_bounds,
+            px(0.0),
+            fill,
+            px(0.0),
+            transparent_black(),
+            BorderStyle::Solid,
+        ));
+        let mut path = PathBuilder::stroke(px(1.0));
+        path.move_to(point(px(origin[0] + left + rx0), px(origin[1] + top + ry0)));
+        path.line_to(point(px(origin[0] + left + rx1), px(origin[1] + top + ry0)));
+        path.line_to(point(px(origin[0] + left + rx1), px(origin[1] + top + ry1)));
+        path.line_to(point(px(origin[0] + left + rx0), px(origin[1] + top + ry1)));
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, self.style.axis);
+        }
     }
 
     /// Gridlines at every tick on both axes.

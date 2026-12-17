@@ -739,16 +739,18 @@ impl ChartView {
             painter.line_segment([plot.x, hy], [plot.right(), hy], color, 1.0);
         }
         if let Some((x0, y0, x1, y1)) = self.interaction.current_brush_selection() {
-            let rect = Rect::new(
+            let raw = Rect::new(
                 plot.x + x0.min(x1),
                 plot.y + y0.min(y1),
                 (x1 - x0).abs(),
                 (y1 - y0).abs(),
             );
-            let mut fill = style.plot.axis;
-            fill.a = 0.15;
-            painter.rect(rect, 0.0, fill);
-            painter.outline_rect(rect, style.plot.axis, 1.0);
+            if let Some(rect) = raw.intersect(plot) {
+                let mut fill = style.plot.axis;
+                fill.a = 0.15;
+                painter.rect(rect, 0.0, fill);
+                painter.outline_rect(rect, style.plot.axis, 1.0);
+            }
         }
         if let Some(tooltip) = tooltip {
             painter.tooltip(&tooltip);

@@ -24,11 +24,14 @@ use gpui_kit::component::theme::{ActiveTheme, Theme};
 use gpui_kit::gpui::InteractiveElement as _;
 use gpui_kit::gpui::StatefulInteractiveElement as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Hsla, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Render, Rgba,
-    ScrollEvent, SharedString, Styled as _, Window, div, px,
+    App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Hsla, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point,
+    Render, Rgba, ScrollEvent, SharedString, Styled as _, Window, div, px,
 };
 
+use crate::chart_menu::{
+    ChartMenuAction, ChartMenuStyle, chart_context_menu, chart_menu_rows,
+};
 use crate::plot::{LinePlot, PlotStyle};
 use crate::presenter::CpuRaster;
 use crate::view::SceneView;
@@ -698,6 +701,17 @@ pub fn facet_grid(rows: usize, cols: usize) -> FacetBuilder {
     }
 }
 
+/// The active pointer drag gesture on a 2D chart.
+#[derive(Clone, Copy, Debug)]
+enum ChartDrag {
+    /// Middle-button pan, with the previous pointer position.
+    Pan(Point<Pixels>),
+    /// Left-button box zoom (the rectangle lives in `ChartInteraction`).
+    BoxZoom,
+    /// Ctrl+left axis zoom, with the press point in plot-local pixels.
+    AxisZoom([f32; 2]),
+}
+
 /// A GPUI view that paints one ported `px` chart.
 pub struct ChartView {
     pub(super) model: ChartModel,
@@ -709,7 +723,8 @@ pub struct ChartView {
     pub(super) config: InteractiveConfig,
     pub(super) has_domains: bool,
     pub(super) last_plot: Rect,
-    drag: Option<Point<Pixels>>,
+    drag: Option<ChartDrag>,
+    menu_position: Option<Point<Pixels>>,
     orbit_drag: Option<Point<Pixels>>,
     /// Laid-out bounds of the embedded 3D view, for hover picking.
     scene_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<Pixels>>>>,
@@ -740,7 +755,7 @@ impl ChartView {
             ChartModel::Line(line) => {
                 let style = PlotStyle::from_theme(cx.theme());
                 let mut plot = LinePlot::new(style);
-                plot.set_interactive(false);
+                plot.set_interactive(true);
                 plot.set_x_scale_type(line.x_scale);
                 plot.set_y_scale_type(line.y_scale);
                 plot.set_show_points(line.show_points);
@@ -794,6 +809,7 @@ impl ChartView {
                 height: 120.0,
             },
             drag: None,
+            menu_position: None,
             orbit_drag: None,
             scene_bounds: std::rc::Rc::default(),
             scene_pick: None,
@@ -839,85 +855,199 @@ impl ChartView {
         ]
     }
 
-    fn on_hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let local = self.local_pointer(position);
-        if self.has_domains {
-            self.interaction = self
-                .interaction
-                .clone()
-                .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
-            let plot = self.plot_pointer(local);
-            self.interaction.update_hover_pixel(plot[0], plot[1]);
-        }
-        // Store the pointer in window coordinates so scrolling the pane
-        // re-anchors the tooltip to the item under the (stationary) pointer.
-        let window_position = [f32::from(position.x), f32::from(position.y)];
-        if self.hover != Some(window_position) {
-            self.hover = Some(window_position);
-            cx.notify();
-        }
+    fn interaction_enabled(&self) -> bool {
+        self.config.enabled
+            && self.has_domains
+            && self.interaction.mode != InteractionMode::None
     }
 
-    fn on_mouse_down(
+    fn sync_interaction_size(&mut self) {
+        self.interaction = self
+            .interaction
+            .clone()
+            .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
+    }
+
+    fn close_menu(&mut self) -> bool {
+        self.menu_position.take().is_some()
+    }
+
+    fn on_left_mouse_down(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        if self.close_menu() {
+            cx.notify();
+            return;
+        }
         if self.config.enable_double_click_reset && event.click_count >= 2 {
             self.interaction.reset_zoom();
             cx.notify();
             return;
         }
-        if !self.config.enabled || !self.has_domains {
+        if !self.interaction_enabled() {
             return;
         }
-        if self.interaction.mode == InteractionMode::Brush && self.config.enable_brush_zoom {
-            let local = self.local_pointer(event.position);
-            let plot = self.plot_pointer(local);
+        self.sync_interaction_size();
+        let local = self.local_pointer(event.position);
+        let plot = self.plot_pointer(local);
+        if event.modifiers.control {
+            self.interaction.start_axis_zoom(plot[0], plot[1]);
+            self.drag = Some(ChartDrag::AxisZoom(plot));
+        } else {
             self.interaction.start_brush(plot[0], plot[1]);
-            cx.notify();
-        } else if self.interaction.mode != InteractionMode::None {
-            self.drag = Some(event.position);
+            self.drag = Some(ChartDrag::BoxZoom);
         }
+        cx.notify();
+    }
+
+    fn on_middle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        if self.close_menu() {
+            cx.notify();
+            return;
+        }
+        if !self.interaction_enabled() {
+            return;
+        }
+        self.drag = Some(ChartDrag::Pan(event.position));
+        cx.notify();
+    }
+
+    fn on_right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        if !self.interaction_enabled() {
+            return;
+        }
+        self.sync_interaction_size();
+        let local = self.local_pointer(event.position);
+        let plot = self.plot_pointer(local);
+        self.interaction.update_hover_pixel(plot[0], plot[1]);
+        self.menu_position = Some(event.position);
+        cx.notify();
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let local = self.local_pointer(event.position);
-        self.on_hover(event.position, cx);
         if self.has_domains {
-            self.interaction = self
-                .interaction
-                .clone()
-                .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
+            self.sync_interaction_size();
             let plot = self.plot_pointer(local);
             self.interaction.update_hover_pixel(plot[0], plot[1]);
-            if let Some(last) = self.drag {
-                let dx = f32::from(event.position.x - last.x);
-                let dy = f32::from(event.position.y - last.y);
-                self.interaction.pan_by_pixels(dx, dy);
-                self.drag = Some(event.position);
-                cx.notify();
-            }
-            if self.interaction.is_brushing() {
-                self.interaction.update_brush(plot[0], plot[1]);
-                cx.notify();
+            match self.drag {
+                Some(ChartDrag::Pan(last)) => {
+                    let dx = f32::from(event.position.x - last.x);
+                    let dy = f32::from(event.position.y - last.y);
+                    self.interaction.pan_by_pixels(dx, dy);
+                    self.drag = Some(ChartDrag::Pan(event.position));
+                    cx.notify();
+                }
+                Some(ChartDrag::BoxZoom) => {
+                    self.interaction.update_brush(plot[0], plot[1]);
+                    cx.notify();
+                }
+                Some(ChartDrag::AxisZoom(start)) => {
+                    self.interaction
+                        .update_axis_zoom(plot[0] - start[0], plot[1] - start[1]);
+                    cx.notify();
+                }
+                None => {}
             }
         }
-        if self.hover != Some(local) {
-            self.hover = Some(local);
+        let window_position = [f32::from(event.position.x), f32::from(event.position.y)];
+        if self.hover != Some(window_position) {
+            self.hover = Some(window_position);
             cx.notify();
         }
     }
 
-    fn on_mouse_up(&mut self, cx: &mut Context<Self>) {
-        if self.interaction.is_brushing() {
-            self.interaction
-                .finish_brush(self.config.enable_brush_zoom);
+    fn on_left_mouse_up(&mut self, cx: &mut Context<Self>) {
+        match self.drag.take() {
+            Some(ChartDrag::BoxZoom) => {
+                self.interaction.finish_brush(self.config.enable_brush_zoom);
+                cx.notify();
+            }
+            Some(ChartDrag::AxisZoom(_)) => {
+                self.interaction.finish_axis_zoom();
+                cx.notify();
+            }
+            Some(ChartDrag::Pan(last)) => {
+                self.drag = Some(ChartDrag::Pan(last));
+            }
+            None => {
+                if self.interaction.is_brushing() {
+                    self.interaction.finish_brush(self.config.enable_brush_zoom);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn on_middle_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.drag, Some(ChartDrag::Pan(_))) {
+            self.drag = None;
             cx.notify();
         }
-        self.drag = None;
+    }
+
+    fn apply_menu_action(
+        &mut self,
+        action: ChartMenuAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_interaction_size();
+        match action {
+            ChartMenuAction::ResetView => {
+                self.interaction.reset_zoom();
+                self.drag = None;
+            }
+            ChartMenuAction::ZoomIn => {
+                let (width, height) = self.interaction.plot_size;
+                self.interaction
+                    .zoom_around_pixel(width * 0.5, height * 0.5, 1.0 / 1.25);
+            }
+            ChartMenuAction::ZoomOut => {
+                let (width, height) = self.interaction.plot_size;
+                self.interaction
+                    .zoom_around_pixel(width * 0.5, height * 0.5, 1.25);
+            }
+            ChartMenuAction::ZoomToFit => {
+                if let Some(info) = model_domains(&self.model) {
+                    self.interaction
+                        .zoom_to(info.x[0], info.x[1], info.y[0], info.y[1]);
+                }
+            }
+            ChartMenuAction::ResetXAxis => self.interaction.reset_x_axis(),
+            ChartMenuAction::ResetYAxis => self.interaction.reset_y_axis(),
+            ChartMenuAction::ToggleTooltips => {
+                self.config.show_tooltip = !self.config.show_tooltip;
+            }
+            ChartMenuAction::ToggleCrosshair => {
+                self.config.show_crosshair = !self.config.show_crosshair;
+            }
+            ChartMenuAction::CopyValuesAtCursor => {
+                if let Some((x, y)) = self.interaction.hover_domain() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                        "{x:.6}, {y:.6}"
+                    )));
+                }
+            }
+        }
+        self.menu_position = None;
+        cx.notify();
     }
 
     /// Picks the 3D line/scatter point nearest the pointer.
@@ -983,6 +1113,11 @@ impl ChartView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.close_menu() {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if !self.config.enabled || !self.has_domains {
             return;
         }
@@ -1236,7 +1371,19 @@ impl Render for ChartView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.on_mouse_down(event, window, cx);
+                    this.on_left_mouse_down(event, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.on_middle_mouse_down(event, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.on_right_mouse_down(event, window, cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
@@ -1244,11 +1391,19 @@ impl Render for ChartView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.on_mouse_up(cx)),
+                cx.listener(|this, _, _, cx| this.on_left_mouse_up(cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.on_mouse_up(cx)),
+                cx.listener(|this, _, _, cx| this.on_left_mouse_up(cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| this.on_middle_mouse_up(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| this.on_middle_mouse_up(cx)),
             )
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.on_scroll(event, cx);
@@ -1263,6 +1418,33 @@ impl Render for ChartView {
             Some([width, height]) => container.w(px(width)).h(px(height)),
             None => container.size_full(),
         };
+        if let Some(position) = self.menu_position {
+            let menu_style = ChartMenuStyle::from_theme(cx.theme());
+            let rows = chart_menu_rows(
+                self.config.show_tooltip,
+                self.config.show_crosshair,
+                self.interaction.hover_domain().is_some(),
+            );
+            let menu_view = view.clone();
+            let dismiss_view = view.clone();
+            container = container.child(chart_context_menu(
+                &menu_style,
+                position,
+                rows,
+                move |action, window, cx| {
+                    menu_view.update(cx, |this, cx| {
+                        this.apply_menu_action(action, window, cx);
+                    });
+                },
+                move |_window, cx| {
+                    dismiss_view.update(cx, |this, cx| {
+                        if this.close_menu() {
+                            cx.notify();
+                        }
+                    });
+                },
+            ));
+        }
         container
             .child(paint::ChartElement { view })
             .into_any_element()

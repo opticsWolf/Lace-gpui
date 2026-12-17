@@ -33,6 +33,8 @@
 //! [`Scene`]: lace_viz::scene3d::Scene
 //! [`Camera`]: lace_viz::scene3d::Camera
 
+mod chart_menu;
+
 pub mod plot;
 pub mod presenter;
 pub mod px;

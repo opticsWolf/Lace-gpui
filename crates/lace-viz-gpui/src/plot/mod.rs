@@ -16,9 +16,12 @@
 //!   plot edge). [`lttb_line_points`] reduces them to one point per pixel
 //!   column, so zooming, panning and resizing each re-decimate to what is
 //!   actually drawn.
-//! - **Interaction.** Left-drag pans, the wheel zooms about the pointer, and
-//!   [`LinePlot::fit_x`] returns to the data extent. The Y axis follows the
-//!   visible samples until it is fixed by [`LinePlot::set_y_domain`].
+//! - **Interaction.** Middle-drag pans, left-drag draws a box zoom (left to
+//!   right zooms in, right to left zooms out), Ctrl+left-drag zooms the X or
+//!   Y axis continuously around the press point, the wheel zooms about the
+//!   pointer and right-click opens a context menu. [`LinePlot::fit_x`]
+//!   returns to the data extent. The Y axis follows the visible samples
+//!   until it is fixed by [`LinePlot::set_y_domain`].
 //!
 //! Colours come from [`PlotStyle`], which a host builds from the active theme
 //! (see [`PlotStyle::from_theme`]) or from Lace's own tokens.
@@ -57,15 +60,21 @@ pub use style::PlotStyle;
 
 use std::sync::Arc;
 
+use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::gpui::InteractiveElement as _;
 use gpui_kit::{
-    Context, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point,
-    Render, ScrollEvent, SharedString, Size, Styled, Window, div,
+    ClipboardItem, Context, FocusHandle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString, Size,
+    Styled, Window, div,
 };
 use lace_viz::d3::decimate::{DECIMATION_BUDGET, LinePoint, lttb_line_points};
 use lace_viz::d3::scale::LinearScale;
 use lace_viz::px::layout::{PixelScale, ScaleType as PxScaleType};
 use lace_viz::px::{ChartInteraction, InteractionMode};
+
+use crate::chart_menu::{
+    ChartMenuAction, ChartMenuStyle, chart_context_menu, chart_menu_rows,
+};
 
 /// Space reserved around the plot area for the axis labels, in CSS pixels.
 const MARGIN_LEFT: f64 = 48.0;
@@ -225,6 +234,17 @@ struct Layout {
     y_domain: [f64; 2],
 }
 
+/// The active pointer drag gesture on a [`LinePlot`].
+#[derive(Clone, Copy, Debug)]
+enum PlotDrag {
+    /// Middle-button pan, with the previous pointer position.
+    Pan(Point<Pixels>),
+    /// Left-button box zoom (the rectangle lives in `ChartInteraction`).
+    BoxZoom,
+    /// Ctrl+left axis zoom, with the press point in plot-local pixels.
+    AxisZoom([f32; 2]),
+}
+
 /// A streaming 2D line plot.
 ///
 /// The view owns its series, the visible viewport and the drawing style, so a
@@ -240,7 +260,11 @@ pub struct LinePlot {
     last_drawn: usize,
     last_samples: usize,
     layout: Option<Layout>,
-    drag: Option<Point<Pixels>>,
+    drag: Option<PlotDrag>,
+    menu_position: Option<Point<Pixels>>,
+    focus: Option<FocusHandle>,
+    initial_x: [f64; 2],
+    initial_y: Option<[f64; 2]>,
     x_scale_type: PxScaleType,
     y_scale_type: PxScaleType,
     show_points: bool,
@@ -283,6 +307,10 @@ impl LinePlot {
             last_samples: 0,
             layout: None,
             drag: None,
+            menu_position: None,
+            focus: None,
+            initial_x: [0.0, 1.0],
+            initial_y: None,
             x_scale_type: PxScaleType::Linear,
             y_scale_type: PxScaleType::Linear,
             show_points: false,
@@ -452,6 +480,7 @@ impl LinePlot {
     /// Sets the visible X domain. It is ordered and kept finite.
     pub fn set_x_domain(&mut self, domain: [f64; 2]) {
         self.viewport.x = ordered_domain(domain, self.viewport.x);
+        self.initial_x = self.viewport.x;
         self.layout = None;
     }
 
@@ -464,6 +493,37 @@ impl LinePlot {
     /// Fixes the Y domain, or returns the axis to following the data.
     pub fn set_y_domain(&mut self, domain: Option<[f64; 2]>) {
         self.viewport.y = domain.map(|domain| ordered_domain(domain, [-1.0, 1.0]));
+        self.initial_y = self.viewport.y;
+        self.layout = None;
+    }
+
+    fn set_viewport_x(&mut self, domain: [f64; 2]) {
+        self.viewport.x = ordered_domain(domain, self.viewport.x);
+        self.layout = None;
+    }
+
+    fn set_viewport_y(&mut self, domain: Option<[f64; 2]>) {
+        self.viewport.y = domain.map(|domain| ordered_domain(domain, [-1.0, 1.0]));
+        self.layout = None;
+    }
+
+    /// Restores both axes to the domains set when the plot was configured.
+    pub fn reset_view(&mut self) {
+        self.viewport.x = self.initial_x;
+        self.viewport.y = self.initial_y;
+        self.interaction.reset_zoom();
+        self.layout = None;
+    }
+
+    /// Restores only the X axis to its initial domain.
+    pub fn reset_x_axis(&mut self) {
+        self.viewport.x = self.initial_x;
+        self.layout = None;
+    }
+
+    /// Restores only the Y axis to its initial domain (or data-follow).
+    pub fn reset_y_axis(&mut self) {
+        self.viewport.y = self.initial_y;
         self.layout = None;
     }
 
@@ -492,22 +552,22 @@ impl LinePlot {
     /// Sets the X axis to the data extent, with a small margin.
     pub fn fit_x(&mut self) {
         if let Some(([x0, x1], _)) = self.data_bounds() {
-            self.set_x_domain(padded([x0, x1], 0.02));
+            self.set_viewport_x(padded([x0, x1], 0.02));
         }
     }
 
     /// Sets both axes to the data extent.
     pub fn fit_all(&mut self) {
         if let Some((x, y)) = self.data_bounds() {
-            self.set_x_domain(padded(x, 0.02));
-            self.set_y_domain(Some(padded(y, 0.06)));
+            self.set_viewport_x(padded(x, 0.02));
+            self.set_viewport_y(Some(padded(y, 0.06)));
         }
     }
 
-    /// Pans both axes by a pixel delta, using the scales of the last paint.
-    pub fn pan_pixels(&mut self, dx: f32, dy: f32) {
+    /// Prepares the shared interaction state from the last layout.
+    fn prepare_interaction(&mut self) -> bool {
         let Some(layout) = self.layout.clone() else {
-            return;
+            return false;
         };
         let plot_w = (layout.plot[2] - layout.plot[0]).max(1.0);
         let plot_h = (layout.plot[3] - layout.plot[1]).max(1.0);
@@ -523,9 +583,60 @@ impl LinePlot {
             layout.y_domain[0],
             layout.y_domain[1],
         );
+        true
+    }
+
+    /// Copies the interaction viewport into the plot viewport and keeps the
+    /// cached layout scales in step for the rest of the drag.
+    fn apply_interaction_domains(&mut self) {
+        let x = ordered_domain(self.interaction.x_domain_array(), self.viewport.x);
+        let y = ordered_domain(self.interaction.y_domain_array(), [-1.0, 1.0]);
+        self.viewport.x = x;
+        self.viewport.y = Some(y);
+        if let Some(layout) = &mut self.layout {
+            layout.x_domain = x;
+            layout.y_domain = y;
+            if let Ok(x_scale) = PixelScale::new(
+                self.x_scale_type,
+                x,
+                [layout.plot[0], layout.plot[2]],
+            ) {
+                layout.x = x_scale;
+            }
+            if let Ok(y_scale) = PixelScale::new(
+                self.y_scale_type,
+                y,
+                [layout.plot[3], layout.plot[1]],
+            ) {
+                layout.y = y_scale;
+            }
+        }
+    }
+
+    fn plot_pointer(&self, position: Point<Pixels>) -> Option<[f32; 2]> {
+        let layout = self.layout.as_ref()?;
+        Some([
+            f32::from(position.x - layout.origin.x) - layout.plot[0],
+            f32::from(position.y - layout.origin.y) - layout.plot[1],
+        ])
+    }
+
+    fn sync_interaction_hover(&mut self, position: Point<Pixels>) {
+        if let Some(plot) = self.plot_pointer(position) {
+            self.interaction.update_hover_pixel(plot[0], plot[1]);
+        }
+    }
+
+    /// Pans both axes by a pixel delta, using the scales of the last paint.
+    pub fn pan_pixels(&mut self, dx: f32, dy: f32) {
+        if !self.prepare_interaction() {
+            return;
+        }
         self.interaction.pan_by_pixels(dx, dy);
-        self.set_x_domain(self.interaction.x_domain_array());
-        self.set_y_domain(Some(self.interaction.y_domain_array()));
+        let x = self.interaction.x_domain_array();
+        let y = self.interaction.y_domain_array();
+        self.set_viewport_x(x);
+        self.set_viewport_y(Some(y));
     }
 
     /// Zooms both axes by `factor` (`< 1` zooms in), anchored at `position`
@@ -534,6 +645,9 @@ impl LinePlot {
         let Some(layout) = self.layout.clone() else {
             return;
         };
+        if !self.prepare_interaction() {
+            return;
+        }
         let factor = if factor.is_finite() && factor > 0.0 {
             factor
         } else {
@@ -555,21 +669,11 @@ impl LinePlot {
         } else {
             [plot_w * 0.5, plot_h * 0.5]
         };
-        self.interaction = self
-            .interaction
-            .clone()
-            .with_x_scale(self.x_scale_type)
-            .with_y_scale(self.y_scale_type)
-            .with_size(plot_w, plot_h);
-        self.interaction.set_viewport_without_history(
-            layout.x_domain[0],
-            layout.x_domain[1],
-            layout.y_domain[0],
-            layout.y_domain[1],
-        );
         self.interaction.zoom_around_pixel(px, py, factor);
-        self.set_x_domain(self.interaction.x_domain_array());
-        self.set_y_domain(Some(self.interaction.y_domain_array()));
+        let x = self.interaction.x_domain_array();
+        let y = self.interaction.y_domain_array();
+        self.set_viewport_x(x);
+        self.set_viewport_y(Some(y));
     }
 
     /// Points drawn by the last layout, across all series.
@@ -801,43 +905,235 @@ impl LinePlot {
     }
 }
 
+impl LinePlot {
+    fn interaction_enabled(&self) -> bool {
+        self.interactive && self.interaction.mode != InteractionMode::None
+    }
+
+    fn close_menu(&mut self) -> bool {
+        self.menu_position.take().is_some()
+    }
+
+    fn on_left_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(focus) = self.focus.clone() {
+            window.focus(&focus, cx);
+        }
+        if self.close_menu() {
+            cx.notify();
+            return;
+        }
+        if !self.interaction_enabled() || !self.prepare_interaction() {
+            return;
+        }
+        let Some(plot) = self.plot_pointer(event.position) else {
+            return;
+        };
+        self.interaction.update_hover_pixel(plot[0], plot[1]);
+        if event.modifiers.control {
+            self.interaction.start_axis_zoom(plot[0], plot[1]);
+            self.drag = Some(PlotDrag::AxisZoom(plot));
+        } else {
+            self.interaction.start_brush(plot[0], plot[1]);
+            self.drag = Some(PlotDrag::BoxZoom);
+        }
+        cx.notify();
+    }
+
+    fn on_middle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(focus) = self.focus.clone() {
+            window.focus(&focus, cx);
+        }
+        if self.close_menu() {
+            cx.notify();
+            return;
+        }
+        if !self.interaction_enabled() || !self.prepare_interaction() {
+            return;
+        }
+        self.drag = Some(PlotDrag::Pan(event.position));
+        cx.notify();
+    }
+
+    fn on_right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(focus) = self.focus.clone() {
+            window.focus(&focus, cx);
+        }
+        if !self.interactive || !self.prepare_interaction() {
+            return;
+        }
+        self.sync_interaction_hover(event.position);
+        self.menu_position = Some(event.position);
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        self.hover = Some(event.position);
+        if self.interaction_enabled() && self.prepare_interaction() {
+            self.sync_interaction_hover(event.position);
+            match self.drag {
+                Some(PlotDrag::Pan(last)) => {
+                    let dx = f32::from(event.position.x - last.x);
+                    let dy = f32::from(event.position.y - last.y);
+                    self.interaction.pan_by_pixels(dx, dy);
+                    self.apply_interaction_domains();
+                    self.drag = Some(PlotDrag::Pan(event.position));
+                }
+                Some(PlotDrag::BoxZoom) => {
+                    if let Some(plot) = self.plot_pointer(event.position) {
+                        self.interaction.update_brush(plot[0], plot[1]);
+                    }
+                }
+                Some(PlotDrag::AxisZoom(start)) => {
+                    if let Some(plot) = self.plot_pointer(event.position) {
+                        self.interaction
+                            .update_axis_zoom(plot[0] - start[0], plot[1] - start[1]);
+                        self.apply_interaction_domains();
+                    }
+                }
+                None => {}
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_left_mouse_up(&mut self, cx: &mut Context<Self>) {
+        match self.drag.take() {
+            Some(PlotDrag::BoxZoom) => {
+                self.interaction.finish_brush(true);
+                self.apply_interaction_domains();
+                cx.notify();
+            }
+            Some(PlotDrag::AxisZoom(_)) => {
+                self.interaction.finish_axis_zoom();
+                self.apply_interaction_domains();
+                cx.notify();
+            }
+            Some(PlotDrag::Pan(last)) => {
+                self.drag = Some(PlotDrag::Pan(last));
+            }
+            None => {
+                if self.interaction.is_brushing() {
+                    self.interaction.finish_brush(true);
+                    self.apply_interaction_domains();
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn on_middle_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.drag, Some(PlotDrag::Pan(_))) {
+            self.drag = None;
+            cx.notify();
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.close_menu() {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn apply_menu_action(
+        &mut self,
+        action: ChartMenuAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            ChartMenuAction::ResetView => self.reset_view(),
+            ChartMenuAction::ZoomIn => self.zoom_at(1.0 / 1.25, None),
+            ChartMenuAction::ZoomOut => self.zoom_at(1.25, None),
+            ChartMenuAction::ZoomToFit => self.fit_all(),
+            ChartMenuAction::ResetXAxis => self.reset_x_axis(),
+            ChartMenuAction::ResetYAxis => self.reset_y_axis(),
+            ChartMenuAction::ToggleTooltips => {
+                self.show_tooltip = !self.show_tooltip;
+            }
+            ChartMenuAction::ToggleCrosshair => {
+                self.show_crosshair = !self.show_crosshair;
+            }
+            ChartMenuAction::CopyValuesAtCursor => {
+                if let Some((x, y)) = self.interaction.hover_domain() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                        "{x:.6}, {y:.6}"
+                    )));
+                }
+            }
+        }
+        self.menu_position = None;
+        cx.notify();
+    }
+}
+
 impl Render for LinePlot {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+        if self.focus.is_none() {
+            self.focus = Some(cx.focus_handle());
+        }
+        let focus = self.focus.clone().expect("focus handle initialised");
         let background = self.style.background;
         let element = paint::PlotElement {
             plot: cx.entity(),
         };
         let wheel_factor = self.style.zoom_factor;
-        div()
+        let mut container = div()
+            .relative()
             .size_full()
+            .track_focus(&focus)
             .bg(background)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, _| {
-                    if this.interactive {
-                        this.drag = Some(event.position);
-                    }
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.on_left_mouse_down(event, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.on_middle_mouse_down(event, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.on_right_mouse_down(event, window, cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.hover = Some(event.position);
-                if this.interactive
-                    && let Some(last) = this.drag
-                {
-                    this.drag = Some(event.position);
-                    let dx = f32::from(event.position.x - last.x);
-                    let dy = f32::from(event.position.y - last.y);
-                    this.pan_pixels(dx, dy);
-                }
-                cx.notify();
+                this.on_mouse_move(event, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.drag = None),
+                cx.listener(|this, _, _, cx| this.on_left_mouse_up(cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.drag = None),
+                cx.listener(|this, _, _, cx| this.on_left_mouse_up(cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| this.on_middle_mouse_up(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| this.on_middle_mouse_up(cx)),
             )
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
                 if !this.interactive {
@@ -863,7 +1159,38 @@ impl Render for LinePlot {
                 this.zoom_at(factor, Some(event.position));
                 cx.notify();
             }))
-            .child(element)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.on_key_down(event, cx);
+            }));
+        if let Some(position) = self.menu_position {
+            let menu_style = ChartMenuStyle::from_theme(cx.theme());
+            let rows = chart_menu_rows(
+                self.show_tooltip,
+                self.show_crosshair,
+                self.interaction.hover_domain().is_some(),
+            );
+            let view = cx.entity();
+            let menu_view = view.clone();
+            let dismiss_view = view;
+            container = container.child(chart_context_menu(
+                &menu_style,
+                position,
+                rows,
+                move |action, window, cx| {
+                    menu_view.update(cx, |this, cx| {
+                        this.apply_menu_action(action, window, cx);
+                    });
+                },
+                move |_window, cx| {
+                    dismiss_view.update(cx, |this, cx| {
+                        if this.close_menu() {
+                            cx.notify();
+                        }
+                    });
+                },
+            ));
+        }
+        container.child(element)
     }
 }
 

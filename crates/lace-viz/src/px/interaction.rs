@@ -27,9 +27,10 @@ pub enum InteractionMode {
     /// No interaction enabled.
     #[default]
     None,
-    /// Left-drag selects a rectangular domain region and zooms to it.
+    /// Left-drag box-zooms to (or out through) the dragged rectangle.
     Brush,
-    /// Left-drag pans the viewport.
+    /// Enables the chart pointer gestures (middle-drag pan, box zoom,
+    /// Ctrl+drag axis zoom and the context menu).
     Pan,
     /// Wheel zooms about the pointer.
     Zoom,
@@ -69,12 +70,153 @@ pub fn keyboard_action_for_key(key: &str) -> Option<ChartKeyboardAction> {
     }
 }
 
+/// Minimum drag extent, in CSS pixels, for a box zoom to be applied.
+///
+/// Smaller rectangles are treated as clicks (selection / keyboard focus).
+pub const MIN_BOX_ZOOM_PIXELS: f32 = 4.0;
+
+/// CSS pixels of Ctrl+drag movement corresponding to a factor of `e`.
+const AXIS_ZOOM_PIXELS_PER_E: f32 = 100.0;
+
+/// Returns the zoom factor for a Ctrl+drag axis movement `delta_px`.
+///
+/// Movement in the zoom-in direction (right for X, up for Y) gives a factor
+/// below 1; movement in the opposite direction gives a factor above 1.
+#[must_use]
+pub fn axis_zoom_factor(delta_px: f32) -> f64 {
+    if !delta_px.is_finite() {
+        return 1.0;
+    }
+    (-f64::from(delta_px) / f64::from(AXIS_ZOOM_PIXELS_PER_E)).exp()
+}
+
+/// Returns the `(x, y)` zoom factors for Ctrl+drag movement from the press
+/// point, in screen pixels (positive `dy` points down).
+///
+/// Moving the pointer right zooms X in and moving it up zooms Y in.
+#[must_use]
+pub fn axis_zoom_factors(dx_px: f32, dy_px: f32) -> (f64, f64) {
+    (
+        axis_zoom_factor(dx_px),
+        axis_zoom_factor(-dy_px),
+    )
+}
+
+/// Scales one axis domain about `focus` by `factor` (`< 1` zooms in).
+///
+/// Logarithmic scales scale in log space, so the domain stays positive.
+#[must_use]
+pub fn scale_domain_around(
+    domain: [f64; 2],
+    focus: f64,
+    factor: f64,
+    scale: ScaleType,
+) -> Option<[f64; 2]> {
+    if !factor.is_finite()
+        || factor <= 0.0
+        || !focus.is_finite()
+        || !domain[0].is_finite()
+        || !domain[1].is_finite()
+        || domain[0] >= domain[1]
+    {
+        return None;
+    }
+    if factor == 1.0 {
+        return Some(domain);
+    }
+    let (lo, hi) = if scale.requires_positive() {
+        if domain[0] <= 0.0 || domain[1] <= 0.0 || focus <= 0.0 {
+            return None;
+        }
+        let flo = focus.ln();
+        (
+            (flo + (domain[0].ln() - flo) * factor).exp(),
+            (flo + (domain[1].ln() - flo) * factor).exp(),
+        )
+    } else {
+        (
+            focus + (domain[0] - focus) * factor,
+            focus + (domain[1] - focus) * factor,
+        )
+    };
+    (lo.is_finite() && hi.is_finite() && lo < hi).then_some([lo, hi])
+}
+
+/// Maps a box-zoom drag rectangle to the new `[x, y]` domains.
+///
+/// `start` and `end` are plot-local pixels. A rectangle drawn left to right
+/// zooms in to the rectangle. One drawn right to left zooms out: the old view
+/// shrinks into the rectangle, i.e. the new domain is the old domain scaled
+/// by `old_size / rect_size` around the rectangle centre. Rectangles smaller
+/// than [`MIN_BOX_ZOOM_PIXELS`] on either axis are ignored.
+#[must_use]
+pub fn box_zoom_domains(
+    x_domain: [f64; 2],
+    y_domain: [f64; 2],
+    x_scale: ScaleType,
+    y_scale: ScaleType,
+    plot_size: (f32, f32),
+    start: (f32, f32),
+    end: (f32, f32),
+) -> Option<[[f64; 2]; 2]> {
+    let (width, height) = plot_size;
+    if !width.is_finite()
+        || !height.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+        || !start.0.is_finite()
+        || !start.1.is_finite()
+        || !end.0.is_finite()
+        || !end.1.is_finite()
+    {
+        return None;
+    }
+    let dx = end.0 - start.0;
+    let dy = end.1 - start.1;
+    if dx.abs() < MIN_BOX_ZOOM_PIXELS || dy.abs() < MIN_BOX_ZOOM_PIXELS {
+        return None;
+    }
+    let start_x = start.0.clamp(0.0, width);
+    let end_x = end.0.clamp(0.0, width);
+    let start_y = start.1.clamp(0.0, height);
+    let end_y = end.1.clamp(0.0, height);
+    let left = start_x.min(end_x);
+    let right = start_x.max(end_x);
+    let top = start_y.min(end_y);
+    let bottom = start_y.max(end_y);
+    if right - left < MIN_BOX_ZOOM_PIXELS || bottom - top < MIN_BOX_ZOOM_PIXELS {
+        return None;
+    }
+    let x_pixels = PixelScale::new(x_scale, x_domain, [0.0, width]).ok()?;
+    let y_pixels = PixelScale::new(y_scale, y_domain, [height, 0.0]).ok()?;
+    let (x, y) = if dx >= 0.0 {
+        let a = x_pixels.invert(left)?;
+        let b = x_pixels.invert(right)?;
+        let c = y_pixels.invert(top)?;
+        let d = y_pixels.invert(bottom)?;
+        if !a.is_finite() || !b.is_finite() || !c.is_finite() || !d.is_finite() {
+            return None;
+        }
+        ([a.min(b), a.max(b)], [c.min(d), c.max(d)])
+    } else {
+        let focus_x = x_pixels.invert((left + right) * 0.5)?;
+        let focus_y = y_pixels.invert((top + bottom) * 0.5)?;
+        let factor_x = f64::from(width / (right - left));
+        let factor_y = f64::from(height / (bottom - top));
+        let x = scale_domain_around(x_domain, focus_x, factor_x, x_scale)?;
+        let y = scale_domain_around(y_domain, focus_y, factor_y, y_scale)?;
+        (x, y)
+    };
+    (x[0] < x[1] && y[0] < y[1]).then_some([x, y])
+}
+
 /// Configuration for interactive chart overlays.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InteractiveConfig {
     /// Enables pan, wheel zoom and keyboard control.
     pub enabled: bool,
-    /// Enables brush selection when the interaction mode is [`InteractionMode::Brush`].
+    /// Applies the left-drag box zoom (when disabled, the rectangle is still
+    /// drawn and reported but the viewport does not change).
     pub enable_brush_zoom: bool,
     /// Enables wheel zoom.
     pub enable_wheel_zoom: bool,
@@ -102,6 +244,15 @@ impl Default for InteractiveConfig {
     }
 }
 
+/// State captured when a Ctrl+drag axis zoom starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AxisZoomStart {
+    x: [f64; 2],
+    y: [f64; 2],
+    focus_x: f64,
+    focus_y: f64,
+}
+
 /// Chart interaction state that can be shared between components.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChartInteraction {
@@ -123,6 +274,7 @@ pub struct ChartInteraction {
     pub hover_domain: Option<(f64, f64)>,
     brush_start: Option<(f32, f32)>,
     brush_end: Option<(f32, f32)>,
+    axis_zoom: Option<AxisZoomStart>,
     /// While true, `set_x_domain`/`set_y_domain` are ignored by the host.
     pub lock_domains: bool,
 }
@@ -152,6 +304,7 @@ impl ChartInteraction {
             hover_domain: None,
             brush_start: None,
             brush_end: None,
+            axis_zoom: None,
             lock_domains: false,
         }
     }
@@ -303,6 +456,22 @@ impl ChartInteraction {
         self.history.clear();
     }
 
+    /// Resets only the X axis to its original domain, keeping Y as it is.
+    pub fn reset_x_axis(&mut self) {
+        self.x = self.original_x;
+    }
+
+    /// Resets only the Y axis to its original domain, keeping X as it is.
+    pub fn reset_y_axis(&mut self) {
+        self.y = self.original_y;
+    }
+
+    /// Whether a Ctrl+drag axis zoom is in progress.
+    #[must_use]
+    pub fn is_axis_zooming(&self) -> bool {
+        self.axis_zoom.is_some()
+    }
+
     /// Steps back one zoom-history entry.
     pub fn zoom_back(&mut self) -> bool {
         if let Some((x, y)) = self.history.pop() {
@@ -439,35 +608,70 @@ impl ChartInteraction {
         if !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        let zoom_axis = |domain: [f64; 2], focus: f64, log: bool| -> Option<[f64; 2]> {
-            let (lo, hi) = if log {
-                if domain[0] <= 0.0 || domain[1] <= 0.0 || focus <= 0.0 {
-                    return None;
-                }
-                let flo = focus.ln();
-                let f0 = flo + (domain[0].ln() - flo) * factor;
-                let f1 = flo + (domain[1].ln() - flo) * factor;
-                (f0.exp(), f1.exp())
-            } else {
-                (
-                    focus + (domain[0] - focus) * factor,
-                    focus + (domain[1] - focus) * factor,
-                )
-            };
-            if lo.is_finite() && hi.is_finite() && lo < hi {
-                Some([lo, hi])
-            } else {
-                None
-            }
-        };
-        let x_log = self.x_scale.requires_positive();
-        let y_log = self.y_scale.requires_positive();
-        let nx = zoom_axis(self.x, focus_x, x_log).unwrap_or(self.x);
-        let ny = zoom_axis(self.y, focus_y, y_log).unwrap_or(self.y);
+        let nx = scale_domain_around(self.x, focus_x, factor, self.x_scale).unwrap_or(self.x);
+        let ny = scale_domain_around(self.y, focus_y, factor, self.y_scale).unwrap_or(self.y);
         if nx != self.x || ny != self.y {
             self.push_history();
             self.x = nx;
             self.y = ny;
+        }
+    }
+
+    /// Starts a continuous Ctrl+drag axis zoom anchored at plot-local
+    /// pixel `(x, y)`.
+    pub fn start_axis_zoom(&mut self, x: f32, y: f32) {
+        let (focus_x, focus_y) = self.point_to_domain(x, y);
+        self.axis_zoom = Some(AxisZoomStart {
+            x: self.x,
+            y: self.y,
+            focus_x,
+            focus_y,
+        });
+    }
+
+    /// Applies Ctrl+drag movement from the start point in screen pixels
+    /// (positive `dy` points down). Horizontal movement zooms X around the
+    /// press point and vertical movement zooms Y around it.
+    pub fn update_axis_zoom(&mut self, dx_px: f32, dy_px: f32) -> bool {
+        let Some(start) = self.axis_zoom else {
+            return false;
+        };
+        let (factor_x, factor_y) = axis_zoom_factors(dx_px, dy_px);
+        let nx = scale_domain_around(start.x, start.focus_x, factor_x, self.x_scale)
+            .unwrap_or(self.x);
+        let ny = scale_domain_around(start.y, start.focus_y, factor_y, self.y_scale)
+            .unwrap_or(self.y);
+        if nx != self.x || ny != self.y {
+            self.x = nx;
+            self.y = ny;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Finishes a Ctrl+drag axis zoom, recording one history entry when the
+    /// view changed.
+    pub fn finish_axis_zoom(&mut self) -> bool {
+        let Some(start) = self.axis_zoom.take() else {
+            return false;
+        };
+        if self.x != start.x || self.y != start.y {
+            if self.history.len() >= 32 {
+                self.history.remove(0);
+            }
+            self.history.push((start.x, start.y));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Cancels a Ctrl+drag axis zoom and restores the pre-drag domains.
+    pub fn cancel_axis_zoom(&mut self) {
+        if let Some(start) = self.axis_zoom.take() {
+            self.x = start.x;
+            self.y = start.y;
         }
     }
 
@@ -484,21 +688,26 @@ impl ChartInteraction {
         }
     }
 
-    /// Finishes a brush selection, optionally zooming to the selected region.
+    /// Finishes a box-zoom drag, optionally zooming to (or out through) the
+    /// selected rectangle.
+    ///
+    /// Rectangles smaller than [`MIN_BOX_ZOOM_PIXELS`] are ignored as clicks
+    /// and return `None`. A rectangle dragged left to right zooms in; one
+    /// dragged right to left zooms out, shrinking the old view into it.
     pub fn finish_brush(&mut self, apply_zoom: bool) -> Option<[[f64; 2]; 2]> {
-        let (x0, y0, x1, y1) = self.current_brush_selection()?;
-        let (min_w, min_h) = (4.0_f32, 4.0_f32);
-        if (x1 - x0).abs() < min_w || (y1 - y0).abs() < min_h {
-            self.cancel_brush();
-            return None;
-        }
-        let (dx0, dy0) = self.point_to_domain(x0, y0);
-        let (dx1, dy1) = self.point_to_domain(x1, y1);
-        let domain = [
-            [dx0.min(dx1), dx0.max(dx1)],
-            [dy0.min(dy1), dy0.max(dy1)],
-        ];
+        let start = self.brush_start?;
+        let end = self.brush_end?;
+        let domain = box_zoom_domains(
+            self.x,
+            self.y,
+            self.x_scale,
+            self.y_scale,
+            self.plot_size,
+            start,
+            end,
+        );
         self.cancel_brush();
+        let domain = domain?;
         if apply_zoom {
             self.zoom_to(domain[0][0], domain[0][1], domain[1][0], domain[1][1]);
         }
@@ -721,5 +930,114 @@ mod tests {
         let points = [(1.0, 1.0), (5.0, 5.0), (9.0, 9.0)];
         assert_eq!(state.nearest_point_index(&points, (5.1, 5.0), 10.0), Some(1));
         assert_eq!(state.nearest_point_index(&points, (2.0, 2.0), 1.0), None);
+    }
+
+    #[test]
+    fn box_zoom_right_to_left_zooms_out_through_the_rectangle() {
+        let domains = box_zoom_domains(
+            [0.0, 100.0],
+            [0.0, 10.0],
+            ScaleType::Linear,
+            ScaleType::Linear,
+            (200.0, 100.0),
+            (150.0, 25.0),
+            (50.0, 75.0),
+        )
+        .unwrap();
+        // Rectangle is 100x50 px at centre domain (50, 5): half the plot on
+        // each axis, so the old domain doubles around the centre.
+        assert!((domains[0][0] + 50.0).abs() < 1e-6);
+        assert!((domains[0][1] - 150.0).abs() < 1e-6);
+        assert!((domains[1][0] + 5.0).abs() < 1e-6);
+        assert!((domains[1][1] - 15.0).abs() < 1e-6);
+
+        let mut state = ChartInteraction::new(0.0, 100.0, 0.0, 10.0).with_size(200.0, 100.0);
+        state.start_brush(150.0, 25.0);
+        state.update_brush(50.0, 75.0);
+        let domain = state.finish_brush(true).unwrap();
+        assert_eq!(domain, domains);
+        assert!(state.x_domain().0 < 0.0 && state.x_domain().1 > 100.0);
+        assert!(state.y_domain().0 < 0.0 && state.y_domain().1 > 10.0);
+    }
+
+    #[test]
+    fn tiny_box_zoom_is_ignored_as_a_click() {
+        let mut state = ChartInteraction::new(0.0, 100.0, 0.0, 10.0).with_size(200.0, 100.0);
+        state.start_brush(50.0, 50.0);
+        state.update_brush(53.0, 80.0);
+        assert!(state.finish_brush(true).is_none());
+        assert!(!state.is_brushing());
+        assert_eq!(state.x_domain(), (0.0, 100.0));
+        assert!(!state.is_zoomed());
+
+        state.start_brush(50.0, 50.0);
+        state.update_brush(90.0, 53.0);
+        assert!(state.finish_brush(true).is_none());
+    }
+
+    #[test]
+    fn box_zoom_in_and_log_scales() {
+        let mut state = ChartInteraction::new(0.0, 100.0, 0.0, 10.0).with_size(200.0, 100.0);
+        state.start_brush(50.0, 25.0);
+        state.update_brush(150.0, 75.0);
+        let domain = state.finish_brush(true).unwrap();
+        assert!((domain[0][0] - 25.0).abs() < 1e-6);
+        assert!((domain[0][1] - 75.0).abs() < 1e-6);
+        assert!((domain[1][0] - 2.5).abs() < 1e-6);
+        assert!((domain[1][1] - 7.5).abs() < 1e-6);
+
+        let log = box_zoom_domains(
+            [1.0, 1000.0],
+            [1.0, 1000.0],
+            ScaleType::Log,
+            ScaleType::Log,
+            (300.0, 300.0),
+            (200.0, 200.0),
+            (100.0, 100.0),
+        )
+        .unwrap();
+        assert!(log[0][0] > 0.0 && log[0][0] < log[0][1]);
+        assert!(log[1][0] > 0.0 && log[1][0] < log[1][1]);
+    }
+
+    #[test]
+    fn axis_zoom_factors_zoom_in_right_and_up() {
+        let right = axis_zoom_factor(100.0);
+        assert!((right - (-1.0_f64).exp()).abs() < 1e-12);
+        assert!(right < 1.0);
+        assert!(axis_zoom_factor(-100.0) > 1.0);
+        let (x_in, y_neutral) = axis_zoom_factors(100.0, 0.0);
+        assert!(x_in < 1.0);
+        assert!((y_neutral - 1.0).abs() < 1e-12);
+        // Screen dy is positive downward: moving up zooms Y in.
+        let (x_neutral, y_in) = axis_zoom_factors(0.0, -100.0);
+        assert!((x_neutral - 1.0).abs() < 1e-12);
+        assert!((y_in - right).abs() < 1e-12);
+        assert!(axis_zoom_factors(0.0, 100.0).1 > 1.0);
+    }
+
+    #[test]
+    fn ctrl_drag_axis_zoom_is_continuous_and_anchored() {
+        let mut state = ChartInteraction::new(0.0, 100.0, 0.0, 100.0).with_size(200.0, 200.0);
+        state.start_axis_zoom(100.0, 100.0);
+        assert!(state.is_axis_zooming());
+        assert!(state.update_axis_zoom(50.0, 0.0));
+        let x = state.x_domain();
+        assert!(x.0 > 0.0 && x.1 < 100.0);
+        assert!((x.0 + x.1 - 100.0).abs() < 1e-6);
+        assert_eq!(state.y_domain(), (0.0, 100.0));
+        assert!(state.update_axis_zoom(50.0, -50.0));
+        let y = state.y_domain();
+        assert!(y.0 > 0.0 && y.1 < 100.0);
+        assert!((y.0 + y.1 - 100.0).abs() < 1e-6);
+        assert_eq!(state.zoom_level(), 0);
+        assert!(state.finish_axis_zoom());
+        assert!(!state.is_axis_zooming());
+        assert_eq!(state.zoom_level(), 1);
+        state.reset_x_axis();
+        assert_eq!(state.x_domain(), (0.0, 100.0));
+        assert_eq!(state.y_domain(), y);
+        state.reset_y_axis();
+        assert_eq!(state.y_domain(), (0.0, 100.0));
     }
 }
