@@ -44,13 +44,52 @@ enum Backend {
 struct GpuState {
     renderer: GpuRenderer,
     target: GpuTarget,
-    uploaded: Option<Uploaded>,
+    uploaded: UploadCache,
     adapter: String,
+}
+
+/// GPU uploads keyed by the prepared geometry and effective materials.
+///
+/// Shared by the offscreen readback presenter and the shared-texture presenter
+/// so both keep geometry on the GPU across frames.
+pub(crate) struct UploadCache {
+    uploaded: Option<Uploaded>,
 }
 
 struct Uploaded {
     key: UploadKey,
     scene: GpuScene,
+}
+
+impl UploadCache {
+    pub(crate) fn new() -> Self {
+        Self { uploaded: None }
+    }
+
+    /// Returns the uploaded scene for `scene`, uploading when geometry or
+    /// materials changed since the cached upload.
+    pub(crate) fn prepare(
+        &mut self,
+        renderer: &GpuRenderer,
+        scene: &Scene,
+    ) -> Result<&mut GpuScene, GpuRenderError> {
+        let prepared: Arc<PreparedScene> = scene.prepare()?;
+        let key = UploadKey {
+            geometry: Arc::as_ptr(&prepared) as *const () as usize,
+            materials: Materials::of(scene),
+        };
+        let stale = self
+            .uploaded
+            .as_ref()
+            .is_none_or(|uploaded| uploaded.key != key);
+        if stale {
+            self.uploaded = Some(Uploaded {
+                key,
+                scene: renderer.upload(scene)?,
+            });
+        }
+        Ok(&mut self.uploaded.as_mut().expect("uploaded above").scene)
+    }
 }
 
 /// Identity of everything an upload baked into GPU buffers.
@@ -192,7 +231,7 @@ impl GpuState {
         Ok(Self {
             renderer,
             target,
-            uploaded: None,
+            uploaded: UploadCache::new(),
             adapter,
         })
     }
@@ -207,23 +246,8 @@ impl GpuState {
         if self.target.width != width || self.target.height != height {
             self.target = self.renderer.create_target(width, height)?;
         }
-        let prepared: Arc<PreparedScene> = scene.prepare()?;
-        let key = UploadKey {
-            geometry: Arc::as_ptr(&prepared) as *const () as usize,
-            materials: Materials::of(scene),
-        };
-        let stale = self
-            .uploaded
-            .as_ref()
-            .is_none_or(|uploaded| uploaded.key != key);
-        if stale {
-            self.uploaded = Some(Uploaded {
-                key,
-                scene: self.renderer.upload(scene)?,
-            });
-        }
-        let uploaded = self.uploaded.as_mut().expect("uploaded above");
-        self.renderer.render(&mut uploaded.scene, camera, &self.target)?;
+        let uploaded = self.uploaded.prepare(&self.renderer, scene)?;
+        self.renderer.render(uploaded, camera, &self.target)?;
         self.renderer.read_rgba(&self.target)
     }
 }

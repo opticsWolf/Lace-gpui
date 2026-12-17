@@ -774,6 +774,47 @@ impl GpuRenderer {
             view_formats: &[],
             texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
         });
+        self.target_from_color(color, width, height, limits)
+    }
+
+    /// Wraps an existing color texture as a render target.
+    ///
+    /// `color` must live on this renderer's device with this renderer's
+    /// format, `RENDER_ATTACHMENT` usage and the given dimensions; for example
+    /// an external shared texture imported through `create_texture_from_hal`.
+    /// The target takes ownership of `color` and creates the depth attachment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when dimensions or color/depth bytes exceed the
+    /// default limits or the device's maximum texture dimension.
+    pub fn wrap_target(
+        &self,
+        color: wgpu::Texture,
+        width: u32,
+        height: u32,
+    ) -> Result<GpuTarget, GpuRenderError> {
+        debug_assert_eq!(color.format(), self.format);
+        let mut limits = RenderLimits::default();
+        limits.max_dimension = limits
+            .max_dimension
+            .min(self.device.limits().max_texture_dimension_2d);
+        limits.pixel_count(width, height, 8)?;
+        self.target_from_color(color, width, height, limits)
+    }
+
+    fn target_from_color(
+        &self,
+        color: wgpu::Texture,
+        width: u32,
+        height: u32,
+        limits: RenderLimits,
+    ) -> Result<GpuTarget, GpuRenderError> {
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
         let depth = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("lace-viz depth"),
             size,

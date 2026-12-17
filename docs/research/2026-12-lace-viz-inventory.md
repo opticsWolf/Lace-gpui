@@ -763,9 +763,41 @@ Verified on Windows with Rust 1.100 (`rustc 1.100.1`):
 | `cargo run --features gpui-fast --example lace_workbench` | Window opened, no panic, closed normally |
 | `cargo run --features gpui-fast,wgpu --example lace_workbench` | Window opened with the GPU toggle, no panic, closed normally |
 
-Still open: pixel-level golden-frame assertions for the workbench and a
-shared-texture transport (transport 3 above, which needs a wgpu-hal/D3D11
-patch and is explicitly out of scope for this pass).
+Still open: pixel-level golden-frame assertions for the workbench.
+
+### Transport 3: zero-copy shared texture (2026-12-17)
+
+- `patches/gpui-fast-d3d11` (diff in `patches/gpui-fast-d3d11-shared-textures.diff`)
+  adds `fast::shared_textures`: a BGRA8 D3D11 texture created with
+  `SHARED | SHARED_NTHANDLE`, registered as a dynamic texture, its NT handle
+  and adapter LUID exported.
+- `lace-viz-gpui::SharedTexturePresenter` (feature `shared-texture`, Windows +
+  gpui-fast): DX12-only wgpu instance, adapter picked by LUID, handle opened
+  with `OpenSharedHandle`, wrapped via `texture_from_raw` /
+  `create_texture_from_hal`, rendered by the vendored `GpuRenderer`, CPU wait
+  (`poll(wait)`) before the frame is handed to GPUI. All unsafe code is in
+  `crates/lace-viz-gpui/src/shared.rs`. Any transport failure falls back to
+  `WgpuPresenter` (readback), then the CPU rasterizer.
+- Workbench: `--view3d-shared` (or the toolbar toggle) selects it. Verified on
+  an RTX 3090: log shows `GPU shared texture · zero-copy D3D11/D3D12 · wgpu 31
+  DX12 · NVIDIA GeForce RTX 3090`, window ran without panic.
+- Checks: `cargo test -p lace-viz-gpui --features shared-texture` (27 passed),
+  clippy 0 warnings with `gpui-fast,lace-viz-gpui/shared-texture`,
+  `lace-viz-gpui` gpui-pre check passes.
+
+Open for transport 3:
+
+1. **Single buffer.** One shared texture is rewritten every frame, so D3D11
+   can sample while D3D12 writes the next frame (possible tearing during
+   orbit). A two-texture ring swapped after the wait would fix it.
+2. **Resource state.** After a frame the D3D12 resource is left in
+   render-target state; D3D11 reads it without an explicit transition to
+   `COMMON`. It works on the tested NVIDIA driver; strict drivers or the D3D12
+   debug layer may object. A shared `ID3D12Fence`/`ID3D11Fence` plus an
+   explicit barrier would remove both this and the CPU wait.
+3. **Frame timing** of readback vs zero-copy was not measured.
+4. The `gpui-fast-d3d11` patch has to be carried until upstream exposes a
+   shared-texture registration API.
 
 
 ## 4. Order of work and effort

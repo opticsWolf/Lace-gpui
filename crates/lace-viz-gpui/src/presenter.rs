@@ -8,6 +8,31 @@
 use lace_viz::scene3d::raster::{Frame, render};
 use lace_viz::scene3d::{Camera, Scene, SceneError};
 
+/// Which surface a presenter paints through for the live view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PresentTarget {
+    /// An RGBA raster frame uploaded as a GPUI image
+    /// (`Window::paint_image`).
+    #[default]
+    Image,
+    /// A GPU-written BGRA [`gpui_kit::DynamicTexture`] sampled directly by
+    /// gpui-fast's D3D11 renderer (`Window::paint_dynamic_texture`). Active
+    /// only on Windows with the `gpui-fast` and `shared-texture` features; the
+    /// presenter falls back to [`PresentTarget::Image`] when sharing fails.
+    #[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+    DynamicTexture,
+}
+
+/// One frame produced by a presenter for the live [`crate::SceneView`].
+pub enum Presented {
+    /// An RGBA raster frame painted through `Window::paint_image`.
+    Frame(Frame),
+    /// A GPU-written dynamic texture painted through
+    /// `Window::paint_dynamic_texture` (gpui-fast, Windows, `shared-texture`).
+    #[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+    DynamicTexture(gpui_kit::DynamicTexture),
+}
+
 /// Renders a scene at physical device-pixel dimensions.
 ///
 /// `Send` so a presenter can move to a worker thread once readback latency
@@ -31,6 +56,32 @@ pub trait ScenePresenter: Send {
     /// A short description of the active transport for status lines.
     fn describe(&self) -> String {
         String::from("CPU raster")
+    }
+
+    /// The transport the presenter currently paints through.
+    fn target(&self) -> PresentTarget {
+        PresentTarget::Image
+    }
+
+    /// Renders one frame for the live view and returns what to paint.
+    ///
+    /// The default renders through [`Self::frame`] and hands back a raster
+    /// frame; a presenter with a GPU-owned texture overrides this to render
+    /// without readback and return [`Presented::DynamicTexture`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SceneError`] for invalid dimensions, camera or material
+    /// state, a missing colouring field, or an exhausted render budget.
+    fn present(
+        &mut self,
+        scene: &Scene,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+    ) -> Result<Presented, SceneError> {
+        self.frame(scene, camera, width, height)
+            .map(Presented::Frame)
     }
 }
 

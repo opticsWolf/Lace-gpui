@@ -18,3 +18,30 @@ screen.
 `Cargo.toml` once a gpui-fast release after 0.1.23 includes the fix.
 
 `examples/fast_probe.rs` checks the backend: its tick counter must advance.
+
+## gpui-fast-d3d11 0.1.23
+
+The published `gpui-fast-d3d11` 0.1.23 with the transport-3 producer added:
+`fast::shared_textures` creates a `DXGI_FORMAT_B8G8R8A8_UNORM` D3D11 texture
+with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` and render-target/shader-resource
+bind flags, registers its SRV under the dynamic texture id the way
+`DirectXDynamicTextures` does, and exports the NT handle with
+`IDXGIResource1::CreateSharedHandle` together with the device adapter LUID.
+The texture is created with `D3D11_RESOURCE_MISC_SHARED |
+D3D11_RESOURCE_MISC_SHARED_NTHANDLE`; Windows rejects the NT-handle flag on
+its own with `E_INVALIDARG`. `remove_shared_texture` drops the registration.
+
+**Why:** gpui-fast's dynamic texture backend allocates textures internally
+without a share flag, so a texture written by another API (wgpu DX12 for
+transport 3) cannot reach the D3D11 renderer. The diff also exposes the tiny
+registration helpers (`gpu_device`, `register_gpu_texture`,
+`unregister_gpu_texture`) in `fast::dynamic_textures`; existing behavior is
+unchanged. Remove this patch once upstream offers a public shared-texture
+registration API.
+
+The change against the published crate is in
+`patches/gpui-fast-d3d11-shared-textures.diff`.
+
+The workspace enables it through the root `Cargo.toml` `[patch.crates-io]`
+entry; `lace-viz-gpui`'s `shared-texture` feature depends on the patched crate
+directly (under `cfg(windows)`).

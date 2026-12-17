@@ -2272,8 +2272,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast-d3d11"
 version = "0.1.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9bc27ced73eaaed02d6285aac2e3790e2d190fa40281aacc0e128707df40bdf7"
 dependencies = [
  "anyhow",
  "etagere 0.3.1",
@@ -3774,11 +3772,14 @@ dependencies = [
 name = "lace-viz-gpui"
 version = "0.0.1"
 dependencies = [
+ "gpui-fast-d3d11",
  "gpui-kit",
  "image",
  "lace-viz",
  "pollster 0.4.0",
  "wgpu",
+ "wgpu-hal",
+ "windows 0.62.2",
 ]
 
 [[package]]

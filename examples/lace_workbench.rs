@@ -41,8 +41,10 @@
 //!
 //! With the `viz` feature (enabled by both backends) the centre dock also has
 //! a **3D View** pane (a torus mesh, orbit/zoom, Fit, Wireframe; with the
-//! `wgpu` feature a GPU button switches the offscreen presenter in and out
-//! and the status line names the active transport) and a **2D Graphs** pane
+//! `wgpu` feature a GPU button switches the offscreen presenter in and out,
+//! with `shared-texture` also a GPU (zero-copy) choice that renders through a
+//! D3D11/D3D12 shared texture, and the status line names the active transport)
+//! and a **2D Graphs** pane
 //! (4,096-bin spectrum and a 25 Hz streaming series on the reusable
 //! `LinePlot`, plus contours, scatter and bar charts, a Grid toggle and SVG
 //! export of the spectrum).
@@ -121,6 +123,8 @@ use lace_viz_gpui::{LinePlot, PlotStyle, SceneView};
 use lace_viz_gpui::WgpuPresenter;
 #[cfg(feature = "wgpu")]
 use lace_viz_gpui::CpuRaster;
+#[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+use lace_viz_gpui::SharedTexturePresenter;
 
 const THEMES: &[&lace_gpui::engine::ThemeSpec] = &lace_gpui::themes::ALL;
 
@@ -1467,16 +1471,29 @@ fn torus(major: usize, minor: usize) -> DataSet {
     DataSet::surface("torus", positions, &triangles).with_field(Field::scalar("height", heights))
 }
 
+/// Which presenter the 3D pane selected.
+#[cfg(feature = "wgpu")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View3dGpu {
+    Cpu,
+    Readback,
+    #[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+    Shared,
+}
+
 /// The 3D pane: a `SceneView` with drag-to-orbit and wheel-to-zoom.
 #[cfg(feature = "viz")]
 struct View3d {
     focus: FocusHandle,
     view: Entity<SceneView>,
     wireframe: bool,
-    /// Whether the offscreen GPU presenter is selected (feature `wgpu`).
+    /// Which GPU transport is selected (feature `wgpu`).
     #[cfg(feature = "wgpu")]
-    gpu: bool,
+    gpu: View3dGpu,
     drag: Option<Point<Pixels>>,
+    /// Last transport description printed, so the log follows presenter
+    /// changes without repeating on every repaint.
+    logged_transport: Option<String>,
 }
 
 #[cfg(feature = "viz")]
@@ -1485,26 +1502,70 @@ dock_panel!(View3d, "3D View", "box");
 #[cfg(feature = "viz")]
 impl View3d {
     fn new(cx: &mut Context<Self>) -> Self {
+        let view = cx.new(|_| SceneView::fitted(Self::scene(false)));
+        #[cfg(feature = "wgpu")]
+        let gpu = {
+            let shared = std::env::args().any(|arg| arg == "--view3d-shared");
+            let readback = std::env::args().any(|arg| arg == "--view3d-gpu");
+            #[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+            let initial = if shared {
+                View3dGpu::Shared
+            } else if readback {
+                View3dGpu::Readback
+            } else {
+                View3dGpu::Cpu
+            };
+            #[cfg(not(all(windows, feature = "gpui-fast", feature = "shared-texture")))]
+            let initial = if readback || shared {
+                View3dGpu::Readback
+            } else {
+                View3dGpu::Cpu
+            };
+            match initial {
+                View3dGpu::Cpu => {}
+                View3dGpu::Readback => view.update(cx, |view, _| {
+                    view.set_presenter(WgpuPresenter::new());
+                }),
+                #[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+                View3dGpu::Shared => view.update(cx, |view, _| {
+                    view.set_presenter(SharedTexturePresenter::new());
+                }),
+            }
+            initial
+        };
+        // The description only names the live transport after the first paint
+        // has tried to open it; re-render once so the status line and log do.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         Self {
             focus: cx.focus_handle(),
-            view: cx.new(|_| SceneView::fitted(Self::scene(false))),
+            view,
             wireframe: false,
             #[cfg(feature = "wgpu")]
-            gpu: false,
+            gpu,
             drag: None,
+            logged_transport: None,
         }
     }
 
-    /// Switches the view between the CPU rasterizer and the offscreen GPU
-    /// presenter; the latter falls back to CPU by itself when no adapter opens.
+    /// Switches the view between the CPU rasterizer, the offscreen GPU
+    /// presenter (which falls back to CPU when no adapter opens) and, with
+    /// `shared-texture`, the zero-copy shared D3D11/D3D12 presenter (which
+    /// falls back to the offscreen presenter, then CPU).
     #[cfg(feature = "wgpu")]
-    fn set_gpu(&mut self, gpu: bool, cx: &mut Context<Self>) {
+    fn set_gpu(&mut self, gpu: View3dGpu, cx: &mut Context<Self>) {
         self.gpu = gpu;
         self.view.update(cx, |view, cx| {
-            if gpu {
-                view.set_presenter(WgpuPresenter::new());
-            } else {
-                view.set_presenter(CpuRaster::new());
+            match gpu {
+                View3dGpu::Cpu => view.set_presenter(CpuRaster::new()),
+                View3dGpu::Readback => view.set_presenter(WgpuPresenter::new()),
+                #[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+                View3dGpu::Shared => view.set_presenter(SharedTexturePresenter::new()),
             }
             cx.notify();
         });
@@ -1533,6 +1594,10 @@ impl Render for View3d {
             .last_error()
             .map_or_else(|| "drag to orbit · scroll to zoom".to_string(), str::to_owned);
         let transport = self.view.read(cx).presenter_description();
+        if self.logged_transport.as_deref() != Some(transport.as_str()) {
+            println!("3D view transport: {transport}");
+            self.logged_transport = Some(transport.clone());
+        }
         let toolbar = row()
             .child(lw::ToolButton::new("v3-fit", "Fit").on_click(tap(
                 &w,
@@ -1560,9 +1625,27 @@ impl Render for View3d {
         #[cfg(feature = "wgpu")]
         let toolbar = toolbar.child(
             lw::ToolButton::new("v3-gpu", "GPU")
-                .checked(self.gpu)
+                .checked(self.gpu == View3dGpu::Readback)
                 .on_click(tap(&w, |this: &mut View3d, _, cx| {
-                    this.set_gpu(!this.gpu, cx);
+                    let next = if this.gpu == View3dGpu::Readback {
+                        View3dGpu::Cpu
+                    } else {
+                        View3dGpu::Readback
+                    };
+                    this.set_gpu(next, cx);
+                })),
+        );
+        #[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+        let toolbar = toolbar.child(
+            lw::ToolButton::new("v3-shared", "GPU (zero-copy)")
+                .checked(self.gpu == View3dGpu::Shared)
+                .on_click(tap(&w, |this: &mut View3d, _, cx| {
+                    let next = if this.gpu == View3dGpu::Shared {
+                        View3dGpu::Cpu
+                    } else {
+                        View3dGpu::Shared
+                    };
+                    this.set_gpu(next, cx);
                 })),
         );
         let toolbar = toolbar

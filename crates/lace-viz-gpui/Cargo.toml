@@ -16,6 +16,15 @@ gpui-pre = ["gpui-kit/gpui-pre", "gpui-kit/component", "gpui-kit/x11", "gpui-kit
 # The offscreen wgpu-31 scene presenter (offscreen target, readback, CPU
 # fallback) and the GPU preparation helpers it uses in lace-viz.
 wgpu = ["dep:wgpu", "dep:pollster", "lace-viz/wgpu"]
+# Transport 3: zero-copy shared D3D11/D3D12 texture presentation. Active only
+# with `gpui-fast` on Windows (gpui-fast's D3D11 dynamic textures); implies
+# `wgpu` and falls back to readback then CPU when sharing is unavailable.
+shared-texture = [
+    "wgpu",
+    "dep:wgpu-hal",
+    "dep:windows",
+    "dep:gpui_renderer_d3d11",
+]
 
 [dependencies]
 gpui-kit = { version = "1.0", default-features = false }
@@ -26,3 +35,22 @@ image = { version = "0.25", default-features = false }
 # generation GPUI itself resolves (31.0.1), and a blocking executor to open it.
 wgpu = { version = "31", optional = true }
 pollster = { version = "0.4", optional = true }
+
+# Transport 3 (Windows + gpui-fast only): raw DX12 entry points for importing
+# the shared NT handle, Win32 interop calls, and the patched D3D11 renderer
+# crate that registers the shared texture under a dynamic texture id.
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu-hal = { version = "31", features = ["dx12"], optional = true }
+windows = { version = "0.62", default-features = false, optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+] }
+gpui_renderer_d3d11 = { package = "gpui-fast-d3d11", version = "0.1.23", optional = true }
+
+[lints.cargo]
+# The target-specific transport-3 dependencies are only used when
+# `shared-texture` is combined with `gpui-fast` on Windows; Cargo cannot gate
+# dependency activation on another feature, so enabling `shared-texture` with
+# `gpui-pre` otherwise reports them as unused.
+unused_dependencies = "allow"

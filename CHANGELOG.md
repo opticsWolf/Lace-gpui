@@ -8,6 +8,11 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ### Added
 
+- **Zero-copy 3D presentation** (`shared-texture` feature, Windows + gpui-fast):
+  the wgpu DX12 renderer draws into a texture shared with gpui-fast's D3D11
+  renderer, so frames skip the CPU readback. Falls back to readback, then CPU.
+  Needs the new `patches/gpui-fast-d3d11` `[patch.crates-io]` entry. The
+  workbench selects it with `--view3d-shared` or the 3D toolbar.
 - **`crates/lace-viz`**, the pure visualization core, vendored from
   gpui-toolkit's ISC-licensed `gpui-mesh` and `gpui-scene3d` (see
   `crates/lace-viz/NOTICE.md`): mesh data model, orbit camera, transfer

@@ -20,6 +20,11 @@
 //! rasterizer stays the default and takes over whenever no GPU adapter can be
 //! opened.
 //!
+//! On Windows with `gpui-fast` and `shared-texture`, [`SharedTexturePresenter`]
+//! adds transport 3: wgpu DX12 renders straight into a D3D11 shared texture
+//! that gpui-fast's dynamic texture path samples, with no CPU readback, falling
+//! back to the offscreen presenter and then the CPU.
+//!
 //! [`Scene`]: lace_viz::scene3d::Scene
 //! [`Camera`]: lace_viz::scene3d::Camera
 
@@ -28,7 +33,7 @@ pub mod presenter;
 pub mod view;
 
 pub use plot::{LinePlot, PlotGeometry, PlotStyle, SeriesPath, Tick};
-pub use presenter::{CpuRaster, ScenePresenter};
+pub use presenter::{CpuRaster, PresentTarget, Presented, ScenePresenter};
 pub use view::SceneView;
 
 #[cfg(feature = "wgpu")]
@@ -36,3 +41,9 @@ pub mod gpu;
 
 #[cfg(feature = "wgpu")]
 pub use gpu::WgpuPresenter;
+
+#[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+pub mod shared;
+
+#[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+pub use shared::SharedTexturePresenter;

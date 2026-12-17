@@ -18,7 +18,7 @@ use lace_viz::scene3d::presentation::{RenderKey, physical_size};
 use lace_viz::scene3d::raster::Frame as RasterFrame;
 use lace_viz::scene3d::{Camera, Scene, SceneError};
 
-use crate::presenter::{CpuRaster, ScenePresenter};
+use crate::presenter::{CpuRaster, Presented, ScenePresenter};
 
 /// A GPUI view that fills its bounds with a rendered scene.
 ///
@@ -139,7 +139,7 @@ impl SceneView {
             state.evict(window);
             state.presenter = self.presenter_revision;
         }
-        if let Some((key, _)) = &state.image {
+        if let Some((key, _)) = &state.frame {
             match key.matches(&self.scene, self.camera, size) {
                 Ok(true) => return,
                 Ok(false) => {}
@@ -158,20 +158,37 @@ impl SceneView {
                 return;
             }
         };
-        // Evict the old frame before the new upload: the window atlas holds it
-        // until told otherwise, so every resize or orbit would otherwise leak.
+        // Evict the old frame before rendering the new one: the window atlas
+        // holds the old image until told otherwise, so every resize or orbit
+        // would otherwise leak.
         state.evict(window);
         match self
             .presenter
-            .frame(&self.scene, &self.camera, size[0], size[1])
+            .present(&self.scene, &self.camera, size[0], size[1])
         {
-            Ok(frame) => match image_from_frame(frame) {
+            Ok(Presented::Frame(frame)) => match image_from_frame(frame) {
                 Ok(image) => {
-                    state.image = Some((key, image));
+                    state.frame = Some((key, CachedFrame::Image(image)));
                     self.last_error = None;
                 }
                 Err(message) => self.last_error = Some(message),
             },
+            #[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+            Ok(Presented::DynamicTexture(texture)) => {
+                // The presenter has already rendered and waited for the GPU.
+                // Advance the dynamic texture version before painting it this
+                // frame so cached scene content re-renders with the new image.
+                match window.refresh_dynamic_texture(texture) {
+                    Ok(()) => {
+                        state.frame = Some((key, CachedFrame::DynamicTexture(texture)));
+                        self.last_error = None;
+                    }
+                    Err(error) => {
+                        self.last_error =
+                            Some(format!("refreshing the shared texture failed: {error}"));
+                    }
+                }
+            }
             Err(error) => self.last_error = Some(error.to_string()),
         }
     }
@@ -197,29 +214,52 @@ impl Render for SceneView {
 }
 
 struct FrameCache {
-    image: Option<(RenderKey, Arc<RenderImage>)>,
+    frame: Option<(RenderKey, CachedFrame)>,
     presenter: u64,
     window: AsyncWindowContext,
 }
 
+/// The cached, paintable output of the last presenter render.
+enum CachedFrame {
+    /// An RGBA frame uploaded into GPUI's image atlas.
+    Image(Arc<RenderImage>),
+    /// A GPU-written shared texture registered with gpui-fast's dynamic
+    /// texture platform. Dropping this copy does not release the texture; its
+    /// presenter owns the registration and releases it on replacement or drop.
+    #[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+    DynamicTexture(gpui_kit::DynamicTexture),
+}
+
 impl FrameCache {
     fn evict(&mut self, window: &mut Window) {
-        if let Some((_, image)) = self.image.take() {
-            let _ = window.drop_image(image);
+        if let Some((_, frame)) = self.frame.take() {
+            match frame {
+                CachedFrame::Image(image) => {
+                    let _ = window.drop_image(image);
+                }
+                #[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+                CachedFrame::DynamicTexture(_) => {}
+            }
         }
     }
 }
 
 impl Drop for FrameCache {
     fn drop(&mut self) {
-        if let Some((_, image)) = self.image.take() {
-            // GPUI drops unused element state during frame turnover. Wait until
-            // that update returns before re-entering the window to evict the image.
-            self.window
-                .spawn(async move |cx| {
-                    let _ = cx.update(|window, _| window.drop_image(image));
-                })
-                .detach();
+        if let Some((_, frame)) = self.frame.take() {
+            match frame {
+                CachedFrame::Image(image) => {
+                    // GPUI drops unused element state during frame turnover. Wait until
+                    // that update returns before re-entering the window to evict the image.
+                    self.window
+                        .spawn(async move |cx| {
+                            let _ = cx.update(|window, _| window.drop_image(image));
+                        })
+                        .detach();
+                }
+                #[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+                CachedFrame::DynamicTexture(_) => {}
+            }
         }
     }
 }
@@ -287,7 +327,7 @@ impl Element for SceneFrame {
         let id = id.expect("SceneFrame has an element id");
         window.with_element_state(id, |state: Option<FrameCache>, window| {
             let mut state = state.unwrap_or_else(|| FrameCache {
-                image: None,
+                frame: None,
                 presenter: 0,
                 window: window.to_async(cx),
             });
@@ -299,15 +339,22 @@ impl Element for SceneFrame {
             if let Some(size) = size {
                 self.view
                     .update(cx, |view, _| view.present(&mut state, size, window));
-                if let Some((_, image)) = &state.image {
-                    let _ = window.paint_image(
-                        bounds,
-                        bounds,
-                        Corners::default(),
-                        image.clone(),
-                        0,
-                        false,
-                    );
+                match &state.frame {
+                    Some((_, CachedFrame::Image(image))) => {
+                        let _ = window.paint_image(
+                            bounds,
+                            bounds,
+                            Corners::default(),
+                            image.clone(),
+                            0,
+                            false,
+                        );
+                    }
+                    #[cfg(all(windows, feature = "gpui-fast", feature = "shared-texture"))]
+                    Some((_, CachedFrame::DynamicTexture(texture))) => {
+                        let _ = window.paint_dynamic_texture(bounds, *texture);
+                    }
+                    None => {}
                 }
             } else {
                 state.evict(window);
