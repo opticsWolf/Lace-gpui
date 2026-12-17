@@ -7,6 +7,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::theme::Theme;
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::gpui::{
     anchored, deferred, div, prelude::FluentBuilder, px, AnyElement, App, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, Point, SharedString,
@@ -52,10 +53,11 @@ pub(crate) enum ChartMenuAction {
 }
 
 /// One row of the context menu.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) enum ChartMenuRow {
     Item {
         label: &'static str,
+        icon: IconName,
         action: ChartMenuAction,
         checked: Option<bool>,
         enabled: bool,
@@ -66,12 +68,14 @@ pub(crate) enum ChartMenuRow {
 impl ChartMenuRow {
     fn item(
         label: &'static str,
+        icon: IconName,
         action: ChartMenuAction,
         checked: Option<bool>,
         enabled: bool,
     ) -> Self {
         Self::Item {
             label,
+            icon,
             action,
             checked,
             enabled,
@@ -86,22 +90,64 @@ pub(crate) fn chart_menu_rows(
     can_copy: bool,
 ) -> Vec<ChartMenuRow> {
     vec![
-        ChartMenuRow::item("Reset view", ChartMenuAction::ResetView, None, true),
-        ChartMenuRow::item("Zoom in", ChartMenuAction::ZoomIn, None, true),
-        ChartMenuRow::item("Zoom out", ChartMenuAction::ZoomOut, None, true),
-        ChartMenuRow::item("Zoom to fit data", ChartMenuAction::ZoomToFit, None, true),
+        ChartMenuRow::item(
+            "Reset view",
+            IconName::RefreshCw,
+            ChartMenuAction::ResetView,
+            None,
+            true,
+        ),
+        ChartMenuRow::item(
+            "Zoom in",
+            IconName::Plus,
+            ChartMenuAction::ZoomIn,
+            None,
+            true,
+        ),
+        ChartMenuRow::item(
+            "Zoom out",
+            IconName::Minus,
+            ChartMenuAction::ZoomOut,
+            None,
+            true,
+        ),
+        ChartMenuRow::item(
+            "Zoom to fit data",
+            IconName::Maximize,
+            ChartMenuAction::ZoomToFit,
+            None,
+            true,
+        ),
         ChartMenuRow::Separator,
-        ChartMenuRow::item("Reset X axis", ChartMenuAction::ResetXAxis, None, true),
-        ChartMenuRow::item("Reset Y axis", ChartMenuAction::ResetYAxis, None, true),
+        ChartMenuRow::item(
+            "Reset X axis",
+            IconName::ArrowRight,
+            ChartMenuAction::ResetXAxis,
+            None,
+            true,
+        ),
+        ChartMenuRow::item(
+            "Reset Y axis",
+            IconName::ArrowUp,
+            ChartMenuAction::ResetYAxis,
+            None,
+            true,
+        ),
         ChartMenuRow::Separator,
         ChartMenuRow::item(
             "Show tooltips",
+            if show_tooltip {
+                IconName::Eye
+            } else {
+                IconName::EyeOff
+            },
             ChartMenuAction::ToggleTooltips,
             Some(show_tooltip),
             true,
         ),
         ChartMenuRow::item(
             "Show crosshair",
+            IconName::Frame,
             ChartMenuAction::ToggleCrosshair,
             Some(show_crosshair),
             true,
@@ -109,6 +155,7 @@ pub(crate) fn chart_menu_rows(
         ChartMenuRow::Separator,
         ChartMenuRow::item(
             "Copy values at cursor",
+            IconName::Copy,
             ChartMenuAction::CopyValuesAtCursor,
             None,
             can_copy,
@@ -169,30 +216,51 @@ where
             }
             ChartMenuRow::Item {
                 label,
+                icon,
                 action,
                 checked,
                 enabled,
             } => {
+                let row_color = if enabled { text } else { muted };
                 let mut item = div()
                     .id(("chart-menu-item", index))
                     .w_full()
-                    .px(px(10.0))
+                    .px(px(8.0))
                     .py(px(4.0))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .text_color(if enabled { text } else { muted })
-                    .when(enabled, |el| el.hover(move |s| s.bg(hover)));
+                    .gap(px(7.0))
+                    .text_color(row_color)
+                    .when(enabled, |el| el.hover(move |s| s.bg(hover)))
+                    .child(
+                        div()
+                            .size(px(14.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(icon).size(px(13.0)).text_color(row_color)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(SharedString::from(label)),
+                    );
                 if let Some(on) = checked {
                     item = item.child(
                         div()
-                            .w(px(10.0))
+                            .size(px(12.0))
                             .flex()
+                            .items_center()
                             .justify_center()
-                            .child(SharedString::from(if on { "✓" } else { "" })),
+                            .when(on, |el| {
+                                el.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(12.0))
+                                        .text_color(row_color),
+                                )
+                            }),
                     );
                 }
-                item = item.child(SharedString::from(label));
                 if enabled {
                     let on_action = on_action.clone();
                     item = item.on_click(move |_, window, cx| {
