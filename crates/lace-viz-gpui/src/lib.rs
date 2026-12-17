@@ -8,6 +8,9 @@
 //!   `Window::paint_image`.
 //! - [`plot`] — [`LinePlot`], a streaming 2D line plot with scales-derived
 //!   axes, viewport-driven decimation, pan/zoom and SVG export.
+//! - [`px`] — [`px::BuildChart`] and [`px::ChartView`], the GPUI half of the
+//!   `px`-style chart builders in [`lace_viz::px`] (line, scatter, bar, area,
+//!   histogram and heatmap), theme-aware with hover tooltips.
 //!
 //! Nothing here knows about Lace's dock: the widgets take colours from
 //! [`PlotStyle`] (or the gpui-kit theme, via [`PlotStyle::from_theme`]) and a
@@ -30,6 +33,7 @@
 
 pub mod plot;
 pub mod presenter;
+pub mod px;
 pub mod view;
 
 pub use plot::{LinePlot, PlotGeometry, PlotStyle, SeriesPath, Tick};

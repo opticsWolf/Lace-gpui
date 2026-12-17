@@ -35,4 +35,5 @@
 
 pub mod d3;
 pub mod mesh;
+pub mod px;
 pub mod scene3d;

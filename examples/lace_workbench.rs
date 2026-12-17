@@ -47,7 +47,8 @@
 //! and a **2D Graphs** pane
 //! (4,096-bin spectrum and a 25 Hz streaming series on the reusable
 //! `LinePlot`, plus contours, scatter and bar charts, a Grid toggle and SVG
-//! export of the spectrum).
+//! export of the spectrum), and a **Charts** pane showing the ported `px`
+//! builders (`line`, `scatter`, `bar`, `area`, `histogram`, `heatmap`).
 //!
 //! Restoring a dock rebuilds its panels through the `PanelRegistry`, so the
 //! panes come back as new entities. Each builder calls
@@ -117,6 +118,8 @@ use lace_viz::d3::{
 use lace_viz::mesh::{DataSet, Field};
 #[cfg(feature = "viz")]
 use lace_viz::scene3d::{Actor, Scene, TransferFunction};
+#[cfg(feature = "viz")]
+use lace_viz_gpui::px::{self as chart_px, BuildChart, ChartView};
 #[cfg(feature = "viz")]
 use lace_viz_gpui::{LinePlot, PlotStyle, SceneView};
 #[cfg(feature = "wgpu")]
@@ -2068,6 +2071,169 @@ impl Render for Graphs {
 }
 
 // ---------------------------------------------------------------------------
+// Charts: the gpui-px-style builders in lace-viz-gpui::px
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "viz")]
+struct Charts {
+    focus: FocusHandle,
+    charts: Vec<(String, Entity<ChartView>)>,
+}
+
+#[cfg(feature = "viz")]
+dock_panel!(Charts, "Charts", "chart-column");
+
+#[cfg(feature = "viz")]
+impl Charts {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let line_data: Vec<(f64, f64)> = (0..256)
+            .map(|index| {
+                let t = f64::from(index) / 255.0;
+                (t, (-t * 2.5).exp() * (t * 18.0).sin())
+            })
+            .collect();
+        let line = chart_px::line(&line_data)
+            .x(|point| point.0)
+            .y(|point| point.1)
+            .label("response")
+            .x_label("time")
+            .y_label("amplitude")
+            .title("Line · damped response")
+            .build(cx)
+            .expect("line demo data is valid");
+
+        let scatter_data: Vec<(f64, f64)> = (0..28)
+            .map(|index| {
+                let x = f64::from(index) / 27.0;
+                let noise = (f64::from((index * 37) % 13) / 13.0 - 0.5) * 0.14;
+                (x, 0.18 + 0.68 * x + noise)
+            })
+            .collect();
+        let scatter_colors: Vec<f64> = scatter_data.iter().map(|point| point.1).collect();
+        let scatter = chart_px::scatter(&scatter_data)
+            .x(|point| point.0)
+            .y(|point| point.1)
+            .point_radius(4.0)
+            .point_colors(&scatter_colors)
+            .color_scale(chart_px::ColorScale::Viridis)
+            .show_colorbar(true)
+            .label("channels")
+            .title("Scatter · gain vs drive, colour = response")
+            .build(cx)
+            .expect("scatter demo data is valid");
+
+        let channels: Vec<(String, f64)> = ["Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6", "Ch 7", "Ch 8"]
+            .into_iter()
+            .zip([42.0, 58.0, 51.0, 73.0, 66.0, 84.0, 78.0, 61.0])
+            .map(|(name, value)| (name.to_string(), value))
+            .collect();
+        let bar = chart_px::bar(&channels)
+            .x(|item| item.0.clone())
+            .y(|item| item.1)
+            .add_series("reference", &[38.0, 52.0, 47.0, 65.0, 60.0, 74.0, 70.0, 55.0])
+            .label("measured")
+            .mode(chart_px::BarMode::Grouped)
+            .title("Bar · channel power")
+            .build(cx)
+            .expect("bar demo data is valid");
+
+        let area_data: Vec<(f64, f64)> = (0..40)
+            .map(|index| {
+                let t = f64::from(index) / 39.0;
+                (t, 0.35 + 0.25 * (t * 9.0).sin())
+            })
+            .collect();
+        let area_x: Vec<f64> = area_data.iter().map(|point| point.0).collect();
+        let area_y2: Vec<f64> = area_x
+            .iter()
+            .map(|x| 0.22 + 0.18 * (x * 14.0 + 0.8).cos())
+            .collect();
+        let area = chart_px::area(&area_data)
+            .x(|point| point.0)
+            .y(|point| point.1)
+            .add_series("carrier", &area_x, &area_y2)
+            .label("band A")
+            .mode(chart_px::AreaMode::Stacked)
+            .title("Area · stacked carriers")
+            .build(cx)
+            .expect("area demo data is valid");
+
+        let hist_data: Vec<f64> = (0..480)
+            .map(|index| {
+                let t = f64::from(index);
+                (t * 0.37).sin() + 0.55 * (t * 0.91 + 0.4).sin() + 0.25 * (t * 1.73).cos()
+            })
+            .collect();
+        let histogram = chart_px::histogram(&hist_data)
+            .x(|value| *value)
+            .bins(24)
+            .histnorm(chart_px::HistNorm::Probability)
+            .label("samples")
+            .x_label("level")
+            .y_label("probability")
+            .title("Histogram · 24 bins")
+            .build(cx)
+            .expect("histogram demo data is valid");
+
+        const HEAT_W: usize = 36;
+        const HEAT_H: usize = 22;
+        let heat_z: Vec<f64> = (0..HEAT_H)
+            .flat_map(|row| {
+                (0..HEAT_W).map(move |col| {
+                    let x = col as f64 / (HEAT_W - 1) as f64 * 2.4 - 1.2;
+                    let y = row as f64 / (HEAT_H - 1) as f64 * 2.4 - 1.2;
+                    (-((x + 0.45).powi(2) + (y + 0.2).powi(2)) / 0.18).exp()
+                        + 0.8 * (-((x - 0.5).powi(2) + (y - 0.35).powi(2)) / 0.3).exp()
+                        + 0.12 * (x * 5.0 + y * 4.0).sin()
+                })
+            })
+            .collect();
+        let heatmap = chart_px::heatmap(&heat_z, HEAT_W, HEAT_H)
+            .color_scale(chart_px::ColorScale::Viridis)
+            .show_colorbar(true)
+            .x_label("x")
+            .y_label("y")
+            .title("Heatmap · two-peak field")
+            .build(cx)
+            .expect("heatmap demo data is valid");
+
+        Self {
+            focus: cx.focus_handle(),
+            charts: vec![
+                ("Line · streaming LinePlot + viewport decimation".to_string(), line),
+                ("Scatter · numeric point colours and colour bar".to_string(), scatter),
+                ("Bar · grouped series".to_string(), bar),
+                ("Area · stacked series".to_string(), area),
+                ("Histogram · probability bins".to_string(), histogram),
+                ("Heatmap · Viridis colour scale".to_string(), heatmap),
+            ],
+        }
+    }
+}
+
+#[cfg(feature = "viz")]
+impl Render for Charts {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = cx.lace().clone();
+        let mut pane = scroll_pane("charts-scroll", &style);
+        for (title, view) in &self.charts {
+            pane = pane.child(
+                framed(&style)
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .p(px(8.))
+                    .h(px(230.))
+                    .flex_none()
+                    .child(SharedString::from(title.clone()))
+                    .child(div().flex_1().min_h_0().child(view.clone())),
+            );
+        }
+        pane
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The workbench
 // ---------------------------------------------------------------------------
 
@@ -2274,6 +2440,8 @@ impl Workbench {
         let view3d = cx.new(View3d::new);
         #[cfg(feature = "viz")]
         let graphs = cx.new(Graphs::new);
+        #[cfg(feature = "viz")]
+        let charts = cx.new(Charts::new);
 
         let left = DockLayout::tabs()
             .panel_view(panel_view(explorer.clone()), cx)
@@ -2290,6 +2458,7 @@ impl Workbench {
         let viz = DockLayout::tabs()
             .panel_view(panel_view(view3d.clone()), cx)
             .panel_view(panel_view(graphs.clone()), cx)
+            .panel_view(panel_view(charts.clone()), cx)
             .active_index(0);
         #[cfg(feature = "viz")]
         let center = DockLayout::h_split()
@@ -2342,6 +2511,7 @@ impl Workbench {
         keyed.extend([
             ("view3d", PanelId::from(view3d.entity_id())),
             ("graphs", PanelId::from(graphs.entity_id())),
+            ("charts", PanelId::from(charts.entity_id())),
         ]);
         let keyed = Rc::new(keyed);
         let pinned = [PanelId::from(navigation.entity_id()), PanelId::from(mixer.entity_id())];
@@ -2980,6 +3150,8 @@ fn rebuild(
         "view3d" => panel_view(cx.new(View3d::new)),
         #[cfg(feature = "viz")]
         "graphs" => panel_view(cx.new(Graphs::new)),
+        #[cfg(feature = "viz")]
+        "charts" => panel_view(cx.new(Charts::new)),
         _ => return None,
     };
     Some(view)
@@ -3029,6 +3201,8 @@ fn key_icon(key: &str) -> Option<Icon> {
         "view3d" => View3d::ICON,
         #[cfg(feature = "viz")]
         "graphs" => Graphs::ICON,
+        #[cfg(feature = "viz")]
+        "charts" => Charts::ICON,
         _ => return None,
     }))
 }
@@ -3053,7 +3227,11 @@ const KEY_TO_PANEL: [(&str, &str); 13] = [
 
 /// The panes the "viz" feature adds: the vendored 3D core and the chart layer.
 #[cfg(feature = "viz")]
-const VIZ_PANELS: [(&str, &str); 2] = [("view3d", "3D View"), ("graphs", "2D Graphs")];
+const VIZ_PANELS: [(&str, &str); 3] = [
+    ("view3d", "3D View"),
+    ("graphs", "2D Graphs"),
+    ("charts", "Charts"),
+];
 
 /// Every panel key this build can rebuild, core panes first.
 fn panels() -> Vec<(&'static str, &'static str)> {

@@ -64,6 +64,19 @@ All notable changes to lace-gpui are recorded here. The format follows
   `LinePlot`, Gaussian contours, calibration scatter and channel power bars,
   Grid and Fit toggles, SVG export, and live theme restyling).
   Both arrive through the new `viz` feature, which the backend features carry.
+- **`px`-style chart builders** ported from `gpui-px`:
+  `lace-viz::px` holds pure, GPUI-free builders, validation, data shaping,
+  scales (reusing the vendored `d3::scale`), frame/legend/colorbar layout,
+  colour scales (`ColorScale`/`ColorRange`), and hover hit-testing with unit
+  tests for `line`, `scatter`, `bar`, `area`, `histogram` and `heatmap`.
+  `lace-viz-gpui::px` adds `BuildChart::build(cx)` and the `ChartView` entity,
+  painting with `gpui_kit` paths, quads and shaped text from the active theme
+  (`PxStyle::from_theme`); line charts reuse `LinePlot`, and scatter, bar,
+  area, histogram and heatmap have hover tooltips (scatter/heatmap also have
+  an optional colorbar). The workbench gains a **Charts** pane showing each
+  ported kind through the new builder API. Box plot, pie, contour/isoline,
+  treemap, mesh/surface3d, the extra express families and the interaction
+  state machine stay out.
 - A root `wgpu` feature (`["viz", "lace-viz-gpui/wgpu"]`) enables the GPU
   presenter in the workbench.
 - A `rust-toolchain.toml` pinning Rust 1.100.

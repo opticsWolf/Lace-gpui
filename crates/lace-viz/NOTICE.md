@@ -37,6 +37,12 @@ crates/lace-viz/src/d3/contour/point.rs
                                     <- crates/gpui-d3rs/src/shape/path/point.rs (Point)
 crates/lace-viz/src/d3/decimate/     <- crates/gpui-px/src/lib/decimation.rs and
                                         crates/gpui-d3rs/src/shape/ (LinePoint, ScatterPoint)
+crates/lace-viz/src/px/              <- crates/gpui-px/src/ (color_scale.rs,
+                                        color_range.rs, error.rs, lib/validate.rs,
+                                        lib/misc.rs, lib/types.rs, line/*,
+                                        scatter/*, bar/*, area.rs,
+                                        heatmap/heatmap_chart.rs, and
+                                        express/distributions.rs histogram)
 crates/lace-viz/tests/               <- crates/gpui-mesh/tests/ and
                                         crates/gpui-scene3d/tests/   (CPU tests and the
                                                                       wgpu-feature renderer tests)
@@ -107,7 +113,20 @@ The copies include the following local adjustments.
   carry an `allow` with a reason to preserve their upstream arity;
 - the D3 modules and doctests use Lace's module paths. Contour and decimation
   reuse the upstream CPU point structs without importing shape renderers.
-  The private contour-band helper takes its grid indices as a pair.
+  The private contour-band helper takes its grid indices as a pair;
+- the `px` modules port the pure half of gpui-px's chart builders
+  (`line`, `scatter`, `bar`, `area`, `histogram`, `heatmap`) and layout
+  helpers. Upstream's `d3rs::color::D3Color` palettes are kept as hex tables
+  mapped onto the local `px::Rgb` type; `ChartError` carries only the
+  validation variants those builders need; domains and ticks reuse the
+  vendored `d3::scale` linear/log/band scales; histogram binning is a local
+  implementation of the upstream Sturges/Scott/Freedman-Diaconis rules
+  because `d3rs::array::BinGenerator` is not in the vendored `d3::array`
+  subset; the pure layout modules return `FrameLayout`/per-chart layouts with
+  local pixel geometry and tooltip hit-testing in place of GPUI elements,
+  Vello/gpu2d renderers and `DesignSystem` themes. The GPUI painting lives in
+  `crates/lace-viz-gpui/src/px/` and uses `gpui_kit` paths, quads and shaped
+  text; line charts delegate to the existing streaming `LinePlot`.
 
 The copied algorithms retain their upstream behaviour and unit tests. The
 scale tests use upstream's test-only `approx` dependency.

@@ -1,0 +1,63 @@
+// Copyright 2025-2025 Pierre F. Aubert
+// SPDX-License-Identifier: ISC
+//
+// Permission to use, copy, modify, and/or distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+// REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+// AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+// INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+// LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+// OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+// PERFORMANCE OF THIS SOFTWARE.
+//
+// Adapted from gpui-toolkit (a2831b8cab29059415798b297578ebef9463d5df):
+// crates/gpui-px/src/{lib.rs,color_scale.rs,color_range.rs,lib/layout helpers}
+//! Pure, renderer-free `px`-style chart builders and layouts.
+//!
+//! This is the CPU half of the gpui-px port: data shaping, validation, scales
+//! (reusing [`crate::d3::scale`]), frame/axis/legend/colorbar layout, colour
+//! scales and hover hit-testing. The GPUI painting layer lives in
+//! `lace-viz-gpui::px`; it resolves a builder with
+//! [`BuildChart`](../charts/trait.BuildChart.html)-style methods and paints
+//! the layouts produced here with `gpui_kit` paths, quads and text.
+//!
+//! ```
+//! use lace_viz::px;
+//!
+//! let data = [(0.0, 1.0), (1.0, 2.0), (2.0, 0.5)];
+//! let layout = px::line(&data)
+//!     .x(|point| point.0)
+//!     .y(|point| point.1)
+//!     .title("signal")
+//!     .layout(320.0, 200.0)
+//!     .unwrap();
+//! assert_eq!(layout.series[0].visible, 3);
+//! ```
+
+mod charts;
+mod color;
+mod error;
+pub mod layout;
+
+pub use charts::{
+    AreaChart, AreaLayout, AreaLayer, AreaMode, BarChart, BarLayout, BarMode, BarOrientation,
+    BarRect, BarSeries, CommonOptions, Curve, HeatmapCell, HeatmapChart, HeatmapLayout,
+    HistNorm, HistMode, HistogramBar, HistogramChart, HistogramLayout, LineChart, LineLayout,
+    LineSeriesData, LineSeriesLayout, ScatterChart, ScatterLayout, ScatterPoint, ScatterSeries,
+    ThresholdMethod,
+};
+pub use charts::{
+    area, bar, heatmap, histogram, line, line_xy, scatter,
+};
+pub use charts::{
+    AreaModel, BarModel, HeatmapModel, HistogramModel, LineModel, ScatterModel,
+};
+pub use color::{AutoOrFixed, ColorRange, ColorScale, Rgb};
+pub use error::ChartError;
+pub use layout::{
+    AxisTick, ColorbarLayout, ColorbarTick, FrameLayout, FrameRequest, LegendEntry, LegendLayout,
+    LegendPosition, LegendSlot, PixelScale, Rect, ScaleType, Tooltip,
+};
