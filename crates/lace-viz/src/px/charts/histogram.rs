@@ -207,13 +207,18 @@ impl HistogramModel {
                 let x1 = x.map(self.edges[bin + 1]);
                 let y0 = y.map(from);
                 let y1 = y.map(to);
+                let Some(rect) = Rect::new(
+                    x0.min(x1),
+                    y0.min(y1),
+                    (x1 - x0).abs().max(0.5),
+                    (y1 - y0).abs().max(0.5),
+                )
+                .intersect(plot)
+                else {
+                    continue;
+                };
                 bars.push(HistogramBar {
-                    rect: Rect::new(
-                        x0.min(x1),
-                        y0.min(y1),
-                        (x1 - x0).abs().max(0.5),
-                        (y1 - y0).abs().max(0.5),
-                    ),
+                    rect,
                     series: series_index,
                     bin,
                     value: height,

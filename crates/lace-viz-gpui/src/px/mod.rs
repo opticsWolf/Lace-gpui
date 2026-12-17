@@ -655,8 +655,11 @@ impl ChartView {
             let plot = self.plot_pointer(local);
             self.interaction.update_hover_pixel(plot[0], plot[1]);
         }
-        if self.hover != Some(local) {
-            self.hover = Some(local);
+        // Store the pointer in window coordinates so scrolling the pane
+        // re-anchors the tooltip to the item under the (stationary) pointer.
+        let window_position = [f32::from(position.x), f32::from(position.y)];
+        if self.hover != Some(window_position) {
+            self.hover = Some(window_position);
             cx.notify();
         }
     }
@@ -724,18 +727,40 @@ impl ChartView {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        if !self.config.enabled || !self.config.enable_wheel_zoom || !self.has_domains {
+        if !self.config.enabled || !self.has_domains {
             return;
         }
+        let delta = event.delta.pixel_delta(px(40.0));
+        let Some(factor) =
+            wheel_zoom_factor(&self.config, f32::from(delta.y), event.modifiers.control)
+        else {
+            // Plain wheel events are deliberately left unconsumed so the
+            // enclosing scroll pane handles them.
+            return;
+        };
         self.interaction = self
             .interaction
             .clone()
             .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
         let local = self.local_pointer(event.position);
         let plot = self.plot_pointer(local);
-        let delta = event.delta.pixel_delta(px(40.0));
-        let steps = f32::from(delta.y) / 40.0;
-        let factor = self.config.wheel_factor.powf(-f64::from(steps));
+        self.interaction.zoom_around_pixel(plot[0], plot[1], factor);
+        cx.notify();
+    }
+
+    fn on_pinch(&mut self, event: &gpui_kit::PinchEvent, cx: &mut Context<Self>) {
+        if !self.config.enabled || !self.has_domains {
+            return;
+        }
+        let Some(factor) = pinch_zoom_factor(event.delta) else {
+            return;
+        };
+        self.interaction = self
+            .interaction
+            .clone()
+            .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
+        let local = self.local_pointer(event.position);
+        let plot = self.plot_pointer(local);
         self.interaction.zoom_around_pixel(plot[0], plot[1], factor);
         cx.notify();
     }
@@ -886,9 +911,22 @@ impl Render for ChartView {
                     cx.listener(|this, _, _, _| this.orbit_drag = None),
                 )
                 .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                    if !event.modifiers.control {
+                        return;
+                    }
                     let delta = event.delta.pixel_delta(px(40.0));
                     let steps = f32::from(delta.y) / 40.0;
                     let factor = 0.92_f32.powf(steps);
+                    if let Some(view) = &this.scene_view {
+                        view.update(cx, |view, _| view.dolly(factor));
+                    }
+                    cx.notify();
+                }))
+                .on_pinch(cx.listener(|this, event: &gpui_kit::PinchEvent, _, cx| {
+                    let Some(factor) = pinch_zoom_factor(event.delta) else {
+                        return;
+                    };
+                    let factor = factor as f32;
                     if let Some(view) = &this.scene_view {
                         view.update(cx, |view, _| view.dolly(factor));
                     }
@@ -944,6 +982,9 @@ impl Render for ChartView {
             )
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.on_scroll(event, cx);
+            }))
+            .on_pinch(cx.listener(|this, event: &gpui_kit::PinchEvent, _, cx| {
+                this.on_pinch(event, cx);
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.on_key_down(event, cx);

@@ -583,19 +583,48 @@ impl ChartInteraction {
     }
 }
 
-/// Applies mouse-wheel zoom to chart interaction state.
+/// Returns the zoom factor for a wheel event, only when Ctrl is held.
+///
+/// A plain wheel scrolls the enclosing pane; Ctrl+wheel zooms the chart.
+/// Returns `None` when the configuration disables wheel zoom, Ctrl is not
+/// held, or the delta is not finite.
+pub fn wheel_zoom_factor(config: &InteractiveConfig, delta_y: f32, ctrl: bool) -> Option<f64> {
+    if !config.enable_wheel_zoom || !ctrl || !delta_y.is_finite() || delta_y == 0.0 {
+        return None;
+    }
+    let factor = config.wheel_factor.powf(-f64::from(delta_y / 40.0));
+    (factor.is_finite() && factor > 0.0).then_some(factor)
+}
+
+/// Returns the zoom factor for a pinch/trackpad gesture delta.
+///
+/// Positive `delta` zooms in (`factor < 1` for the chart interaction zoom).
+pub fn pinch_zoom_factor(delta: f32) -> Option<f64> {
+    if !delta.is_finite() {
+        return None;
+    }
+    let factor = 1.0 / (1.0 + f64::from(delta.clamp(-0.9, 4.0)));
+    (factor.is_finite() && factor > 0.0).then_some(factor)
+}
+
+/// Applies mouse-wheel zoom to chart interaction state when Ctrl is held.
+///
+/// Returns `true` when the event was consumed as a zoom; `false` means the
+/// caller should let the wheel scroll the enclosing pane.
 pub fn apply_wheel_zoom(
     interaction: &mut ChartInteraction,
     delta_y: f32,
     mouse_x: f32,
     mouse_y: f32,
     factor: f64,
-) {
-    if !factor.is_finite() || factor <= 1.0 {
-        return;
+    ctrl: bool,
+) -> bool {
+    if !factor.is_finite() || factor <= 1.0 || !ctrl || delta_y == 0.0 {
+        return false;
     }
     let zoom = if delta_y > 0.0 { factor } else { 1.0 / factor };
     interaction.zoom_around_pixel(mouse_x, mouse_y, zoom);
+    true
 }
 
 #[cfg(test)]
@@ -667,6 +696,22 @@ mod tests {
         assert!(state.is_zoomed());
         state.apply_keyboard_action(ChartKeyboardAction::ResetZoom, 20.0, 1.2);
         assert!(!state.is_zoomed());
+    }
+
+    #[test]
+    fn wheel_zoom_requires_ctrl_and_pinch_scales() {
+        let config = InteractiveConfig::default();
+        assert!(wheel_zoom_factor(&config, 40.0, false).is_none());
+        let factor = wheel_zoom_factor(&config, 40.0, true).unwrap();
+        assert!(factor < 1.0);
+        let mut state = ChartInteraction::new(0.0, 100.0, 0.0, 10.0).with_size(200.0, 100.0);
+        assert!(!apply_wheel_zoom(&mut state, 40.0, 100.0, 50.0, 1.15, false));
+        assert!(!state.is_zoomed());
+        assert!(apply_wheel_zoom(&mut state, 40.0, 100.0, 50.0, 1.15, true));
+        assert!(state.is_zoomed());
+        assert!(pinch_zoom_factor(0.5).unwrap() < 1.0);
+        assert!(pinch_zoom_factor(-0.5).unwrap() > 1.0);
+        assert!(pinch_zoom_factor(f32::NAN).is_none());
     }
 
     #[test]

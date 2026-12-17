@@ -51,6 +51,10 @@ windows = { version = "0.62", default-features = false, optional = true, feature
 ] }
 gpui_renderer_d3d11 = { package = "gpui-fast-d3d11", version = "0.1.23", optional = true }
 
+[dev-dependencies]
+# PNG encoding/decoding for the golden-image tests under tests/golden.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
 [lints.cargo]
 # The target-specific transport-3 dependencies are only used when
 # `shared-texture` is combined with `gpui-fast` on Windows; Cargo cannot gate

@@ -1,5 +1,6 @@
 //! Painting the `px` charts with `gpui_kit` paths, quads and shaped text.
 
+use gpui_kit::ContentMask;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::gpui::{BorderStyle, quad, size, transparent_black};
 use gpui_kit::{
@@ -77,8 +78,15 @@ impl Element for ChartElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.view
-            .update(cx, |view, cx| view.paint(bounds, window, cx));
+        // Clip every primitive to the element's own bounds, intersecting the
+        // scroll container's mask, so scrolled cards never paint outside.
+        window.with_content_mask(
+            Some(ContentMask { bounds }),
+            |window| {
+                self.view
+                    .update(cx, |view, cx| view.paint(bounds, window, cx));
+            },
+        );
     }
 }
 
@@ -102,15 +110,123 @@ fn rgb_hsla(rgb: Rgb, alpha: f32) -> Hsla {
     })
 }
 
+/// Clips a line segment to an axis-aligned rectangle (Liang-Barsky).
+fn clip_segment(
+    mut from: [f32; 2],
+    mut to: [f32; 2],
+    clip: Rect,
+) -> Option<([f32; 2], [f32; 2])> {
+    let x_min = clip.x;
+    let x_max = clip.right();
+    let y_min = clip.y;
+    let y_max = clip.bottom();
+    let dx = to[0] - from[0];
+    let dy = to[1] - from[1];
+    let mut t0 = 0.0_f32;
+    let mut t1 = 1.0_f32;
+    for (p, q) in [
+        (-dx, from[0] - x_min),
+        (dx, x_max - from[0]),
+        (-dy, from[1] - y_min),
+        (dy, y_max - from[1]),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            if r > t1 {
+                return None;
+            }
+            if r > t0 {
+                t0 = r;
+            }
+        } else {
+            if r < t0 {
+                return None;
+            }
+            if r < t1 {
+                t1 = r;
+            }
+        }
+    }
+    let start = [from[0] + t0 * dx, from[1] + t0 * dy];
+    let end = [from[0] + t1 * dx, from[1] + t1 * dy];
+    from = start;
+    to = end;
+    Some((from, to))
+}
+
+/// Clips a polygon to an axis-aligned rectangle (Sutherland-Hodgman).
+fn clip_polygon(points: &[[f32; 2]], clip: Rect) -> Vec<[f32; 2]> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let edges = [
+        (0, clip.x, true),
+        (0, clip.right(), false),
+        (1, clip.y, true),
+        (1, clip.bottom(), false),
+    ];
+    let mut output = points.to_vec();
+    for (axis, bound, keep_greater) in edges {
+        let input = std::mem::take(&mut output);
+        if input.is_empty() {
+            break;
+        }
+        let inside = |point: [f32; 2]| {
+            if keep_greater {
+                point[axis] >= bound
+            } else {
+                point[axis] <= bound
+            }
+        };
+        let intersect = |a: [f32; 2], b: [f32; 2]| -> [f32; 2] {
+            let denominator = b[axis] - a[axis];
+            if denominator.abs() <= f32::EPSILON {
+                return [b[0], b[1]];
+            }
+            let t = (bound - a[axis]) / denominator;
+            [
+                a[0] + (b[0] - a[0]) * t,
+                a[1] + (b[1] - a[1]) * t,
+            ]
+        };
+        let mut previous = input[input.len() - 1];
+        let mut previous_inside = inside(previous);
+        for current in input {
+            let current_inside = inside(current);
+            if current_inside {
+                if !previous_inside {
+                    output.push(intersect(previous, current));
+                }
+                output.push(current);
+            } else if previous_inside {
+                output.push(intersect(previous, current));
+            }
+            previous = current;
+            previous_inside = current_inside;
+        }
+    }
+    output
+}
+
 struct Painter<'a> {
     style: &'a PxStyle,
     origin: [f32; 2],
+    clip: Rect,
     window: &'a mut Window,
     cx: &'a mut App,
 }
 
 impl Painter<'_> {
     fn rect(&mut self, rect: Rect, radius: f32, color: Hsla) {
+        let Some(rect) = rect.intersect(self.clip) else {
+            return;
+        };
         if rect.width <= 0.0 || rect.height <= 0.0 {
             return;
         }
@@ -346,6 +462,9 @@ impl Painter<'_> {
     }
 
     fn line_segment(&mut self, from: [f32; 2], to: [f32; 2], color: Hsla, width: f32) {
+        let Some((from, to)) = clip_segment(from, to, self.clip) else {
+            return;
+        };
         let mut path = PathBuilder::stroke(px(width.max(0.5)));
         path.move_to(point(
             px(self.origin[0] + from[0]),
@@ -361,18 +480,14 @@ impl Painter<'_> {
     }
 
     fn outline_rect(&mut self, rect: Rect, color: Hsla, width: f32) {
-        let x0 = self.origin[0] + rect.x;
-        let y0 = self.origin[1] + rect.y;
-        let x1 = x0 + rect.width;
-        let y1 = y0 + rect.height;
-        let mut path = PathBuilder::stroke(px(width.max(0.5)));
-        path.move_to(point(px(x0), px(y0)));
-        path.line_to(point(px(x1), px(y0)));
-        path.line_to(point(px(x1), px(y1)));
-        path.line_to(point(px(x0), px(y1)));
-        path.close();
-        if let Ok(path) = path.build() {
-            self.window.paint_path(path, color);
+        let corners = [
+            [rect.x, rect.y],
+            [rect.right(), rect.y],
+            [rect.right(), rect.bottom()],
+            [rect.x, rect.bottom()],
+        ];
+        for index in 0..4 {
+            self.line_segment(corners[index], corners[(index + 1) % 4], color, width);
         }
     }
 
@@ -393,27 +508,23 @@ impl Painter<'_> {
         if points.len() < 2 {
             return;
         }
-        let mut path = PathBuilder::stroke(px(width.max(0.5)));
-        let first = point(
-            px(self.origin[0] + points[0][0]),
-            px(self.origin[1] + points[0][1]),
-        );
-        path.move_to(first);
-        for vertex in points.iter().skip(1) {
-            path.line_to(point(
-                px(self.origin[0] + vertex[0]),
-                px(self.origin[1] + vertex[1]),
-            ));
+        let mut count = points.len();
+        let mut segments = Vec::with_capacity(points.len());
+        for index in 0..points.len().saturating_sub(1) {
+            segments.push((points[index], points[index + 1]));
         }
         if close {
-            path.close();
+            segments.push((points[points.len() - 1], points[0]));
+            count = points.len();
         }
-        if let Ok(path) = path.build() {
-            self.window.paint_path(path, color);
+        let _ = count;
+        for (from, to) in segments {
+            self.line_segment(from, to, color, width);
         }
     }
 
     fn fill_polygon(&mut self, points: &[[f32; 2]], color: Hsla) {
+        let points = clip_polygon(points, self.clip);
         if points.len() < 3 {
             return;
         }
@@ -508,7 +619,9 @@ impl ChartView {
         let origin = [f32::from(bounds.origin.x), f32::from(bounds.origin.y)];
         self.origin = origin;
         let style = PxStyle::from_theme(cx.theme());
-        let hover = self.hover;
+        let hover = self
+            .hover
+            .map(|[x, y]| [x - origin[0], y - origin[1]]);
         let model = if self.has_domains {
             apply_viewport(
                 &self.model,
@@ -521,6 +634,7 @@ impl ChartView {
         let mut painter = Painter {
             style: &style,
             origin,
+            clip: Rect::new(0.0, 0.0, width, height),
             window,
             cx,
         };
@@ -592,6 +706,7 @@ fn paint_scatter(
     hover: Option<[f32; 2]>,
 ) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
     painter.grid(&layout.frame, model.options.show_grid);
     for marker in &layout.points {
         let color = resolve_color(marker.color, marker.series, painter.style, model.options.opacity);
@@ -613,6 +728,7 @@ fn paint_scatter(
         .enumerate()
         .map(|(index, series)| resolve_color(series.color, index, painter.style, 1.0))
         .collect();
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     painter.chrome(
         &layout.frame,
         layout.colorbar.as_ref(),
@@ -632,6 +748,7 @@ fn paint_bar(
     hover: Option<[f32; 2]>,
 ) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
     painter.grid(&layout.frame, model.options.show_grid);
     for bar in &layout.bars {
         let color = resolve_color(bar.color, bar.series, painter.style, model.options.opacity);
@@ -643,6 +760,7 @@ fn paint_bar(
         .enumerate()
         .map(|(index, series)| resolve_color(series.color, index, painter.style, 1.0))
         .collect();
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     painter.chrome(
         &layout.frame,
         None,
@@ -662,6 +780,7 @@ fn paint_area(
     hover: Option<[f32; 2]>,
 ) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
     painter.grid(&layout.frame, model.options.show_grid);
     let plot = layout.frame.plot;
     let clamp = |[x, y]: [f32; 2]| {
@@ -725,6 +844,7 @@ fn paint_area(
         .enumerate()
         .map(|(index, series)| resolve_color(series.color, index, painter.style, 1.0))
         .collect();
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     painter.chrome(
         &layout.frame,
         None,
@@ -744,6 +864,7 @@ fn painter_histogram(
     hover: Option<[f32; 2]>,
 ) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
     painter.grid(&layout.frame, model.options.show_grid);
     let alpha = if model.mode == lace_viz::px::HistMode::Overlay && model.series.len() > 1 {
         model.options.opacity.min(0.58)
@@ -760,6 +881,7 @@ fn painter_histogram(
         .enumerate()
         .map(|(index, series)| resolve_color(series.color, index, painter.style, 1.0))
         .collect();
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     painter.chrome(
         &layout.frame,
         None,
@@ -779,11 +901,13 @@ fn paint_heatmap(
     hover: Option<[f32; 2]>,
 ) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
     painter.grid(&layout.frame, model.options.show_grid);
     for cell in &layout.cells {
         let color = rgb_hsla(cell.color, model.options.opacity);
         painter.rect(cell.rect, 0.0, color);
     }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     painter.chrome(
         &layout.frame,
         layout.colorbar.as_ref(),
@@ -803,6 +927,7 @@ fn paint_line_static(
     hover: Option<[f32; 2]>,
 ) -> Option<(Option<Tooltip>, Rect)> {
     let layout: LineLayout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
     painter.grid(&layout.frame, model.options.show_grid);
     let plot = layout.frame.plot;
     let clamp = |[x, y]: [f32; 2]| {
@@ -830,6 +955,7 @@ fn paint_line_static(
         .enumerate()
         .map(|(index, series)| resolve_color(series.color, index, painter.style, 1.0))
         .collect();
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     painter.chrome(
         &layout.frame,
         None,
@@ -875,6 +1001,7 @@ fn paint_boxplot(
     hover: Option<[f32; 2]>,
 ) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
     painter.grid(&layout.frame, model.options.show_grid);
     let palette = painter.style.plot.palette(0);
     let mut outline = painter.style.plot.axis;
@@ -926,6 +1053,7 @@ fn paint_boxplot(
             }
         }
     }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     painter.chrome(
         &layout.frame,
         None,
@@ -945,6 +1073,7 @@ fn paint_pie(
     hover: Option<[f32; 2]>,
 ) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
     for slice in &layout.slices {
         let color = resolve_color(
             slice.color.or(model.options.color),
@@ -992,6 +1121,7 @@ fn paint_pie(
             )
         })
         .collect();
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     painter.chrome(
         &layout.frame,
         None,
@@ -1011,6 +1141,7 @@ fn paint_contour(
     hover: Option<[f32; 2]>,
 ) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
     painter.grid(&layout.frame, model.options.show_grid);
     for band in &layout.bands {
         let color = rgb_hsla(band.color, model.options.opacity);
@@ -1018,6 +1149,7 @@ fn paint_contour(
             painter.fill_polygon(ring, color);
         }
     }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     painter.chrome(
         &layout.frame,
         layout.colorbar.as_ref(),
@@ -1037,6 +1169,7 @@ fn paint_isoline(
     hover: Option<[f32; 2]>,
 ) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
     painter.grid(&layout.frame, model.options.show_grid);
     for path in &layout.paths {
         let color = path.color.map_or_else(
@@ -1047,6 +1180,7 @@ fn paint_isoline(
             painter.polyline(ring, color, layout.stroke_width, false);
         }
     }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     painter.chrome(
         &layout.frame,
         layout.colorbar.as_ref(),
@@ -1066,6 +1200,7 @@ fn paint_treemap(
     hover: Option<[f32; 2]>,
 ) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
     for cell in &layout.cells {
         let color = resolve_color(
             cell.color,
@@ -1094,6 +1229,7 @@ fn paint_treemap(
             );
         }
     }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     painter.chrome(
         &layout.frame,
         None,
@@ -1121,6 +1257,7 @@ fn paint_facet(
         model.title.as_deref(),
     )
     .ok()?;
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     if let (Some(rect), Some(title)) = (layout.frame.title, model.title.as_deref()) {
         let title_size = px(12.0);
         let label = painter.shape(title, title_size, painter.style.foreground);
@@ -1171,6 +1308,7 @@ fn paint_facet(
         }
     }
     painter.origin = base_origin;
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
     let mut border = painter.style.plot.axis;
     border.a = 0.6;
     for cell in &layout.cells {

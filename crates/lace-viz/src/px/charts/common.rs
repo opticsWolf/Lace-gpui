@@ -190,6 +190,11 @@ macro_rules! impl_common_builder {
             self.options.interactive.show_crosshair = enabled;
             self
         }
+        /// Enables or disables hover tooltips.
+        pub fn tooltip(mut self, enabled: bool) -> Self {
+            self.options.interactive.show_tooltip = enabled;
+            self
+        }
         /// Chooses how drag gestures edit the viewport.
         pub fn interaction_mode(mut self, mode: crate::px::interaction::InteractionMode) -> Self {
             self.options.interaction_mode = mode;

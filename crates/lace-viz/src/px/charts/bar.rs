@@ -239,6 +239,9 @@ impl BarModel {
                     (p1 - p0).abs().max(0.5),
                 )
             };
+            let Some(rect) = rect.intersect(plot) else {
+                return;
+            };
             let series_label = self.series[series_index].label.clone();
             bars.push(BarRect {
                 rect,
@@ -297,6 +300,9 @@ impl BarModel {
                         band_width.max(0.5),
                         (p1 - p0).abs().max(0.5),
                     )
+                };
+                let Some(rect) = rect.intersect(plot) else {
+                    continue;
                 };
                 bars.push(BarRect {
                     rect,
@@ -653,6 +659,30 @@ mod tests {
             .unwrap();
         assert_eq!(stacked.bars.len(), 6);
         assert!(stacked.bars[0].rect.x == stacked.bars[1].rect.x);
+    }
+
+    #[test]
+    fn bars_are_clamped_to_the_plot_rect_when_the_domain_is_narrower() {
+        let data = vec![("A".to_string(), 2.0), ("B".to_string(), 20.0), ("C".to_string(), -5.0)];
+        let layout = bar(&data)
+            .x(|item| item.0.clone())
+            .y(|item| item.1)
+            .y_range(-2.0, 4.0)
+            .layout(320.0, 220.0)
+            .unwrap();
+        let plot = layout.frame.plot;
+        assert!(!layout.bars.is_empty());
+        for bar in &layout.bars {
+            assert!(bar.rect.x >= plot.x - 0.01, "{:?} outside {:?}", bar.rect, plot);
+            assert!(bar.rect.right() <= plot.right() + 0.01);
+            assert!(bar.rect.y >= plot.y - 0.01, "{:?} outside {:?}", bar.rect, plot);
+            assert!(bar.rect.bottom() <= plot.bottom() + 0.01);
+            assert!(bar.rect.height > 0.0 && bar.rect.width > 0.0);
+        }
+        // The 20 and -5 values span far beyond the [2,4] and [-2,0] bands;
+        // their clamped bars stop at the plot edges.
+        assert!(layout.bars.iter().any(|bar| (bar.rect.bottom() - plot.bottom()).abs() < 0.1));
+        assert!(layout.bars.iter().any(|bar| (bar.rect.y - plot.y).abs() < 0.1));
     }
 
     #[test]

@@ -69,6 +69,7 @@ use gpui_kit::component::dock::{
 };
 
 use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::theme::{ActiveTheme, Theme};
 use gpui_kit::component::Icon;
 use gpui_kit::*;
@@ -163,9 +164,18 @@ fn tap<V: 'static>(
     move |window, cx| f((), window, cx)
 }
 
-/// A pane's body: window colour, LaceStyle text, scrolling when tall.
+/// A pane's body: window colour, LaceStyle text, scrolls when tall
+/// (wheel only, no scrollbar).
 fn scroll_pane(id: &'static str, style: &LaceStyle) -> Stateful<Div> {
     pane(style).id(id).overflow_y_scroll()
+}
+
+/// Like [`scroll_pane`], plus a scrollbar overlaid on the right edge.
+fn scroll_pane_bar(
+    id: &'static str,
+    style: &LaceStyle,
+) -> gpui_kit::component::scroll::Scrollable<Stateful<Div>> {
+    pane(style).id(id).overflow_y_scrollbar().id(id)
 }
 
 /// A pane's body that fills its panel without scrolling.
@@ -1484,7 +1494,7 @@ enum View3dGpu {
     Shared,
 }
 
-/// The 3D pane: a `SceneView` with drag-to-orbit and wheel-to-zoom.
+/// The 3D pane: a `SceneView` with drag-to-orbit and Ctrl+wheel-to-zoom.
 #[cfg(feature = "viz")]
 struct View3d {
     focus: FocusHandle,
@@ -1595,7 +1605,10 @@ impl Render for View3d {
             .view
             .read(cx)
             .last_error()
-            .map_or_else(|| "drag to orbit · scroll to zoom".to_string(), str::to_owned);
+            .map_or_else(
+                || "drag to orbit · Ctrl+wheel to zoom".to_string(),
+                str::to_owned,
+            );
         let transport = self.view.read(cx).presenter_description();
         if self.logged_transport.as_deref() != Some(transport.as_str()) {
             println!("3D view transport: {transport}");
@@ -1881,7 +1894,7 @@ impl Graphs {
             contours,
             calibration,
             channels,
-            status: SharedString::from("drag to pan · scroll to zoom"),
+            status: SharedString::from("drag to pan · Ctrl+wheel to zoom"),
             _theme_subscription,
         }
     }
@@ -1970,7 +1983,7 @@ impl Render for Graphs {
                 .child(title)
                 .child(div().flex_1().min_h_0().child(chart))
         };
-        scroll_pane("graphs-scroll", &style)
+        scroll_pane_bar("graphs-scroll", &style)
             .child(
                 row()
                     .child(
@@ -2125,7 +2138,7 @@ impl Charts {
                 "limit 0.7",
                 0.7,
             ))
-            .title("Scatter · size + colour mapping · drag/wheel/hover")
+            .title("Scatter · size + colour mapping + annotation")
             .build(cx)
             .expect("scatter demo data is valid");
 
@@ -2145,7 +2158,7 @@ impl Charts {
             .label("low-pass")
             .x_label("frequency (Hz)")
             .y_label("gain")
-            .title("Line · log axis · legend · points · hover tooltip")
+            .title("Line · log axis · legend · points")
             .build(cx)
             .expect("log line demo data is valid");
 
@@ -2220,7 +2233,7 @@ impl Charts {
             .show_colorbar(true)
             .x_label("x")
             .y_label("y")
-            .title("Heatmap · two-peak field · drag/wheel/hover")
+            .title("Heatmap · two-peak field")
             .build(cx)
             .expect("heatmap demo data is valid");
 
@@ -2290,7 +2303,7 @@ impl Charts {
         let mesh = chart_px::mesh_plot(torus(18, 9))
             .color_scale("height", chart_px::ColorScale::Viridis)
             .wireframe(true)
-            .title("Mesh · torus from scene3d + SceneView (drag orbit · wheel zoom)")
+            .title("Mesh · torus from scene3d + SceneView")
             .build(cx)
             .expect("mesh demo data is valid");
 
@@ -2309,7 +2322,7 @@ impl Charts {
         let surface = chart_px::surface3d(&surf_z, SURF_W, SURF_H)
             .color_scale(chart_px::ColorScale::Viridis)
             .wireframe(true)
-            .title("Surface3D · height field mesh (drag orbit · wheel zoom)")
+            .title("Surface3D · height field mesh")
             .build(cx)
             .expect("surface3d demo data is valid");
 
@@ -2369,7 +2382,7 @@ impl Charts {
                 ("Line · streaming LinePlot + viewport decimation".to_string(), line),
                 ("Line · log x axis · legend · points · tooltip".to_string(), log_line),
                 ("Scatter · size + colour mapping · annotation · interactions".to_string(), scatter),
-                ("Bar · grouped series · drag/wheel/hover".to_string(), bar),
+                ("Bar · grouped series".to_string(), bar),
                 ("Area · stacked series".to_string(), area),
                 ("Histogram · probability bins".to_string(), histogram),
                 ("Heatmap · Viridis colour scale".to_string(), heatmap),
@@ -2387,20 +2400,41 @@ impl Charts {
 }
 
 #[cfg(feature = "viz")]
+fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
+    use chart_px::ChartModel;
+    match model {
+        ChartModel::Mesh(_) | ChartModel::Surface3D(_) => {
+            "drag to orbit · Ctrl+wheel to zoom · pinch to zoom"
+        }
+        ChartModel::Pie(_) | ChartModel::Treemap(_) => "hover for details",
+        ChartModel::Line(_) => "drag to pan · Ctrl+wheel to zoom · hover tooltip",
+        _ => "drag to pan · Ctrl+wheel to zoom · hover tooltip · click + arrows/0",
+    }
+}
+
+#[cfg(feature = "viz")]
 impl Render for Charts {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = cx.lace().clone();
-        let mut pane = scroll_pane("charts-scroll", &style);
+        let hint_color = muted(&style);
+        let mut pane = scroll_pane_bar("charts-scroll", &style);
         for (title, view) in &self.charts {
+            let hint = chart_hint(view.read(cx).model());
             pane = pane.child(
                 framed(&style)
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .gap(px(4.))
                     .p(px(8.))
                     .h(px(230.))
                     .flex_none()
                     .child(SharedString::from(title.clone()))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(hint_color)
+                            .child(hint),
+                    )
                     .child(div().flex_1().min_h_0().child(view.clone())),
             );
         }
@@ -2634,7 +2668,7 @@ impl Workbench {
             .panel_view(panel_view(view3d.clone()), cx)
             .panel_view(panel_view(graphs.clone()), cx)
             .panel_view(panel_view(charts.clone()), cx)
-            .active_index(0);
+            .active_index(2);
         #[cfg(feature = "viz")]
         let center = DockLayout::h_split()
             .child(workbench, None)

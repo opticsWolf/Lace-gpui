@@ -131,13 +131,18 @@ impl HeatmapModel {
                 let x1 = x_pixels[col + 1];
                 let y0 = y_pixels[row];
                 let y1 = y_pixels[row + 1];
+                let Some(rect) = Rect::new(
+                    x0.min(x1),
+                    y0.min(y1),
+                    (x1 - x0).abs(),
+                    (y1 - y0).abs(),
+                )
+                .intersect(plot)
+                else {
+                    continue;
+                };
                 cells.push(HeatmapCell {
-                    rect: Rect::new(
-                        x0.min(x1),
-                        y0.min(y1),
-                        (x1 - x0).abs(),
-                        (y1 - y0).abs(),
-                    ),
+                    rect,
                     row,
                     col,
                     x_value: self.x_values[col],
@@ -436,6 +441,13 @@ mod tests {
             .layout(400.0, 240.0)
             .unwrap();
         assert_eq!(layout.cells.len(), 6);
+        let plot = layout.frame.plot;
+        for cell in &layout.cells {
+            assert!(cell.rect.x >= plot.x - 0.01);
+            assert!(cell.rect.right() <= plot.right() + 0.01);
+            assert!(cell.rect.y >= plot.y - 0.01);
+            assert!(cell.rect.bottom() <= plot.bottom() + 0.01);
+        }
         assert!(layout.colorbar.is_some());
         assert!(!layout.frame.x_ticks.is_empty());
         let low = layout.cells[0].color;

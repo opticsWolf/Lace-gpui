@@ -1,6 +1,7 @@
 //! Painting a [`LinePlot`]: the element wrapper, canvas-level drawing and
 //! hover tooltip/crosshair overlays.
 
+use gpui_kit::ContentMask;
 use gpui_kit::gpui::{BorderStyle, quad, size, transparent_black};
 use gpui_kit::{
     App, Bounds, Element, ElementId, Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId,
@@ -70,8 +71,13 @@ impl Element for PlotElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.plot
-            .update(cx, |plot, cx| plot.paint(bounds, window, cx));
+        window.with_content_mask(
+            Some(ContentMask { bounds }),
+            |window| {
+                self.plot
+                    .update(cx, |plot, cx| plot.paint(bounds, window, cx));
+            },
+        );
     }
 }
 

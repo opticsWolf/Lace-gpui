@@ -843,12 +843,24 @@ impl Render for LinePlot {
                 if !this.interactive {
                     return;
                 }
-                // Convert to pixels (one line is 40 px on both backends) and
-                // back to wheel steps, so lines, pixels and paged deltas all
-                // zoom by the same amount per notch.
+                // Plain wheel scrolls the enclosing pane; Ctrl+wheel zooms.
                 let delta = event.delta.pixel_delta(gpui_kit::px(40.0));
+                if !event.modifiers.control {
+                    return;
+                }
                 let steps = f32::from(delta.y) / 40.0;
                 let factor = wheel_factor.powf(f64::from(steps));
+                this.zoom_at(factor, Some(event.position));
+                cx.notify();
+            }))
+            .on_pinch(cx.listener(|this, event: &gpui_kit::PinchEvent, _, cx| {
+                if !this.interactive {
+                    return;
+                }
+                let Some(factor) = lace_viz::px::interaction::pinch_zoom_factor(event.delta)
+                else {
+                    return;
+                };
                 this.zoom_at(factor, Some(event.position));
                 cx.notify();
             }))
