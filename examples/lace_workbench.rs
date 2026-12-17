@@ -2530,6 +2530,65 @@ impl Charts {
             .build(cx)
             .expect("voronoi demo data is valid");
 
+        let sankey_nodes = ["Inputs", "Build", "Test", "Ship", "Loss"];
+        let sankey_links = [
+            (0, 1, 40.0),
+            (0, 2, 12.0),
+            (1, 2, 18.0),
+            (1, 3, 22.0),
+            (2, 3, 20.0),
+            (2, 4, 8.0),
+        ];
+        let sankey_chart = chart_px::sankey(&sankey_nodes, &sankey_links)
+            .node_padding(14.0)
+            .colors(&[0x4c78a8, 0xf58518, 0x54a24b, 0xe45756, 0x72b7b2])
+            .title("Sankey · flow diagram")
+            .build(cx)
+            .expect("sankey demo data is valid");
+
+        let chord_labels = ["A", "B", "C", "D", "E"];
+        let chord_matrix = vec![
+            vec![0.0, 6.0, 2.0, 0.0, 3.0],
+            vec![4.0, 0.0, 3.0, 1.0, 2.0],
+            vec![1.0, 2.0, 0.0, 4.0, 0.0],
+            vec![0.0, 1.0, 3.0, 0.0, 5.0],
+            vec![2.0, 0.0, 1.0, 3.0, 0.0],
+        ];
+        let chord_chart = chart_px::chord(&chord_labels, &chord_matrix)
+            .pad_angle(0.06)
+            .colors(&[
+                0x4c78a8, 0xf58518, 0x54a24b, 0xe45756, 0x72b7b2,
+            ])
+            .title("Chord · group flows")
+            .build(cx)
+            .expect("chord demo data is valid");
+
+        let network_nodes = [
+            "hub", "alpha", "beta", "gamma", "delta", "epsilon", "zeta",
+        ];
+        let network_edges = [
+            (0, 1),
+            (0, 2),
+            (0, 3),
+            (1, 4),
+            (2, 5),
+            (3, 6),
+            (4, 5),
+            (5, 6),
+        ];
+        let network_groups = [0, 1, 1, 2, 1, 2, 2];
+        let network_sizes = [10.0, 7.0, 8.0, 7.0, 6.0, 6.0, 6.0];
+        let network_weights = [3.0, 2.0, 2.5, 1.5, 2.0, 2.2, 1.0, 1.8];
+        let network_chart = chart_px::network(&network_nodes, &network_edges)
+            .node_groups(&network_groups)
+            .node_sizes(&network_sizes)
+            .edge_weights(&network_weights)
+            .colors(&[0x4c78a8, 0xf58518, 0x54a24b])
+            .iterations(120)
+            .title("Network · deterministic force layout")
+            .build(cx)
+            .expect("network demo data is valid");
+
         let radar_chart = chart_px::radar(
             &["Bass", "Low mid", "Mid", "High mid", "Treble"],
             &[0.9, 0.75, 0.6, 0.72, 0.85],
@@ -2568,6 +2627,9 @@ impl Charts {
                 ("Pack · nested circles".to_string(), pack_chart),
                 ("Dendrogram · cluster tree".to_string(), tree_chart),
                 ("Voronoi · clipped tessellation".to_string(), voronoi_chart),
+                ("Sankey · flow diagram".to_string(), sankey_chart),
+                ("Chord · group flows".to_string(), chord_chart),
+                ("Network · force graph".to_string(), network_chart),
             ],
         }
     }
@@ -2587,7 +2649,10 @@ fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
         | ChartModel::Icicle(_)
         | ChartModel::Pack(_)
         | ChartModel::Tree(_)
-        | ChartModel::Voronoi(_) => "hover for details",
+        | ChartModel::Voronoi(_)
+        | ChartModel::Sankey(_)
+        | ChartModel::Chord(_)
+        | ChartModel::Network(_) => "hover for details",
         ChartModel::Line(_) => "drag to pan · Ctrl+wheel to zoom · hover tooltip",
         _ => "drag to pan · Ctrl+wheel to zoom · hover tooltip · click + arrows/0",
     }

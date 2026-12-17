@@ -38,6 +38,13 @@ crates/lace-viz/src/d3/delaunay.rs   <- crates/gpui-d3rs/src/delaunay/ (local wr
                                                                        delaunator; see below)
 crates/lace-viz/src/d3/hierarchy/    <- crates/gpui-d3rs/src/hierarchy/ (mod.rs, tree.rs,
                                                                          layouts.rs)
+crates/lace-viz/src/d3/sankey/       <- crates/gpui-d3rs/src/sankey/mod.rs
+crates/lace-viz/src/d3/chord/        <- crates/gpui-d3rs/src/chord/mod.rs
+crates/lace-viz/src/d3/force/        <- crates/gpui-d3rs/src/force/mod.rs
+crates/lace-viz/src/d3/quadtree/     <- crates/gpui-d3rs/src/quadtree/ (mod.rs, extent.rs,
+                                                                         quad_node.rs,
+                                                                         quad_point.rs,
+                                                                         quad_tree.rs)
 crates/lace-viz/src/d3/contour/point.rs
                                     <- crates/gpui-d3rs/src/shape/path/point.rs (Point)
 crates/lace-viz/src/d3/decimate/     <- crates/gpui-px/src/lib/decimation.rs and
@@ -58,6 +65,7 @@ crates/lace-viz/src/px/              <- crates/gpui-px/src/ (color_scale.rs,
                                         polar/radar, express/spatial2d.rs
                                         hexbin/density_contour,
                                         express/hierarchy.rs,
+                                        express/flow.rs sankey/chord/network,
                                         express/common.rs palette helpers,
                                         lib/annotations.rs, and
                                         interaction/{chart_interaction.rs,
@@ -157,7 +165,7 @@ The copies include the following local adjustments.
   plus `scene3d::Camera` for the existing `SceneView` presenters rather than
   a separate renderer. Pie rounded corners and upstream's SVG/accessibility
   exporters are not ported; upstream `express` families that need unvendored
-  flow helpers were left out. Partition layout weights are computed
+  geo helpers were left out. Partition layout weights are computed
   locally with a prefix sweep instead of upstream's `d3rs::array` bisector, and
   the private recursive partition helper takes its rectangle as a tuple to
   satisfy Clippy's argument count lint;
@@ -165,7 +173,18 @@ The copies include the following local adjustments.
   `try_new`/`try_voronoi` shape but delegates triangulation to the crates.io
   `delaunator` crate (ISC, same kernel as upstream's `math-delaunay` wrapper)
   and clips each Voronoi cell directly with perpendicular-bisector half-planes,
-  so no `math-delaunay`/`util::scratch` dependency is needed.
+  so no `math-delaunay`/`util::scratch` dependency is needed;
+- the vendored flow modules rewrite `crate::quadtree` to `crate::d3::quadtree`
+  and `d3rs::quadtree` doctests to `lace_viz::d3::quadtree`. `d3::chord` drops
+  upstream's SVG `RibbonGenerator::generate_path`/`generate` (and its
+  `shape::path`/`util::scratch` dependency) in favour of a local
+  `ribbon_polygon` that samples the same arcs and center-controlled quadratic
+  curves for Lace's polygon painter; its layout and chord tests are unchanged.
+  `d3::sankey` and the force/quadtree modules keep their upstream algorithms
+  and tests; the many-body `apply_force_kernel` passes its delta and force
+  accumulator as pairs to satisfy Clippy's argument count lint. The Sankey and
+  chord charts render flow ribbons through local sampled polygons and the
+  network chart uses the vendored deterministic phyllotaxis initialization.
 
 The copied algorithms retain their upstream behaviour and unit tests. The
 scale tests use upstream's test-only `approx` dependency.

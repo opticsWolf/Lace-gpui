@@ -879,7 +879,7 @@ Still open / carried:
 | 4 | Vendor pure scales/contour/decimate; build real-time 2D plot on `gpui-base::plot` or direct paint | Medium | Done. CPU vendoring, direct-paint contour charts and the reusable streaming `LinePlot` (capacity-capped series, viewport LTTB decimation, pan/zoom, theme style, SVG export) are in; the Graphs pane uses it for the spectrum and a 25 Hz live series. |
 | 5 | Optional: offscreen wgpu 31 presenter (readback → `RenderImage`), px-style chart builders, SVG export | Later | Done for the presenter and SVG export. `lace-viz::scene3d::gpu` (wgpu 31 port of `gpu_render.rs`) and `lace-viz-gpui::gpu::WgpuPresenter` (CPU fallback) live behind the `wgpu` feature, vendored GPU tests pass on a real adapter, and the workbench 3D pane switches CPU/GPU. |
 | 6 | Port the px-style builder layer: pure builders/layouts in `lace-viz::px`, GPUI elements in `lace-viz-gpui::px` | Medium | Done (2026-12-17): line, scatter, bar, area, histogram and heatmap builders and pure layouts are in; the workbench **Charts** pane shows all six through the new API. See 4.1. |
-| 7 | Port the remaining px chart kinds (box, pie, contour, isoline, treemap, mesh/surface), express helpers (annotations, facets, colour/size mapping) and shared interaction state; finish line log/legend/LinePlot styling/tooltips | Medium–high | Done (2026-12-17): all listed kinds and helpers are in `lace-viz::px` / `lace-viz-gpui::px`, the workbench Charts pane collects the ported chart cards (25 including mesh and surface via `SceneView`), and interaction state/crosshair/tooltips are wired through `ChartView` and `LinePlot`. See 4.1 for skipped express families. |
+| 7 | Port the remaining px chart kinds (box, pie, contour, isoline, treemap, mesh/surface), express helpers (annotations, facets, colour/size mapping) and shared interaction state; finish line log/legend/LinePlot styling/tooltips | Medium–high | Done (2026-12-17): all listed kinds and helpers are in `lace-viz::px` / `lace-viz-gpui::px`, the workbench Charts pane collects the ported chart cards (28 including mesh and surface via `SceneView`), and interaction state/crosshair/tooltips are wired through `ChartView` and `LinePlot`. See 4.1 for skipped express families. |
 
 ### 4.1 `gpui-px` builder survey and port status (2026-12-17)
 
@@ -993,16 +993,31 @@ return `Result<impl IntoElement, ChartError>`; data can be replaced through
   colour scale and colorbar, categorical cell palette, optional dual Delaunay
   edges, seed markers, cell/seed hover tooltips and shared pan/zoom. Includes
   GPUI painting, workbench card and golden image.
-- Workbench: the **Charts** pane now shows 25 cards — line, log line with
+- **Express flow & relational (2026-12-17):** vendored `d3::sankey`
+  (checked node/link layout, 10 unit tests), `d3::force` +
+  `d3::quadtree` (Barnes-Hut many-body, link, collide, centering forces and
+  spatial index with 50+ tests; deterministic phyllotaxis initialization, no
+  RNG) and `d3::chord` (symmetric/directed/transposed chord layout with 5
+  unit tests). The chord ribbon generator was reduced to a pure sampled-polygon
+  `ribbon_polygon` helper so it no longer depends on upstream's SVG shape path
+  or scratch buffers. Builders/layouts: `sankey` (alignments, node width and
+  padding, relaxation iterations, sampled cubic ribbons, source/target/palette/
+  fixed link colours, node/link hover, static interaction), `chord` (group arcs
+  with radial labels, sampled translucent ribbons, directed arrowheads,
+  transpose, hover) and `network` (force layout or explicit positions, node
+  groups with legend, sizes, edge weights, optional labels, node/edge hover,
+  static interaction). All have GPUI painting, workbench cards and golden
+  images.
+- Workbench: the **Charts** pane now shows 28 cards — line, log line with
   legend/points, scatter with size+colour mapping and annotation, bar, area,
   histogram, heatmap, box, donut, contour, isoline, treemap, mesh torus,
   3D surface, 2x2 facet grid, violin, ridgeline, radar, hexbin, density
-  contour, sunburst, icicle, pack, dendrogram and voronoi — all built with the
-  new API and with interaction hints in their titles.
+  contour, sunburst, icicle, pack, dendrogram, voronoi, sankey, chord and
+  network — all built with the new API and with interaction hints in their
+  titles.
 
 **Not ported / skipped.** The extra upstream `express` families that need
-unvendored flow/geo helpers (sankey, chord, network,
-choropleth/scatter_geo, line3d/scatter3d/surface_isometric),
+unvendored geo helpers (choropleth/scatter_geo, line3d/scatter3d/surface_isometric),
 upstream `mesh_plot` GPU picking/field reduction/contour export, pie
 rounded-corner geometry, SVG/static export,
 accessibility/capability/visual-regression manifests, bar error bars,

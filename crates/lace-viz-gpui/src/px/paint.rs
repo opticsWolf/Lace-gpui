@@ -10,11 +10,12 @@ use gpui_kit::{
 };
 
 use super::{
-    AnnotationKind, AreaModel, BarModel, BoxModel, ChartModel, ChartView, ColorbarLayout,
-    ContourModel, DensityContourModel, FacetModel, FrameLayout, HeatmapModel, HexbinModel,
-    HistogramModel, IcicleModel, IsolineModel, LineLayout, LineModel, PackModel, PieModel,
-    PolarModel, PxStyle, Rect, RidgelineModel, ScatterModel, SunburstModel, Tooltip,
-    TreeLabelAnchor, TreeModel, TreemapModel, ViolinModel, VoronoiModel, apply_viewport, hex_hsla,
+    AnnotationKind, AreaModel, BarModel, BoxModel, ChartModel, ChartView, ChordModel,
+    ColorbarLayout, ContourModel, DensityContourModel, FacetModel, FlowLabelAnchor, FrameLayout,
+    HeatmapModel, HexbinModel, HistogramModel, IcicleModel, IsolineModel, LineLayout, LineModel,
+    NetworkModel, PackModel, PieModel, PolarModel, PxStyle, Rect, RidgelineModel, SankeyModel,
+    ScatterModel, SunburstModel, Tooltip, TreeLabelAnchor, TreeModel, TreemapModel, ViolinModel,
+    VoronoiModel, apply_viewport, hex_hsla,
 };
 use lace_viz::px::{Rgb, layout_facets};
 
@@ -786,8 +787,179 @@ fn paint_model(
         ChartModel::Pack(model) => paint_pack(model, painter, canvas, hover),
         ChartModel::Tree(model) => paint_tree(model, painter, canvas, hover),
         ChartModel::Voronoi(model) => paint_voronoi(model, painter, canvas, hover),
+        ChartModel::Sankey(model) => paint_sankey(model, painter, canvas, hover),
+        ChartModel::Chord(model) => paint_chord(model, painter, canvas, hover),
+        ChartModel::Network(model) => paint_network(model, painter, canvas, hover),
         ChartModel::Mesh(_) | ChartModel::Surface3D(_) => None,
     }
+}
+
+fn paint_flow_label(
+    painter: &mut Painter<'_>,
+    text: &str,
+    position: [f32; 2],
+    anchor: FlowLabelAnchor,
+    size: f32,
+    color: Hsla,
+) {
+    let label = painter.shape(text, px(size), color);
+    let width = f32::from(label.width());
+    let x = match anchor {
+        FlowLabelAnchor::Start => position[0],
+        FlowLabelAnchor::Middle => position[0] - width * 0.5,
+        FlowLabelAnchor::End => position[0] - width,
+    };
+    let origin = painter.origin;
+    let _ = label.paint(
+        point(px(origin[0] + x), px(origin[1] + position[1] - size * 0.5)),
+        px(size),
+        TextAlign::Left,
+        None,
+        painter.window,
+        painter.cx,
+    );
+}
+
+fn paint_sankey(
+    model: &SankeyModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    for link in &layout.links {
+        let fill = resolve_color(Some(link.color), 0, painter.style, model.options.opacity);
+        painter.fill_polygon(&link.polygon, fill);
+        let stroke = resolve_color(
+            Some(link.color),
+            0,
+            painter.style,
+            (model.options.opacity * 1.35).clamp(0.0, 0.95),
+        );
+        painter.polyline(&link.polygon, stroke, 0.8, true);
+    }
+    for node in &layout.nodes {
+        let fill = resolve_color(Some(node.color), 0, painter.style, 0.94);
+        let stroke = resolve_color(Some(node.color), 0, painter.style, 1.0);
+        painter.rect(node.rect, 2.0, fill);
+        painter.outline_rect(node.rect, stroke, 1.0);
+        paint_flow_label(
+            painter,
+            &node.name,
+            node.label_position,
+            node.label_anchor,
+            10.5,
+            painter.style.plot.label,
+        );
+    }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    painter.chrome_plain(
+        &layout.frame,
+        &[],
+        model.options.title.as_deref(),
+        None,
+        None,
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_chord(
+    model: &ChordModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    for ribbon in &layout.ribbons {
+        let fill = resolve_color(
+            Some(ribbon.color),
+            0,
+            painter.style,
+            model.options.opacity,
+        );
+        painter.fill_polygon(&ribbon.polygon, fill);
+        let stroke = resolve_color(Some(ribbon.color), 0, painter.style, 0.85);
+        painter.polyline(&ribbon.polygon, stroke, 0.8, true);
+    }
+    for group in &layout.groups {
+        let fill = resolve_color(Some(group.color), 0, painter.style, 0.94);
+        let stroke = resolve_color(Some(group.color), 0, painter.style, 1.0);
+        painter.fill_polygon(&group.polygon, fill);
+        painter.polyline(&group.polygon, stroke, 1.0, true);
+        paint_flow_label(
+            painter,
+            &group.label,
+            group.label_position,
+            group.label_anchor,
+            10.5,
+            painter.style.plot.label,
+        );
+    }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    painter.chrome_plain(
+        &layout.frame,
+        &[],
+        model.options.title.as_deref(),
+        None,
+        None,
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_network(
+    model: &NetworkModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    let edge_color = resolve_color(Some(0x94a3b8), 0, painter.style, 0.72);
+    for edge in &layout.edges {
+        painter.polyline(&[edge.from, edge.to], edge_color, edge.width, false);
+    }
+    for node in &layout.nodes {
+        let fill = resolve_color(
+            Some(node.color),
+            0,
+            painter.style,
+            model.options.opacity,
+        );
+        let stroke = resolve_color(Some(node.color), 0, painter.style, 1.0);
+        painter.circle(node.position, node.radius, fill);
+        painter.stroke_circle(node.position, node.radius, stroke, 1.4);
+        if layout.show_labels
+            && let Some(position) = node.label_position
+        {
+            paint_flow_label(
+                painter,
+                &node.label,
+                position,
+                FlowLabelAnchor::Middle,
+                10.0,
+                painter.style.plot.label,
+            );
+        }
+    }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    let legend_colors: Vec<Hsla> = layout
+        .legend_colors
+        .iter()
+        .map(|&hex| resolve_color(Some(hex), 0, painter.style, 0.94))
+        .collect();
+    painter.chrome_plain(
+        &layout.frame,
+        &legend_colors,
+        model.options.title.as_deref(),
+        None,
+        None,
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
 }
 
 fn paint_voronoi(

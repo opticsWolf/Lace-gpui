@@ -154,6 +154,12 @@ pub enum ChartModel {
     Tree(TreeModel),
     /// Clipped Voronoi/Delaunay tessellation.
     Voronoi(VoronoiModel),
+    /// Sankey flow diagram.
+    Sankey(SankeyModel),
+    /// Circular chord diagram.
+    Chord(ChordModel),
+    /// Force-directed network graph.
+    Network(NetworkModel),
 }
 
 impl ChartModel {
@@ -183,6 +189,9 @@ impl ChartModel {
             Self::Pack(model) => model.options.size,
             Self::Tree(model) => model.options.size,
             Self::Voronoi(model) => model.options.size,
+            Self::Sankey(model) => model.options.size,
+            Self::Chord(model) => model.options.size,
+            Self::Network(model) => model.options.size,
         }
     }
 
@@ -212,6 +221,9 @@ impl ChartModel {
             Self::Pack(model) => Some(&model.options),
             Self::Tree(model) => Some(&model.options),
             Self::Voronoi(model) => Some(&model.options),
+            Self::Sankey(model) => Some(&model.options),
+            Self::Chord(model) => Some(&model.options),
+            Self::Network(model) => Some(&model.options),
         }
     }
 }
@@ -307,7 +319,10 @@ fn model_domains(model: &ChartModel) -> Option<DomainInfo> {
         | ChartModel::Sunburst(_)
         | ChartModel::Icicle(_)
         | ChartModel::Pack(_)
-        | ChartModel::Tree(_) => None,
+        | ChartModel::Tree(_)
+        | ChartModel::Sankey(_)
+        | ChartModel::Chord(_)
+        | ChartModel::Network(_) => None,
         ChartModel::Violin(m) => Some(DomainInfo {
             x: m.x_domain,
             y: m.y_domain,
@@ -553,6 +568,24 @@ impl BuildChart for TreeBuilder {
 impl BuildChart for VoronoiChart {
     fn into_chart_model(self) -> Result<ChartModel, ChartError> {
         Ok(ChartModel::Voronoi(self.resolve()?))
+    }
+}
+
+impl BuildChart for SankeyChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Sankey(self.resolve()?))
+    }
+}
+
+impl BuildChart for ChordChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Chord(self.resolve()?))
+    }
+}
+
+impl BuildChart for NetworkChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Network(self.resolve()?))
     }
 }
 

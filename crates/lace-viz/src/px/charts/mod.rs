@@ -8,6 +8,7 @@ mod common;
 mod contour;
 mod density_contour;
 mod facet;
+mod flow;
 mod heatmap;
 mod hexbin;
 mod hierarchy;
@@ -41,6 +42,12 @@ pub use density_contour::{
     DensityContourModel, DensityContourPathLayout, density_contour,
 };
 pub use facet::{FacetCellLayout, FacetLayout, layout_facets};
+pub use flow::{
+    ChordChart, ChordGroupLayout, ChordLayout, ChordModel, ChordRibbonLayout, FlowLabelAnchor,
+    NetworkChart, NetworkEdgeLayout, NetworkLayout, NetworkModel, NetworkNodeLayout,
+    SankeyChart, SankeyLayout, SankeyLinkColor, SankeyLinkLayout, SankeyModel,
+    SankeyNodeAlignment, SankeyNodeLayout, chord, network, sankey,
+};
 pub use heatmap::{
     HeatmapCell, HeatmapChart, HeatmapLayout, HeatmapModel, heatmap,
 };

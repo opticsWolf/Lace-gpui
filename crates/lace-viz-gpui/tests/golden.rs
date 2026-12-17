@@ -16,13 +16,14 @@ use std::path::{Path, PathBuf};
 
 use image::{ImageFormat, RgbaImage};
 use lace_viz::px::{
-    AreaModel, BarModel, BoxModel, ChartAnnotation, ColorScale, ContourModel,
+    AreaModel, BarModel, BoxModel, ChartAnnotation, ChordModel, ColorScale, ContourModel,
     DensityContourModel, FrameLayout, HeatmapModel, HexbinModel, HierarchyInputNode,
-    HistogramModel, IcicleModel, IsolineModel, LineModel, PackModel, PieModel, PolarModel, Rect,
-    RidgelineModel, ScaleType, ScatterModel, SunburstModel, TreeModel, TreemapModel, TreemapNode,
-    ViolinModel, VoronoiModel, area, bar, boxplot, contour, dendrogram, density_contour, hexbin,
-    histogram, heatmap, icicle, isoline, layout_facets, line, mesh_plot, pack, pie, radar,
-    ridgeline, scatter, sunburst, surface3d, treemap, violin, voronoi,
+    HistogramModel, IcicleModel, IsolineModel, LineModel, NetworkModel, PackModel, PieModel,
+    PolarModel, Rect, RidgelineModel, SankeyModel, ScaleType, ScatterModel, SunburstModel,
+    TreeModel, TreemapModel, TreemapNode, ViolinModel, VoronoiModel, area, bar, boxplot, chord,
+    contour, dendrogram, density_contour, hexbin, histogram, heatmap, icicle, isoline,
+    layout_facets, line, mesh_plot, network, pack, pie, radar, ridgeline, sankey, scatter,
+    sunburst, surface3d, treemap, violin, voronoi,
 };
 use lace_viz::scene3d::render as render_scene;
 
@@ -49,6 +50,9 @@ enum GoldenChart {
     Pack(PackModel),
     Tree(TreeModel),
     Voronoi(VoronoiModel),
+    Sankey(SankeyModel),
+    Chord(ChordModel),
+    Network(NetworkModel),
 }
 
 struct GoldenFacet {
@@ -689,6 +693,78 @@ fn render_chart_model(model: &GoldenChart) -> Vec<u8> {
             }
             draw_colorbar(&mut canvas, layout.colorbar.as_ref());
         }
+        GoldenChart::Sankey(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            for link in &layout.links {
+                canvas.fill_polygon(
+                    &link.polygon,
+                    theme_color(link.color, m.options.opacity),
+                );
+                canvas.polyline(
+                    &link.polygon,
+                    theme_color(link.color, (m.options.opacity * 1.35).clamp(0.0, 0.95)),
+                    0.8,
+                    true,
+                );
+            }
+            for node in &layout.nodes {
+                canvas.rect(node.rect, theme_color(node.color, 0.94));
+                canvas.polyline(
+                    &[
+                        [node.rect.x, node.rect.y],
+                        [node.rect.right(), node.rect.y],
+                        [node.rect.right(), node.rect.bottom()],
+                        [node.rect.x, node.rect.bottom()],
+                    ],
+                    theme_color(node.color, 1.0),
+                    1.0,
+                    true,
+                );
+            }
+        }
+        GoldenChart::Chord(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            for ribbon in &layout.ribbons {
+                canvas.fill_polygon(
+                    &ribbon.polygon,
+                    theme_color(ribbon.color, m.options.opacity),
+                );
+                canvas.polyline(
+                    &ribbon.polygon,
+                    theme_color(ribbon.color, 0.85),
+                    0.8,
+                    true,
+                );
+            }
+            for group in &layout.groups {
+                canvas.fill_polygon(&group.polygon, theme_color(group.color, 0.94));
+                canvas.polyline(&group.polygon, theme_color(group.color, 1.0), 1.0, true);
+            }
+        }
+        GoldenChart::Network(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            for edge in &layout.edges {
+                canvas.polyline(
+                    &[edge.from, edge.to],
+                    [148, 163, 184, 184],
+                    edge.width,
+                    false,
+                );
+            }
+            for node in &layout.nodes {
+                canvas.circle(
+                    node.position,
+                    node.radius,
+                    theme_color(node.color, m.options.opacity),
+                );
+                canvas.circle_outline(
+                    node.position,
+                    node.radius,
+                    theme_color(node.color, 1.0),
+                    1.4,
+                );
+            }
+        }
     }
     canvas.rgba()
 }
@@ -1249,6 +1325,72 @@ fn golden_voronoi() {
         .resolve()
         .unwrap();
     assert_golden("voronoi", render_chart_model(&GoldenChart::Voronoi(model)));
+}
+
+#[test]
+fn golden_sankey() {
+    let nodes = ["Inputs", "Build", "Test", "Ship", "Loss"];
+    let links = [
+        (0, 1, 40.0),
+        (0, 2, 12.0),
+        (1, 2, 18.0),
+        (1, 3, 22.0),
+        (2, 3, 20.0),
+        (2, 4, 8.0),
+    ];
+    let model = sankey(&nodes, &links)
+        .node_padding(14.0)
+        .colors(&[0x4c78a8, 0xf58518, 0x54a24b, 0xe45756, 0x72b7b2])
+        .resolve()
+        .unwrap();
+    assert_golden("sankey", render_chart_model(&GoldenChart::Sankey(model)));
+}
+
+#[test]
+fn golden_chord() {
+    let labels = ["A", "B", "C", "D", "E"];
+    let matrix = vec![
+        vec![0.0, 6.0, 2.0, 0.0, 3.0],
+        vec![4.0, 0.0, 3.0, 1.0, 2.0],
+        vec![1.0, 2.0, 0.0, 4.0, 0.0],
+        vec![0.0, 1.0, 3.0, 0.0, 5.0],
+        vec![2.0, 0.0, 1.0, 3.0, 0.0],
+    ];
+    let model = chord(&labels, &matrix)
+        .pad_angle(0.06)
+        .colors(&[0x4c78a8, 0xf58518, 0x54a24b, 0xe45756, 0x72b7b2])
+        .resolve()
+        .unwrap();
+    assert_golden("chord", render_chart_model(&GoldenChart::Chord(model)));
+}
+
+#[test]
+fn golden_network() {
+    let nodes = [
+        "hub", "alpha", "beta", "gamma", "delta", "epsilon", "zeta",
+    ];
+    let edges = [
+        (0, 1),
+        (0, 2),
+        (0, 3),
+        (1, 4),
+        (2, 5),
+        (3, 6),
+        (4, 5),
+        (5, 6),
+    ];
+    let groups = [0, 1, 1, 2, 1, 2, 2];
+    let sizes = [10.0, 7.0, 8.0, 7.0, 6.0, 6.0, 6.0];
+    let weights = [3.0, 2.0, 2.5, 1.5, 2.0, 2.2, 1.0, 1.8];
+    let model = network(&nodes, &edges)
+        .node_groups(&groups)
+        .node_sizes(&sizes)
+        .edge_weights(&weights)
+        .colors(&[0x4c78a8, 0xf58518, 0x54a24b])
+        .iterations(120)
+        .resolve()
+        .unwrap();
+    assert_golden("network", render_chart_model(&GoldenChart::Network(model)));
 }
 
 #[test]
