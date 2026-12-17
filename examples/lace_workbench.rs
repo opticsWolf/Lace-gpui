@@ -163,14 +163,15 @@ fn tap<V: 'static>(
     move |window, cx| f((), window, cx)
 }
 
-/// A pane's body: window colour, LaceStyle text, scrolls when tall
-/// (wheel only, no scrollbar).
-fn scroll_pane(id: &'static str, style: &LaceStyle) -> Stateful<Div> {
-    pane(style).id(id).overflow_y_scroll()
+/// A pane's body: window colour, LaceStyle text, scrolls when tall with a
+/// LaceStyle scrollbar that shows only while scrolling, over the content.
+fn scroll_pane(id: &'static str, style: &LaceStyle) -> lw::ScrollArea {
+    scroll_pane_bar(id, style, lw::ScrollbarVisibility::Scrolling)
 }
 
-/// Like [`scroll_pane`], plus a LaceStyle scrollbar overlaid on the right
-/// edge; `bar` sets when it shows (always, on hover, only while scrolling).
+/// A pane's body with a LaceStyle scrollbar on the right edge; `bar` sets
+/// when it shows: `Always` (in its own lane), `Hover` or `Scrolling`
+/// (automatic, over the content).
 fn scroll_pane_bar(
     id: &'static str,
     style: &LaceStyle,

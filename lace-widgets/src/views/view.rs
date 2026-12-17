@@ -30,7 +30,8 @@ use gpui_kit::gpui::{
 use super::model::{ItemModel, ModelEvent, NodeId, Value};
 use crate::controls::{
     check_indicator, header_section, item_row_div, radio_indicator, ComboBox, DynamicRange, DynamicSlider,
-    Interaction, LineEdit, Margin, ProgressBar, PushButton, Scrollbar, Slider, Sort, SpinBox, Switch,
+    Interaction, LineEdit, Margin, ProgressBar, PushButton, Scrollbar, ScrollbarVisibility, Slider, Sort, SpinBox, Switch,
+    SCROLLING_LINGER_MS,
 };
 use crate::glyph::{self, Dir};
 use crate::style::rules;
@@ -533,6 +534,9 @@ pub struct ItemView {
     radius: Option<f32>,
     bar_width: Option<f32>,
     overlay: Option<bool>,
+    bar_visibility: ScrollbarVisibility,
+    bar_last: (f32, f32),
+    bar_moved: Option<std::time::Instant>,
     editor_margin: Margin,
     button_margin: Margin,
     id: ElementId,
@@ -583,6 +587,9 @@ impl ItemView {
             radius: None,
             bar_width: None,
             overlay: None,
+            bar_visibility: ScrollbarVisibility::Always,
+            bar_last: (0.0, 0.0),
+            bar_moved: None,
             editor_margin: Margin::all(1.0),
             button_margin: Margin::new(4.0, 2.0, 4.0, 2.0),
             id,
@@ -722,6 +729,14 @@ impl ItemView {
         self
     }
 
+    /// When the scrollbars show: [`ScrollbarVisibility::Always`] (default)
+    /// keeps them in their gutter; `Scrolling` lays them over the content
+    /// only while it moves, taking no space.
+    pub fn scrollbars(mut self, visibility: ScrollbarVisibility) -> Self {
+        self.bar_visibility = visibility;
+        self
+    }
+
     fn bar_extent(&self, style: &LaceStyle) -> f32 {
         self.bar_width.unwrap_or(style.scrollbar_width)
     }
@@ -730,6 +745,9 @@ impl ItemView {
     /// overlays the content, else its full width.
     fn bar_gutter(&self, style: &LaceStyle) -> f32 {
         let extent = self.bar_extent(style);
+        if matches!(self.bar_visibility, ScrollbarVisibility::Scrolling | ScrollbarVisibility::Never) {
+            return 0.0;
+        }
         let overlay = self.overlay.unwrap_or(style.scrollbar_overlay);
         if overlay && style.scrollbar == crate::style::ScrollbarMode::Expanding {
             (style.scrollbar_rest + 2.0).min(extent)
@@ -1801,6 +1819,25 @@ impl Render for ItemView {
 
         let base = self.scroll.0.borrow().base_handle.clone();
         let (off, max) = (base.offset(), base.max_offset());
+        let show_bars = match self.bar_visibility {
+            ScrollbarVisibility::Always | ScrollbarVisibility::Hover => true,
+            ScrollbarVisibility::Never => false,
+            ScrollbarVisibility::Scrolling => {
+                let now = std::time::Instant::now();
+                let cur = (f32::from(off.y), self.hscroll);
+                if cur != self.bar_last {
+                    self.bar_last = cur;
+                    self.bar_moved = Some(now);
+                    let delay = std::time::Duration::from_millis(SCROLLING_LINGER_MS + 20);
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(delay).await;
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    })
+                    .detach();
+                }
+                self.bar_moved.is_some_and(|t| now.duration_since(t).as_millis() < u128::from(SCROLLING_LINGER_MS))
+            }
+        };
         let vbar = Scrollbar::new(
             ElementId::Name(format!("{}-vsb", self.id_name()).into()),
             f64::from(-f32::from(off.y)),
@@ -1816,7 +1853,7 @@ impl Render for ItemView {
                 cx.notify();
             })
         });
-        let hbar = (max_h > 0.5).then(|| {
+        let hbar = (show_bars && max_h > 0.5).then(|| {
             Scrollbar::new(
                 ElementId::Name(format!("{}-hsb", self.id_name()).into()),
                 self.hscroll as f64,
@@ -1855,7 +1892,7 @@ impl Render for ItemView {
             .min_h_0()
             .flex()
             .child(div().flex_1().min_w_0().h_full().child(list))
-            .when(self.needs_vbar(), |d| d.child(vbar))
+            .when(show_bars && self.needs_vbar(), |d| d.child(vbar))
             .child(
                 canvas(
                     move |b, window, cx| {

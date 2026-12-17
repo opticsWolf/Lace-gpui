@@ -33,7 +33,7 @@ pub use margin::Margin;
 pub use menu::{entry_at, Activation, Check, Menu, MenuAction, MenuEntry, MenuNav, MenuWidget};
 pub use nav::{Breadcrumb, Pagination, Stepper};
 pub use range::{round_rect, Dial, DynamicRange, DynamicSlider, ProgressBar, Slider, Ticks};
-pub use scroll_area::{ScrollArea, ScrollbarVisibility};
+pub use scroll_area::{ScrollArea, ScrollbarVisibility, SCROLLING_LINGER_MS};
 pub use status::{Alert, Avatar, Badge, Link, ProgressRing, Separator, Skeleton, Spinner, Tag};
 pub use toggle::{nth_id, Rating, Segmented, Switch};
 pub use crate::style::tones::Tone;

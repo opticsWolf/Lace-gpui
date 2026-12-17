@@ -349,8 +349,9 @@ pub fn scrollbar(style: &LaceStyle, s: State, on_handle: bool) -> ScrollbarColor
     };
     // A semi-transparent track, so the content shows through an overlaid
     // bar; a touch stronger while the bar is expanded.
-    let [r, g, b, _] = p::mix(pal.window, pal.text, 0.22);
-    ScrollbarColors { track: Some([r, g, b, if expanded { 0xD0 } else { 0x90 }]), handle }
+    // Tinted a little toward the accent so it sits in the theme's tone.
+    let [r, g, b, _] = p::mix(p::mix(pal.window, pal.text, 0.20), pal.accent, 0.18);
+    ScrollbarColors { track: Some([r, g, b, if expanded { 0xBB } else { 0x81 }]), handle }
 }
 
 /// A scrollbar step arrow; `at_end` when the bar cannot scroll that way.
