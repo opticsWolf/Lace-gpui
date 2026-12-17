@@ -64,12 +64,13 @@ pub use charts::{
     Surface3DChart, Surface3DLayout, Surface3DModel, ThresholdMethod, TilingMethod, Treemap,
     TreemapCell, TreemapLayout, TreemapModel, TreemapNode, TreeBuilder, TreeLabelAnchor,
     TreeLayoutResult, TreeLinkLayout, TreeModel, TreeNodeLayout, TreeOrientation, ViolinChart,
-    ViolinLayout, ViolinLayoutEntry, ViolinModel, ViolinSide,
+    ViolinLayout, ViolinLayoutEntry, ViolinModel, ViolinSide, VoronoiCellLayout, VoronoiChart,
+    VoronoiLayout, VoronoiModel, VoronoiPointLayout,
 };
 pub use charts::{
     area, bar, boxplot, contour, dendrogram, density_contour, donut, heatmap, hexbin, histogram,
     icicle, isoline, layout_facets, line, line_xy, mesh_plot, pack, pie, polar, radar, ridgeline,
-    scatter, sunburst, surface3d, tree, treemap, violin,
+    scatter, sunburst, surface3d, tree, treemap, violin, voronoi,
 };
 pub use crate::d3::contour::KernelType;
 pub use annotations::{

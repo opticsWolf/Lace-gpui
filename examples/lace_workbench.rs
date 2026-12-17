@@ -2504,6 +2504,32 @@ impl Charts {
             .build(cx)
             .expect("tree demo data is valid");
 
+        let voronoi_x: Vec<f64> = (0..18)
+            .map(|index| {
+                let t = f64::from(index);
+                (t * 0.9).sin() + 0.35 * (t * 2.1).cos()
+            })
+            .collect();
+        let voronoi_y: Vec<f64> = (0..18)
+            .map(|index| {
+                let t = f64::from(index);
+                (t * 1.3).cos() + 0.3 * (t * 0.7).sin()
+            })
+            .collect();
+        let voronoi_values: Vec<f64> = (0..18)
+            .map(|index| {
+                let t = f64::from(index) / 17.0;
+                0.5 + 0.5 * (t * 9.0).sin()
+            })
+            .collect();
+        let voronoi_chart = chart_px::voronoi(&voronoi_x, &voronoi_y)
+            .values(&voronoi_values)
+            .show_delaunay(true)
+            .color_scale(chart_px::ColorScale::Viridis)
+            .title("Voronoi · clipped tessellation + Delaunay edges")
+            .build(cx)
+            .expect("voronoi demo data is valid");
+
         let radar_chart = chart_px::radar(
             &["Bass", "Low mid", "Mid", "High mid", "Treble"],
             &[0.9, 0.75, 0.6, 0.72, 0.85],
@@ -2541,6 +2567,7 @@ impl Charts {
                 ("Icicle · rectangular partition".to_string(), icicle_chart),
                 ("Pack · nested circles".to_string(), pack_chart),
                 ("Dendrogram · cluster tree".to_string(), tree_chart),
+                ("Voronoi · clipped tessellation".to_string(), voronoi_chart),
             ],
         }
     }
@@ -2559,7 +2586,8 @@ fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
         | ChartModel::Sunburst(_)
         | ChartModel::Icicle(_)
         | ChartModel::Pack(_)
-        | ChartModel::Tree(_) => "hover for details",
+        | ChartModel::Tree(_)
+        | ChartModel::Voronoi(_) => "hover for details",
         ChartModel::Line(_) => "drag to pan · Ctrl+wheel to zoom · hover tooltip",
         _ => "drag to pan · Ctrl+wheel to zoom · hover tooltip · click + arrows/0",
     }

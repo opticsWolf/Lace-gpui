@@ -14,7 +14,7 @@ use super::{
     ContourModel, DensityContourModel, FacetModel, FrameLayout, HeatmapModel, HexbinModel,
     HistogramModel, IcicleModel, IsolineModel, LineLayout, LineModel, PackModel, PieModel,
     PolarModel, PxStyle, Rect, RidgelineModel, ScatterModel, SunburstModel, Tooltip,
-    TreeLabelAnchor, TreeModel, TreemapModel, ViolinModel, apply_viewport, hex_hsla,
+    TreeLabelAnchor, TreeModel, TreemapModel, ViolinModel, VoronoiModel, apply_viewport, hex_hsla,
 };
 use lace_viz::px::{Rgb, layout_facets};
 
@@ -785,8 +785,51 @@ fn paint_model(
         ChartModel::Icicle(model) => paint_icicle(model, painter, canvas, hover),
         ChartModel::Pack(model) => paint_pack(model, painter, canvas, hover),
         ChartModel::Tree(model) => paint_tree(model, painter, canvas, hover),
+        ChartModel::Voronoi(model) => paint_voronoi(model, painter, canvas, hover),
         ChartModel::Mesh(_) | ChartModel::Surface3D(_) => None,
     }
+}
+
+fn paint_voronoi(
+    model: &VoronoiModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    painter.grid(&layout.frame, model.options.show_grid);
+    let border = resolve_color(Some(0x334155), 0, painter.style, 0.9);
+    for cell in &layout.cells {
+        painter.fill_polygon(
+            &cell.polygon,
+            rgb_hsla(cell.color, model.options.opacity),
+        );
+        painter.polyline(&cell.polygon, border, 1.0, true);
+    }
+    let edge_color = resolve_color(Some(0x0f172a), 0, painter.style, 0.55);
+    for edge in &layout.delaunay_edges {
+        painter.polyline(edge, edge_color, 1.0, false);
+    }
+    if layout.show_points {
+        let fill = hex_hsla(layout.point_color, 0.95);
+        let ring = resolve_color(Some(0xffffff), 0, painter.style, 0.95);
+        for point in &layout.points {
+            painter.stroke_circle(point.position, 4.2, ring, 1.0);
+            painter.circle(point.position, 3.2, fill);
+        }
+    }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    painter.chrome(
+        &layout.frame,
+        layout.colorbar.as_ref(),
+        &[],
+        model.options.title.as_deref(),
+        model.options.x_label.as_deref(),
+        model.options.y_label.as_deref(),
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
 }
 
 fn paint_sunburst(

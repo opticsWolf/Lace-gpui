@@ -20,6 +20,7 @@ mod ridgeline;
 mod scatter;
 mod treemap;
 mod violin;
+mod voronoi;
 
 pub use area::{
     AreaChart, AreaLayout, AreaLayer, AreaMode, AreaModel, Curve, area,
@@ -81,3 +82,6 @@ pub use treemap::{
     TilingMethod, Treemap, TreemapCell, TreemapLayout, TreemapModel, TreemapNode, treemap,
 };
 pub use violin::{ViolinChart, ViolinLayout, ViolinLayoutEntry, ViolinModel, ViolinSide, violin};
+pub use voronoi::{
+    VoronoiCellLayout, VoronoiChart, VoronoiLayout, VoronoiModel, VoronoiPointLayout, voronoi,
+};

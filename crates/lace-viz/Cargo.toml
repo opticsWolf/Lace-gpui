@@ -20,6 +20,7 @@ wgpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster"]
 [dependencies]
 thiserror = "2"
 smallvec = { version = "1.6", features = ["union", "const_new"] }
+delaunator = "1"
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
 # Only for `scene3d::gpu`: the same wgpu generation GPUI resolves (31.0.1),
 # `bytemuck` for the prepared attribute slices, and a blocking executor for the

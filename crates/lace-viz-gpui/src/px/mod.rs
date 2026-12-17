@@ -152,6 +152,8 @@ pub enum ChartModel {
     Pack(PackModel),
     /// Tidy tree or dendrogram.
     Tree(TreeModel),
+    /// Clipped Voronoi/Delaunay tessellation.
+    Voronoi(VoronoiModel),
 }
 
 impl ChartModel {
@@ -180,6 +182,7 @@ impl ChartModel {
             Self::Icicle(model) => model.options.size,
             Self::Pack(model) => model.options.size,
             Self::Tree(model) => model.options.size,
+            Self::Voronoi(model) => model.options.size,
         }
     }
 
@@ -208,6 +211,7 @@ impl ChartModel {
             Self::Icicle(model) => Some(&model.options),
             Self::Pack(model) => Some(&model.options),
             Self::Tree(model) => Some(&model.options),
+            Self::Voronoi(model) => Some(&model.options),
         }
     }
 }
@@ -328,6 +332,12 @@ fn model_domains(model: &ChartModel) -> Option<DomainInfo> {
             x_scale: ScaleType::Linear,
             y_scale: ScaleType::Linear,
         }),
+        ChartModel::Voronoi(m) => Some(DomainInfo {
+            x: m.x_domain,
+            y: m.y_domain,
+            x_scale: ScaleType::Linear,
+            y_scale: ScaleType::Linear,
+        }),
     }
 }
 
@@ -385,6 +395,7 @@ pub(crate) fn apply_viewport(model: &ChartModel, x: [f64; 2], y: [f64; 2]) -> Ch
         ChartModel::Ridgeline(m) => ChartModel::Ridgeline(m.with_viewport(x, y)),
         ChartModel::Hexbin(m) => ChartModel::Hexbin(m.with_viewport(x, y)),
         ChartModel::DensityContour(m) => ChartModel::DensityContour(m.with_viewport(x, y)),
+        ChartModel::Voronoi(m) => ChartModel::Voronoi(m.with_viewport(x, y)),
         other => other.clone(),
     }
 }
@@ -536,6 +547,12 @@ impl BuildChart for PackBuilder {
 impl BuildChart for TreeBuilder {
     fn into_chart_model(self) -> Result<ChartModel, ChartError> {
         Ok(ChartModel::Tree(self.resolve()?))
+    }
+}
+
+impl BuildChart for VoronoiChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Voronoi(self.resolve()?))
     }
 }
 

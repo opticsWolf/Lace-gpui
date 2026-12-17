@@ -34,6 +34,8 @@ crates/lace-viz/src/d3/scale/        <- crates/gpui-d3rs/src/scale/  (linear, lo
 crates/lace-viz/src/d3/time/         <- crates/gpui-d3rs/src/time/
 crates/lace-viz/src/d3/contour/      <- crates/gpui-d3rs/src/contour/
 crates/lace-viz/src/d3/hexbin.rs     <- crates/gpui-d3rs/src/hexbin/mod.rs
+crates/lace-viz/src/d3/delaunay.rs   <- crates/gpui-d3rs/src/delaunay/ (local wrapper over
+                                                                       delaunator; see below)
 crates/lace-viz/src/d3/hierarchy/    <- crates/gpui-d3rs/src/hierarchy/ (mod.rs, tree.rs,
                                                                          layouts.rs)
 crates/lace-viz/src/d3/contour/point.rs
@@ -155,10 +157,15 @@ The copies include the following local adjustments.
   plus `scene3d::Camera` for the existing `SceneView` presenters rather than
   a separate renderer. Pie rounded corners and upstream's SVG/accessibility
   exporters are not ported; upstream `express` families that need unvendored
-  `delaunay`/flow helpers were left out. Partition layout weights are computed
+  flow helpers were left out. Partition layout weights are computed
   locally with a prefix sweep instead of upstream's `d3rs::array` bisector, and
   the private recursive partition helper takes its rectangle as a tuple to
-  satisfy Clippy's argument count lint.
+  satisfy Clippy's argument count lint;
+- the Voronoi helper in `d3/delaunay.rs` keeps upstream's checked
+  `try_new`/`try_voronoi` shape but delegates triangulation to the crates.io
+  `delaunator` crate (ISC, same kernel as upstream's `math-delaunay` wrapper)
+  and clips each Voronoi cell directly with perpendicular-bisector half-planes,
+  so no `math-delaunay`/`util::scratch` dependency is needed.
 
 The copied algorithms retain their upstream behaviour and unit tests. The
 scale tests use upstream's test-only `approx` dependency.

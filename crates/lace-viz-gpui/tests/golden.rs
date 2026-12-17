@@ -20,9 +20,9 @@ use lace_viz::px::{
     DensityContourModel, FrameLayout, HeatmapModel, HexbinModel, HierarchyInputNode,
     HistogramModel, IcicleModel, IsolineModel, LineModel, PackModel, PieModel, PolarModel, Rect,
     RidgelineModel, ScaleType, ScatterModel, SunburstModel, TreeModel, TreemapModel, TreemapNode,
-    ViolinModel, area, bar, boxplot, contour, dendrogram, density_contour, hexbin, histogram,
-    heatmap, icicle, isoline, layout_facets, line, mesh_plot, pack, pie, radar, ridgeline,
-    scatter, sunburst, surface3d, treemap, violin,
+    ViolinModel, VoronoiModel, area, bar, boxplot, contour, dendrogram, density_contour, hexbin,
+    histogram, heatmap, icicle, isoline, layout_facets, line, mesh_plot, pack, pie, radar,
+    ridgeline, scatter, sunburst, surface3d, treemap, violin, voronoi,
 };
 use lace_viz::scene3d::render as render_scene;
 
@@ -48,6 +48,7 @@ enum GoldenChart {
     Icicle(IcicleModel),
     Pack(PackModel),
     Tree(TreeModel),
+    Voronoi(VoronoiModel),
 }
 
 struct GoldenFacet {
@@ -669,6 +670,25 @@ fn render_chart_model(model: &GoldenChart) -> Vec<u8> {
                 canvas.circle_outline(node.position, node.radius, base, 1.4);
             }
         }
+        GoldenChart::Voronoi(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            draw_frame(&mut canvas, &layout.frame, m.options.show_grid);
+            for cell in &layout.cells {
+                canvas.fill_polygon(&cell.polygon, rgb_color(cell.color, m.options.opacity));
+                canvas.polyline(&cell.polygon, [51, 65, 85, 230], 1.0, true);
+            }
+            for edge in &layout.delaunay_edges {
+                canvas.polyline(edge, [15, 23, 42, 140], 1.0, false);
+            }
+            if layout.show_points {
+                let fill = theme_color(layout.point_color, 0.95);
+                for point in &layout.points {
+                    canvas.circle(point.position, 4.2, [245, 245, 245, 242]);
+                    canvas.circle(point.position, 3.2, fill);
+                }
+            }
+            draw_colorbar(&mut canvas, layout.colorbar.as_ref());
+        }
     }
     canvas.rgba()
 }
@@ -1200,6 +1220,35 @@ fn golden_tree_dendrogram() {
         .resolve()
         .unwrap();
     assert_golden("tree_dendrogram", render_chart_model(&GoldenChart::Tree(model)));
+}
+
+#[test]
+fn golden_voronoi() {
+    let x: Vec<f64> = (0..18)
+        .map(|index| {
+            let t = f64::from(index);
+            (t * 0.9).sin() + 0.35 * (t * 2.1).cos()
+        })
+        .collect();
+    let y: Vec<f64> = (0..18)
+        .map(|index| {
+            let t = f64::from(index);
+            (t * 1.3).cos() + 0.3 * (t * 0.7).sin()
+        })
+        .collect();
+    let values: Vec<f64> = (0..18)
+        .map(|index| {
+            let t = f64::from(index) / 17.0;
+            0.5 + 0.5 * (t * 9.0).sin()
+        })
+        .collect();
+    let model = voronoi(&x, &y)
+        .values(&values)
+        .show_delaunay(true)
+        .color_scale(ColorScale::Viridis)
+        .resolve()
+        .unwrap();
+    assert_golden("voronoi", render_chart_model(&GoldenChart::Voronoi(model)));
 }
 
 #[test]
