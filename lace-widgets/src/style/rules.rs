@@ -316,7 +316,7 @@ pub fn ticks(style: &LaceStyle, s: State) -> Rgba {
 // ---------------------------------------------------------------------------
 
 /// Handle thickness of an `expanding` bar at rest, px.
-pub const EXPANDING_REST: f32 = 4.0;
+pub const EXPANDING_REST: f32 = 2.0;
 
 /// Scrollbar colours: the track (only while expanded) and the handle.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -337,9 +337,10 @@ pub fn scrollbar(style: &LaceStyle, s: State, on_handle: bool) -> ScrollbarColor
     let handle = if s.disabled {
         p::mix(pal.window, pal.text, 0.16)
     } else {
-        let rest = p::legible(style, s, p::mix(pal.window, pal.text, 0.32), style.ui_ratio(), None);
+        // Low contrast at rest (a quiet hint), clearer on the handle.
+        let rest = p::mix(pal.window, pal.text, 0.22);
         if s.pressed && on_handle {
-            p::mix(rest, pal.text, 0.45)
+            p::mix(rest, pal.text, 0.40)
         } else if s.hovered && on_handle {
             p::mix(rest, pal.text, 0.25)
         } else {

@@ -59,7 +59,7 @@ pub use charts::{
     LineLayout, LineModel, LineSeriesData, LineSeriesLayout, MeshLayout, MeshModel, MeshPlotChart,
     NetworkChart, NetworkEdgeLayout, NetworkLayout, NetworkModel, NetworkNodeLayout, PackBuilder,
     PackCircleLayout, PackLayoutResult, PackModel, PieChart, PieLayout, PieModel, PieSliceLayout,
-    Plot3DChart, Plot3DKind, Plot3DLayout, Plot3DModel, Plot3DSeries, PolarAxisLabel,
+    Plot3DChart, Plot3DKind, Plot3DLayout, Plot3DModel, Plot3DPick, Plot3DPoint, Plot3DSeries, project_point, PolarAxisLabel,
     PolarChart, PolarLayout, PolarModel, PolarPointLayout, PolarRingLayout, PolarSeries,
     PolarSeriesLayout, RidgelineChart, RidgelineEntry, RidgelineLayout,
     RidgelineModel, SankeyChart, SankeyLayout, SankeyLinkColor, SankeyLinkLayout, SankeyModel,

@@ -139,6 +139,52 @@ pub struct Plot3DModel {
     pub z_label: Option<String>,
     /// Shared builder options.
     pub options: CommonOptions,
+    /// Every data point, in world (= data) coordinates, for hover picking.
+    pub points: Vec<Plot3DPoint>,
+}
+
+/// One data point of a 3D line/scatter chart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plot3DPoint {
+    /// Position in data / world coordinates.
+    pub position: [f64; 3],
+    /// Series index (into `series_labels`).
+    pub series: usize,
+    /// Index of the point within its series.
+    pub index: usize,
+}
+
+/// The data point nearest the pointer, as found by [`Plot3DModel::pick`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plot3DPick {
+    /// The picked point.
+    pub point: Plot3DPoint,
+    /// Its projected position in the viewport, px from the top-left.
+    pub screen: [f32; 2],
+    /// Distance from the pointer, px.
+    pub distance: f32,
+}
+
+/// Projects `position` through `camera` into a `width` x `height` viewport
+/// (px from the top-left), or `None` when it is behind the camera.
+pub fn project_point(camera: &Camera, position: [f64; 3], width: f32, height: f32) -> Option<[f32; 2]> {
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let origin = camera.target;
+    let m = camera.view_projection_relative_to(origin, width / height);
+    let p = [
+        (position[0] - origin[0]) as f32,
+        (position[1] - origin[1]) as f32,
+        (position[2] - origin[2]) as f32,
+    ];
+    let clip = |row: usize| m[row] * p[0] + m[4 + row] * p[1] + m[8 + row] * p[2] + m[12 + row];
+    let w = clip(3);
+    if w <= 1e-6 {
+        return None;
+    }
+    let (x, y) = (clip(0) / w, clip(1) / w);
+    Some([(x * 0.5 + 0.5) * width, (0.5 - y * 0.5) * height])
 }
 
 /// Pure layout result of a 3D line/scatter chart.
@@ -161,6 +207,31 @@ pub struct Plot3DLayout {
 }
 
 impl Plot3DModel {
+    /// The data point whose projection lies nearest `cursor` (px within a
+    /// `width` x `height` viewport seen through `camera`), if one is within
+    /// `radius` px.
+    pub fn pick(&self, camera: &Camera, width: f32, height: f32, cursor: [f32; 2], radius: f32) -> Option<Plot3DPick> {
+        let mut best: Option<Plot3DPick> = None;
+        for point in &self.points {
+            let Some(screen) = project_point(camera, point.position, width, height) else {
+                continue;
+            };
+            let distance = ((screen[0] - cursor[0]).powi(2) + (screen[1] - cursor[1]).powi(2)).sqrt();
+            if distance <= radius && best.is_none_or(|b| distance < b.distance) {
+                best = Some(Plot3DPick { point: *point, screen, distance });
+            }
+        }
+        best
+    }
+
+    /// Tooltip lines for a picked point: series label and x, y, z.
+    pub fn tooltip_lines(&self, point: &Plot3DPoint) -> Vec<String> {
+        let label = self.series_labels.get(point.series).cloned().unwrap_or_default();
+        let [x, y, z] = point.position;
+        let z_name = self.z_label.clone().unwrap_or_else(|| "z".to_string());
+        vec![label, format!("x: {x:.3}"), format!("y: {y:.3}"), format!("{z_name}: {z:.3}")]
+    }
+
     /// Validates the scene and camera for presentation.
     pub fn layout(&self) -> Result<Plot3DLayout, ChartError> {
         self.camera
@@ -639,7 +710,21 @@ impl Plot3DChart {
                     .unwrap_or_else(|| format!("Series {}", index + 1)),
             );
         }
+        let mut points = Vec::with_capacity(datum_count);
+        for (series_index, series) in std::iter::once(&self.primary)
+            .chain(self.extra_series.iter())
+            .enumerate()
+        {
+            for index in 0..series.x.len() {
+                points.push(Plot3DPoint {
+                    position: [series.x[index], series.y[index], series.z[index]],
+                    series: series_index,
+                    index,
+                });
+            }
+        }
         let model = Plot3DModel {
+            points,
             scene,
             camera,
             kind: self.kind,
@@ -719,6 +804,20 @@ mod tests {
             z.push(t * 2.0 - 1.0);
         }
         (x, y, z)
+    }
+
+    #[test]
+    fn pick_finds_the_point_under_the_cursor() {
+        let (x, y, z) = helix(32);
+        let model = scatter3d(&x, &y, &z).resolve().unwrap();
+        let (w, h) = (400.0, 300.0);
+        let target = model.points[7];
+        let screen = project_point(&model.camera, target.position, w, h).unwrap();
+        let pick = model.pick(&model.camera, w, h, screen, 6.0).unwrap();
+        assert_eq!(pick.point.index, 7);
+        assert!(pick.distance < 0.5);
+        assert!(model.pick(&model.camera, w, h, [-500.0, -500.0], 6.0).is_none());
+        assert_eq!(model.tooltip_lines(&target).len(), 4);
     }
 
     #[test]

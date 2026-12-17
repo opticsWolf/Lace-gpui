@@ -11,7 +11,7 @@ use gpui_kit::gpui::{
 
 use super::interaction::{child_id, Interaction};
 use super::range::round_rect;
-use crate::glyph::{self, Dir};
+use crate::glyph;
 use crate::style::rules::{self, SPLITTER_WIDTH};
 use crate::style::{hsla, ActiveStyle, LaceStyle, ScrollbarMode, State};
 
@@ -346,6 +346,9 @@ impl BarUi {
     }
 }
 
+/// Track thickness of a scrollbar, px (constant; the handle grows inside it).
+const TRACK_THICKNESS: f32 = 6.0;
+
 type Scroll = Rc<dyn Fn(f64, &mut Window, &mut App)>;
 
 /// A `QScrollBar`: `value` in `0..=max`, `page` the visible span. `thin`
@@ -464,8 +467,11 @@ impl RenderOnce for Scrollbar {
                 let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
                 let thick_full = if vertical { w } else { h };
                 let along = if vertical { h } else { w };
-                let btn = if buttons { thick_full } else { 0.0 };
-                let length = (along - 2.0 * btn).max(0.0);
+                // The track keeps one thickness and the same inset on all
+                // four sides of the lane; only the handle inside it grows.
+                let track_t = TRACK_THICKNESS.min(thick_full - 2.0).max(1.0);
+                let m = ((thick_full - track_t) * 0.5).max(0.0);
+                let length = (along - 2.0 * m).max(0.0);
                 let handle_len = if max <= 0.0 {
                     length
                 } else {
@@ -474,36 +480,23 @@ impl RenderOnce for Scrollbar {
                 let travel = (length - handle_len).max(0.0);
                 let pos = if max <= 0.0 { 0.0 } else { travel * (value / max).clamp(0.0, 1.0) as f32 };
                 let colors = rules::scrollbar(&style, s, on_handle);
-                // Keep the track and thumb on the lane's centreline as the
-                // expanding bar grows from its rest width.
-                let slim = thick_full.min(rest + 2.0);
-                let thick = slim + (thick_full - slim) * grow;
-                let expanded = buttons && grow > 0.6;
-                let off = (thick_full - thick) * 0.5;
-                // The track grows with the bar and the thumb is inset equally.
                 if let Some(track) = colors.track {
-                    let tb = if vertical { rect(x0 + off, y0, thick, h) } else { rect(x0, y0 + off, w, thick) };
-                    round_rect(window, tb, thick * 0.5, hsla(track), None);
+                    let tb = if vertical {
+                        rect(x0 + m, y0 + m, track_t, length)
+                    } else {
+                        rect(x0 + m, y0 + m, length, track_t)
+                    };
+                    round_rect(window, tb, track_t * 0.5, hsla(track), None);
                 }
-                if expanded {
-                    let pal = style.pal(s);
-                    for (i, dir, at_end) in [(0, if vertical { Dir::Up } else { Dir::Left }, value <= 0.0), (1, if vertical { Dir::Down } else { Dir::Right }, value >= max)] {
-                        let r = if vertical {
-                            rect(x0, if i == 0 { y0 } else { y0 + h - btn }, w, btn)
-                        } else {
-                            rect(if i == 0 { x0 } else { x0 + w - btn }, y0, btn, h)
-                        };
-                        let (_, ink) = rules::scroll_step(&style, s, false, at_end);
-                        let _ = pal;
-                        glyph::paint_triangle(window, r, dir, hsla(ink), btn * 0.5 + 2.0);
-                    }
-                }
-                let pad: f32 = if thick >= 7.0 { 2.0 } else { 1.0 };
-                let cross_pad = pad.min((thick - 1.0).max(0.0) * 0.5);
-                let thumb_width = thick - 2.0 * cross_pad;
+                // The handle rests slim on the track's centreline and grows
+                // evenly to both sides when hovered or dragged.
+                let active_t = (track_t - 2.0).max(1.0);
+                let rest_t = rest.min(active_t);
+                let thumb_width = rest_t + (active_t - rest_t) * grow;
+                let cross = (thick_full - thumb_width) * 0.5;
+                let pad = 1.0_f32;
                 let thumb_length = handle_len - 2.0 * pad;
-                let cross = off + cross_pad;
-                let start = btn + pos + pad;
+                let start = m + pos + pad;
                 if max > 0.0 && thumb_length > 0.0 {
                     let thumb = if vertical {
                         rect(x0 + cross, y0 + start, thumb_width, thumb_length)
@@ -515,9 +508,9 @@ impl RenderOnce for Scrollbar {
 
                 // Pointer: handle hover, drag, page clicks, step buttons.
                 let full_handle = if vertical {
-                    rect(x0, y0 + btn + pos, w, handle_len)
+                    rect(x0, y0 + m + pos, w, handle_len)
                 } else {
-                    rect(x0 + btn + pos, y0, handle_len, h)
+                    rect(x0 + m + pos, y0, handle_len, h)
                 };
                 let hover = state.clone();
                 window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
@@ -547,11 +540,7 @@ impl RenderOnce for Scrollbar {
                             u.drag = Some((at, value));
                             cx.notify();
                         });
-                    } else if btn > 0.0 && at < origin + btn {
-                        f_down((value - page / 10.0).max(0.0), window, cx);
-                    } else if btn > 0.0 && at > origin + along - btn {
-                        f_down((value + page / 10.0).min(max), window, cx);
-                    } else if at < origin + btn + pos {
+                    } else if at < origin + m + pos {
                         f_down((value - page).max(0.0), window, cx);
                     } else {
                         f_down((value + page).min(max), window, cx);

@@ -77,7 +77,7 @@ pub use pie::{
     PieChart, PieLayout, PieModel, PieSliceLayout, donut, pie,
 };
 pub use plot3d::{
-    Plot3DChart, Plot3DKind, Plot3DLayout, Plot3DModel, Plot3DSeries, line3d, scatter3d,
+    Plot3DChart, Plot3DKind, Plot3DLayout, Plot3DModel, Plot3DPick, Plot3DPoint, Plot3DSeries, line3d, project_point, scatter3d,
 };
 pub use polar::{
     PolarAxisLabel, PolarChart, PolarLayout, PolarModel, PolarPointLayout, PolarRingLayout,

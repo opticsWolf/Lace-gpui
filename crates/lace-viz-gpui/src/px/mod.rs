@@ -22,6 +22,7 @@ pub use lace_viz::px::*;
 
 use gpui_kit::component::theme::{ActiveTheme, Theme};
 use gpui_kit::gpui::InteractiveElement as _;
+use gpui_kit::gpui::StatefulInteractiveElement as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Hsla, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Render, Rgba,
@@ -710,6 +711,10 @@ pub struct ChartView {
     pub(super) last_plot: Rect,
     drag: Option<Point<Pixels>>,
     orbit_drag: Option<Point<Pixels>>,
+    /// Laid-out bounds of the embedded 3D view, for hover picking.
+    scene_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<Pixels>>>>,
+    /// 3D line/scatter point under the pointer.
+    scene_pick: Option<lace_viz::px::Plot3DPick>,
     focus: FocusHandle,
     _theme_subscription: gpui_kit::Subscription,
 }
@@ -790,6 +795,8 @@ impl ChartView {
             },
             drag: None,
             orbit_drag: None,
+            scene_bounds: std::rc::Rc::default(),
+            scene_pick: None,
             focus: cx.focus_handle(),
             _theme_subscription: theme_subscription,
         }
@@ -911,6 +918,28 @@ impl ChartView {
             cx.notify();
         }
         self.drag = None;
+    }
+
+    /// Picks the 3D line/scatter point nearest the pointer.
+    fn pick_3d(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let ChartModel::Plot3D(model) = &self.model else {
+            return;
+        };
+        let (Some(bounds), Some(view)) = (self.scene_bounds.get(), &self.scene_view) else {
+            return;
+        };
+        let camera = view.read(cx).camera();
+        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let cursor = [
+            f32::from(position.x - bounds.origin.x),
+            f32::from(position.y - bounds.origin.y),
+        ];
+        let inside = cursor[0] >= 0.0 && cursor[1] >= 0.0 && cursor[0] <= w && cursor[1] <= h;
+        let pick = if inside { model.pick(&camera, w, h, cursor, 12.0) } else { None };
+        if pick != self.scene_pick {
+            self.scene_pick = pick;
+            cx.notify();
+        }
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -1081,8 +1110,10 @@ impl Render for ChartView {
                 )
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                     let Some(last) = this.orbit_drag else {
+                        this.pick_3d(event.position, cx);
                         return;
                     };
+                    this.scene_pick = None;
                     this.orbit_drag = Some(event.position);
                     let dx = f32::from(event.position.x - last.x);
                     let dy = f32::from(event.position.y - last.y);
@@ -1107,6 +1138,7 @@ impl Render for ChartView {
                     if let Some(view) = &this.scene_view {
                         view.update(cx, |view, _| view.dolly(factor));
                     }
+                    this.scene_pick = None;
                     cx.notify();
                 }))
                 .on_pinch(cx.listener(|this, event: &gpui_kit::PinchEvent, _, cx| {
@@ -1141,9 +1173,60 @@ impl Render for ChartView {
                         .child(SharedString::from(title)),
                 );
             }
-            return container
-                .child(div().flex_1().min_h_0().w_full().child(view))
-                .into_any_element();
+            let bounds_cell = self.scene_bounds.clone();
+            let mut stage = div()
+                .id(("px-scene", cx.entity_id()))
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if !*hovered && this.scene_pick.take().is_some() {
+                        cx.notify();
+                    }
+                }))
+                .child(view)
+                .child(
+                    gpui_kit::gpui::canvas(
+                        move |bounds, _, _| bounds_cell.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                );
+            if let (Some(pick), ChartModel::Plot3D(model)) = (self.scene_pick, &self.model) {
+                let [sx, sy] = pick.screen;
+                let mut tip = div()
+                    .absolute()
+                    .left(px(sx + 12.0))
+                    .top(px(sy + 12.0))
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(theme_style.tooltip_border)
+                    .bg(theme_style.tooltip_bg)
+                    .text_color(theme_style.tooltip_text)
+                    .text_size(px(11.0))
+                    .flex()
+                    .flex_col();
+                for line in model.tooltip_lines(&pick.point) {
+                    tip = tip.child(SharedString::from(line));
+                }
+                stage = stage
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(sx - 5.0))
+                            .top(px(sy - 5.0))
+                            .size(px(10.0))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(theme_style.tooltip_text),
+                    )
+                    .child(tip);
+            }
+            return container.child(stage).into_any_element();
         }
         let view = cx.entity();
         let mut container = div()
