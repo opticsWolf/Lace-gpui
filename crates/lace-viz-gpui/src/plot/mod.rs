@@ -843,11 +843,10 @@ impl Render for LinePlot {
                 if !this.interactive {
                     return;
                 }
-                // Plain wheel scrolls the enclosing pane; Ctrl+wheel zooms.
+                // The wheel zooms the plot and is consumed here, so the
+                // enclosing scroll pane does not move while hovering.
                 let delta = event.delta.pixel_delta(gpui_kit::px(40.0));
-                if !event.modifiers.control {
-                    return;
-                }
+                cx.stop_propagation();
                 let steps = f32::from(delta.y) / 40.0;
                 let factor = wheel_factor.powf(f64::from(steps));
                 this.zoom_at(factor, Some(event.position));

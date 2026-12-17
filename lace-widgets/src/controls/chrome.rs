@@ -483,7 +483,7 @@ impl RenderOnce for Scrollbar {
                 // The track grows with the bar and the thumb is inset equally.
                 if let Some(track) = colors.track {
                     let tb = if vertical { rect(x0 + off, y0, thick, h) } else { rect(x0, y0 + off, w, thick) };
-                    round_rect(window, tb, 0.0, hsla(track), None);
+                    round_rect(window, tb, thick * 0.5, hsla(track), None);
                 }
                 if expanded {
                     let pal = style.pal(s);

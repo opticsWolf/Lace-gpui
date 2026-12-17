@@ -585,11 +585,12 @@ impl ChartInteraction {
 
 /// Returns the zoom factor for a wheel event, only when Ctrl is held.
 ///
-/// A plain wheel scrolls the enclosing pane; Ctrl+wheel zooms the chart.
+/// The wheel zooms the chart under the pointer (the chart consumes the
+/// event, so the enclosing pane does not scroll).
 /// Returns `None` when the configuration disables wheel zoom, Ctrl is not
 /// held, or the delta is not finite.
-pub fn wheel_zoom_factor(config: &InteractiveConfig, delta_y: f32, ctrl: bool) -> Option<f64> {
-    if !config.enable_wheel_zoom || !ctrl || !delta_y.is_finite() || delta_y == 0.0 {
+pub fn wheel_zoom_factor(config: &InteractiveConfig, delta_y: f32) -> Option<f64> {
+    if !config.enable_wheel_zoom || !delta_y.is_finite() || delta_y == 0.0 {
         return None;
     }
     let factor = config.wheel_factor.powf(-f64::from(delta_y / 40.0));
@@ -701,8 +702,8 @@ mod tests {
     #[test]
     fn wheel_zoom_requires_ctrl_and_pinch_scales() {
         let config = InteractiveConfig::default();
-        assert!(wheel_zoom_factor(&config, 40.0, false).is_none());
-        let factor = wheel_zoom_factor(&config, 40.0, true).unwrap();
+        assert!(wheel_zoom_factor(&config, 0.0).is_none());
+        let factor = wheel_zoom_factor(&config, 40.0).unwrap();
         assert!(factor < 1.0);
         let mut state = ChartInteraction::new(0.0, 100.0, 0.0, 10.0).with_size(200.0, 100.0);
         assert!(!apply_wheel_zoom(&mut state, 40.0, 100.0, 50.0, 1.15, false));

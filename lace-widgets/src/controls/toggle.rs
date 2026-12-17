@@ -32,8 +32,6 @@ pub const SWITCH_H: f32 = 20.0;
 /// Knob diameter, px. Track and knob differ by an even amount, so the inset
 /// is the same on every side and the knob stays centred in the track.
 const KNOB: f32 = 14.0;
-/// Gap between the knob and the track's outer edge, px (border included).
-const KNOB_INSET: f32 = (SWITCH_H - KNOB) / 2.0;
 /// Time the knob takes to slide across, ms.
 const SLIDE_MS: f32 = 110.0;
 
@@ -128,15 +126,26 @@ impl RenderOnce for Switch {
         };
         let eased = 1.0 - (1.0 - pos) * (1.0 - pos);
 
-        // The knob sits in flow: the track centres it vertically, and its
-        // left margin slides it. Measured from inside the 1px border, so the
-        // inset is the same on all four sides at either end.
-        let travel = SWITCH_W - 2.0 * KNOB_INSET - KNOB;
+        // Snap the knob to whole device pixels with the same parity as the
+        // track height, so at fractional scales (125%, 175%) the gap is the
+        // same whole number of device pixels on all four sides. The knob is
+        // placed absolutely from the track's outer edge (inside the 1px
+        // border, hence the -1).
+        let scale = window.scale_factor().max(0.5);
+        let h_dev = (SWITCH_H * scale).round();
+        let mut d_dev = (KNOB * scale).round();
+        if (h_dev - d_dev) as i32 % 2 != 0 {
+            d_dev -= 1.0;
+        }
+        let knob = d_dev / scale;
+        let inset = (h_dev - d_dev) / 2.0 / scale;
+        let w = (SWITCH_W * scale).round() / scale;
+        let travel = w - 2.0 * inset - knob;
+        let left = ((inset + travel * eased) * scale).round() / scale;
         let track = div()
-            .flex()
+            .relative()
             .flex_none()
-            .items_center()
-            .w(px(SWITCH_W))
+            .w(px(w))
             .h(px(SWITCH_H))
             .rounded_full()
             .bg(hsla(c.track))
@@ -144,9 +153,10 @@ impl RenderOnce for Switch {
             .border_color(hsla(c.line))
             .child(
                 div()
-                    .flex_none()
-                    .ml(px(KNOB_INSET - 1.0 + travel * eased))
-                    .size(px(KNOB))
+                    .absolute()
+                    .top(px(inset - 1.0))
+                    .left(px(left - 1.0))
+                    .size(px(knob))
                     .rounded_full()
                     .bg(hsla(c.knob))
                     .border_1()

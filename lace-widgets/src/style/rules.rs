@@ -331,19 +331,25 @@ pub struct ScrollbarColors {
 pub fn scrollbar(style: &LaceStyle, s: State, on_handle: bool) -> ScrollbarColors {
     let pal = style.pal(s);
     let expanded = s.active_hover() || s.pressed;
-    let strength = if s.disabled {
-        0.16
-    } else if s.pressed && on_handle {
-        0.55
-    } else if s.hovered && on_handle {
-        0.45
+    // The handle keeps one hue: the resting grey is lifted to the UI
+    // contrast floor once, and hover / drag only move it further toward the
+    // text colour, so it never gets fainter under the pointer.
+    let handle = if s.disabled {
+        p::mix(pal.window, pal.text, 0.16)
     } else {
-        0.32
+        let rest = p::legible(style, s, p::mix(pal.window, pal.text, 0.32), style.ui_ratio(), None);
+        if s.pressed && on_handle {
+            p::mix(rest, pal.text, 0.45)
+        } else if s.hovered && on_handle {
+            p::mix(rest, pal.text, 0.25)
+        } else {
+            rest
+        }
     };
-    ScrollbarColors {
-        track: expanded.then(|| p::mix(pal.window, pal.text, 0.05)),
-        handle: p::legible(style, s, p::mix(pal.window, pal.text, strength), style.ui_ratio(), None),
-    }
+    // A semi-transparent track, so the content shows through an overlaid
+    // bar; a touch stronger while the bar is expanded.
+    let [r, g, b, _] = p::mix(pal.window, pal.text, 0.12);
+    ScrollbarColors { track: Some([r, g, b, if expanded { 0x99 } else { 0x55 }]), handle }
 }
 
 /// A scrollbar step arrow; `at_end` when the bar cannot scroll that way.

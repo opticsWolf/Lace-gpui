@@ -1,0 +1,175 @@
+//! A scrolling container with LaceStyle scrollbars laid over its edges.
+//!
+//! [`ScrollArea`] wraps a `Div` (style it and add children as usual), owns a
+//! `ScrollHandle` in keyed state and overlays a [`Scrollbar`] per enabled
+//! axis. Wheel scrolling stays with GPUI's overflow handling; the bars read
+//! the handle's offset each frame and write it back when dragged.
+
+use gpui_kit::gpui::{
+    div, point, prelude::FluentBuilder, px, AnyElement, App, Div, ElementId, InteractiveElement,
+    IntoElement, ParentElement, RenderOnce, ScrollHandle, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window,
+};
+
+use super::chrome::Scrollbar;
+use super::interaction::child_id;
+use crate::style::ActiveStyle;
+
+/// When a [`ScrollArea`] shows its scrollbars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollbarVisibility {
+    /// Whenever the content overflows on that axis.
+    #[default]
+    Always,
+    /// Only while the pointer is over the area (or a bar is dragged).
+    Hover,
+    /// Never: the area still scrolls with the wheel.
+    Never,
+}
+
+#[derive(Clone, Copy, Default)]
+struct AreaUi {
+    hovered: bool,
+}
+
+/// A scroll container with overlaid LaceStyle scrollbars.
+#[derive(IntoElement)]
+pub struct ScrollArea {
+    id: ElementId,
+    content: Div,
+    vertical: bool,
+    horizontal: bool,
+    visibility: ScrollbarVisibility,
+}
+
+impl ScrollArea {
+    /// A vertically scrolling area.
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self { id: id.into(), content: div(), vertical: true, horizontal: false, visibility: ScrollbarVisibility::Always }
+    }
+
+    /// Wrap an already styled `Div`.
+    pub fn with(id: impl Into<ElementId>, content: Div) -> Self {
+        Self { content, ..Self::new(id) }
+    }
+
+    /// Scroll vertically (on by default).
+    pub fn vertical(mut self, on: bool) -> Self {
+        self.vertical = on;
+        self
+    }
+
+    /// Scroll horizontally (off by default).
+    pub fn horizontal(mut self, on: bool) -> Self {
+        self.horizontal = on;
+        self
+    }
+
+    /// When the bars show.
+    pub fn scrollbars(mut self, visibility: ScrollbarVisibility) -> Self {
+        self.visibility = visibility;
+        self
+    }
+}
+
+impl Styled for ScrollArea {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.content.style()
+    }
+}
+
+impl ParentElement for ScrollArea {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.content.extend(elements);
+    }
+}
+
+impl RenderOnce for ScrollArea {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = window.use_keyed_state(child_id(&self.id, "handle"), cx, |_, _| ScrollHandle::new());
+        let ui = window.use_keyed_state(child_id(&self.id, "area"), cx, |_, _| AreaUi::default());
+        let handle = handle.read(cx).clone();
+        let style = cx.lace().clone();
+        let extent = style.scrollbar_width;
+
+        let (vertical, horizontal) = (self.vertical, self.horizontal);
+        let offset = handle.offset();
+        let max = handle.max_offset();
+        let view = handle.bounds().size;
+        let show = match self.visibility {
+            ScrollbarVisibility::Always => true,
+            ScrollbarVisibility::Hover => ui.read(cx).hovered,
+            ScrollbarVisibility::Never => false,
+        };
+        let show_v = show && vertical && f32::from(max.y) > 0.5;
+        let show_h = show && horizontal && f32::from(max.x) > 0.5;
+
+        let mut content = self.content.id(child_id(&self.id, "content")).size_full().track_scroll(&handle);
+        content = match (vertical, horizontal) {
+            (true, true) => content.overflow_scroll(),
+            (true, false) => content.overflow_y_scroll(),
+            (false, true) => content.overflow_x_scroll(),
+            (false, false) => content,
+        };
+
+        let vbar = show_v.then(|| {
+            let h = handle.clone();
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom(px(if show_h { extent } else { 0.0 }))
+                .w(px(extent))
+                .child(
+                    Scrollbar::new(
+                        child_id(&self.id, "vbar"),
+                        f64::from(-f32::from(offset.y)),
+                        f64::from(f32::from(max.y)),
+                        f64::from(f32::from(view.height)),
+                    )
+                    .vertical()
+                    .on_scroll(move |v, window, _| {
+                        h.set_offset(point(h.offset().x, px(-(v as f32))));
+                        window.refresh();
+                    }),
+                )
+        });
+        let hbar = show_h.then(|| {
+            let h = handle.clone();
+            div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .right(px(if show_v { extent } else { 0.0 }))
+                .h(px(extent))
+                .child(
+                    Scrollbar::new(
+                        child_id(&self.id, "hbar"),
+                        f64::from(-f32::from(offset.x)),
+                        f64::from(f32::from(max.x)),
+                        f64::from(f32::from(view.width)),
+                    )
+                    .on_scroll(move |v, window, _| {
+                        h.set_offset(point(px(-(v as f32)), h.offset().y));
+                        window.refresh();
+                    }),
+                )
+        });
+
+        let hover_state = ui.clone();
+        div()
+            .id(self.id.clone())
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .when(self.visibility == ScrollbarVisibility::Hover, |d| {
+                d.on_hover(move |over, window, cx| {
+                    hover_state.update(cx, |u, _| u.hovered = *over);
+                    window.refresh();
+                })
+            })
+            .child(content)
+            .children(vbar)
+            .children(hbar)
+    }
+}

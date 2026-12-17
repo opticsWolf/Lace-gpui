@@ -919,12 +919,13 @@ impl ChartView {
         }
         let delta = event.delta.pixel_delta(px(40.0));
         let Some(factor) =
-            wheel_zoom_factor(&self.config, f32::from(delta.y), event.modifiers.control)
+            wheel_zoom_factor(&self.config, f32::from(delta.y))
         else {
-            // Plain wheel events are deliberately left unconsumed so the
-            // enclosing scroll pane handles them.
             return;
         };
+        // Consume the wheel so the enclosing scroll pane stays put while
+        // the pointer is over the chart.
+        cx.stop_propagation();
         self.interaction = self
             .interaction
             .clone()
@@ -1099,9 +1100,7 @@ impl Render for ChartView {
                     cx.listener(|this, _, _, _| this.orbit_drag = None),
                 )
                 .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                    if !event.modifiers.control {
-                        return;
-                    }
+                    cx.stop_propagation();
                     let delta = event.delta.pixel_delta(px(40.0));
                     let steps = f32::from(delta.y) / 40.0;
                     let factor = 0.92_f32.powf(steps);

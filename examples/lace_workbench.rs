@@ -69,7 +69,6 @@ use gpui_kit::component::dock::{
 };
 
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::theme::{ActiveTheme, Theme};
 use gpui_kit::component::Icon;
 use gpui_kit::*;
@@ -170,12 +169,10 @@ fn scroll_pane(id: &'static str, style: &LaceStyle) -> Stateful<Div> {
     pane(style).id(id).overflow_y_scroll()
 }
 
-/// Like [`scroll_pane`], plus a scrollbar overlaid on the right edge.
-fn scroll_pane_bar(
-    id: &'static str,
-    style: &LaceStyle,
-) -> gpui_kit::component::scroll::Scrollable<Stateful<Div>> {
-    pane(style).id(id).overflow_y_scrollbar().id(id)
+/// Like [`scroll_pane`], plus a LaceStyle scrollbar overlaid on the right
+/// edge (always shown while the content overflows).
+fn scroll_pane_bar(id: &'static str, style: &LaceStyle) -> lw::ScrollArea {
+    lw::ScrollArea::with(id, pane(style)).scrollbars(lw::ScrollbarVisibility::Always)
 }
 
 /// A pane's body that fills its panel without scrolling.
@@ -1494,7 +1491,7 @@ enum View3dGpu {
     Shared,
 }
 
-/// The 3D pane: a `SceneView` with drag-to-orbit and Ctrl+wheel-to-zoom.
+/// The 3D pane: a `SceneView` with drag-to-orbit and wheel-to-zoom.
 #[cfg(feature = "viz")]
 struct View3d {
     focus: FocusHandle,
@@ -1606,7 +1603,7 @@ impl Render for View3d {
             .read(cx)
             .last_error()
             .map_or_else(
-                || "drag to orbit · Ctrl+wheel to zoom".to_string(),
+                || "drag to orbit · wheel to zoom".to_string(),
                 str::to_owned,
             );
         let transport = self.view.read(cx).presenter_description();
@@ -1894,7 +1891,7 @@ impl Graphs {
             contours,
             calibration,
             channels,
-            status: SharedString::from("drag to pan · Ctrl+wheel to zoom"),
+            status: SharedString::from("drag to pan · wheel to zoom"),
             _theme_subscription,
         }
     }
@@ -2690,7 +2687,7 @@ fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
     use chart_px::ChartModel;
     match model {
         ChartModel::Mesh(_) | ChartModel::Surface3D(_) | ChartModel::Plot3D(_) => {
-            "drag to orbit · Ctrl+wheel to zoom · pinch to zoom"
+            "drag to orbit · wheel to zoom · pinch to zoom"
         }
         ChartModel::Pie(_)
         | ChartModel::Treemap(_)
@@ -2703,8 +2700,8 @@ fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
         | ChartModel::Sankey(_)
         | ChartModel::Chord(_)
         | ChartModel::Network(_) => "hover for details",
-        ChartModel::Line(_) => "drag to pan · Ctrl+wheel to zoom · hover tooltip",
-        _ => "drag to pan · Ctrl+wheel to zoom · hover tooltip · click + arrows/0",
+        ChartModel::Line(_) => "drag to pan · wheel to zoom · hover tooltip",
+        _ => "drag to pan · wheel to zoom · hover tooltip · click + arrows/0",
     }
 }
 
