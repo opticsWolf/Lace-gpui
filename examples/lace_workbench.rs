@@ -2458,6 +2458,52 @@ impl Charts {
             .build(cx)
             .expect("density contour demo data is valid");
 
+        let hierarchy_root = chart_px::HierarchyInputNode::branch(
+            "Root",
+            [
+                chart_px::HierarchyInputNode::branch(
+                    "A",
+                    [
+                        chart_px::HierarchyInputNode::new("A1", 12.0),
+                        chart_px::HierarchyInputNode::new("A2", 8.0),
+                    ],
+                ),
+                chart_px::HierarchyInputNode::branch(
+                    "B",
+                    [
+                        chart_px::HierarchyInputNode::new("B1", 6.0),
+                        chart_px::HierarchyInputNode::new("B2", 4.0),
+                        chart_px::HierarchyInputNode::new("B3", 5.0),
+                    ],
+                ),
+                chart_px::HierarchyInputNode::new("C", 10.0),
+            ],
+        );
+        let sunburst_chart = chart_px::sunburst(&hierarchy_root)
+            .hole(0.2)
+            .color_scale(chart_px::ColorScale::Viridis)
+            .title("Sunburst · radial hierarchy partition")
+            .build(cx)
+            .expect("sunburst demo data is valid");
+        let icicle_chart = chart_px::icicle(&hierarchy_root)
+            .padding(2.0)
+            .color_scale(chart_px::ColorScale::Plasma)
+            .title("Icicle · rectangular hierarchy partition")
+            .build(cx)
+            .expect("icicle demo data is valid");
+        let pack_chart = chart_px::pack(&hierarchy_root)
+            .padding(4.0)
+            .color_scale(chart_px::ColorScale::Viridis)
+            .title("Pack · nested tangent circles")
+            .build(cx)
+            .expect("pack demo data is valid");
+        let tree_chart = chart_px::dendrogram(&hierarchy_root)
+            .orientation(chart_px::TreeOrientation::LeftRight)
+            .colors(&[0x4c78a8, 0xf58518, 0x54a24b])
+            .title("Dendrogram · cluster tree layout")
+            .build(cx)
+            .expect("tree demo data is valid");
+
         let radar_chart = chart_px::radar(
             &["Bass", "Low mid", "Mid", "High mid", "Treble"],
             &[0.9, 0.75, 0.6, 0.72, 0.85],
@@ -2491,6 +2537,10 @@ impl Charts {
                 ("Radar · multi-axis polar chart".to_string(), radar_chart),
                 ("Hexbin · hexagonal 2D density".to_string(), hexbin_chart),
                 ("Density contour · 2D KDE bands".to_string(), density_chart),
+                ("Sunburst · radial hierarchy".to_string(), sunburst_chart),
+                ("Icicle · rectangular partition".to_string(), icicle_chart),
+                ("Pack · nested circles".to_string(), pack_chart),
+                ("Dendrogram · cluster tree".to_string(), tree_chart),
             ],
         }
     }
@@ -2503,7 +2553,13 @@ fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
         ChartModel::Mesh(_) | ChartModel::Surface3D(_) => {
             "drag to orbit · Ctrl+wheel to zoom · pinch to zoom"
         }
-        ChartModel::Pie(_) | ChartModel::Treemap(_) | ChartModel::Polar(_) => "hover for details",
+        ChartModel::Pie(_)
+        | ChartModel::Treemap(_)
+        | ChartModel::Polar(_)
+        | ChartModel::Sunburst(_)
+        | ChartModel::Icicle(_)
+        | ChartModel::Pack(_)
+        | ChartModel::Tree(_) => "hover for details",
         ChartModel::Line(_) => "drag to pan · Ctrl+wheel to zoom · hover tooltip",
         _ => "drag to pan · Ctrl+wheel to zoom · hover tooltip · click + arrows/0",
     }

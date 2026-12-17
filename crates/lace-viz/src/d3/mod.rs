@@ -4,5 +4,6 @@ pub mod array;
 pub mod contour;
 pub mod decimate;
 pub mod hexbin;
+pub mod hierarchy;
 pub mod scale;
 pub mod time;

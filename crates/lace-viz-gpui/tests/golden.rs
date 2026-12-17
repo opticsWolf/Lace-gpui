@@ -17,11 +17,12 @@ use std::path::{Path, PathBuf};
 use image::{ImageFormat, RgbaImage};
 use lace_viz::px::{
     AreaModel, BarModel, BoxModel, ChartAnnotation, ColorScale, ContourModel,
-    DensityContourModel, FrameLayout, HeatmapModel, HexbinModel, HistogramModel, IsolineModel,
-    LineModel, PieModel, PolarModel, Rect, RidgelineModel, ScaleType, ScatterModel, TreemapModel,
-    TreemapNode, ViolinModel, area, bar, boxplot, contour, density_contour, hexbin, histogram,
-    heatmap, isoline, layout_facets, line, mesh_plot, pie, radar, ridgeline, scatter, surface3d,
-    treemap, violin,
+    DensityContourModel, FrameLayout, HeatmapModel, HexbinModel, HierarchyInputNode,
+    HistogramModel, IcicleModel, IsolineModel, LineModel, PackModel, PieModel, PolarModel, Rect,
+    RidgelineModel, ScaleType, ScatterModel, SunburstModel, TreeModel, TreemapModel, TreemapNode,
+    ViolinModel, area, bar, boxplot, contour, dendrogram, density_contour, hexbin, histogram,
+    heatmap, icicle, isoline, layout_facets, line, mesh_plot, pack, pie, radar, ridgeline,
+    scatter, sunburst, surface3d, treemap, violin,
 };
 use lace_viz::scene3d::render as render_scene;
 
@@ -43,6 +44,10 @@ enum GoldenChart {
     Polar(PolarModel),
     Hexbin(HexbinModel),
     DensityContour(DensityContourModel),
+    Sunburst(SunburstModel),
+    Icicle(IcicleModel),
+    Pack(PackModel),
+    Tree(TreeModel),
 }
 
 struct GoldenFacet {
@@ -602,6 +607,68 @@ fn render_chart_model(model: &GoldenChart) -> Vec<u8> {
             }
             draw_colorbar(&mut canvas, layout.colorbar.as_ref());
         }
+        GoldenChart::Sunburst(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            for sector in &layout.sectors {
+                let color = series_color(sector.color, 0, m.options.opacity);
+                canvas.fill_polygon(&sector.polygon, color);
+                canvas.polyline(&sector.polygon, [245, 245, 245, 230], 1.0, true);
+            }
+        }
+        GoldenChart::Icicle(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            for cell in &layout.cells {
+                let color = series_color(cell.color, 0, m.options.opacity);
+                canvas.rect(cell.rect, color);
+                canvas.polyline(
+                    &[
+                        [cell.rect.x, cell.rect.y],
+                        [cell.rect.right(), cell.rect.y],
+                        [cell.rect.right(), cell.rect.bottom()],
+                        [cell.rect.x, cell.rect.bottom()],
+                    ],
+                    [245, 245, 245, 90],
+                    0.8,
+                    true,
+                );
+            }
+        }
+        GoldenChart::Pack(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            for circle in &layout.circles {
+                canvas.circle(
+                    circle.center,
+                    circle.radius,
+                    series_color(circle.color, 0, circle.fill_alpha),
+                );
+                canvas.circle_outline(
+                    circle.center,
+                    circle.radius,
+                    series_color(circle.color, 0, 0.92),
+                    1.2,
+                );
+            }
+        }
+        GoldenChart::Tree(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            for link in &layout.links {
+                canvas.polyline(
+                    &link.points,
+                    series_color(link.color, link.branch_index, 0.58),
+                    1.5,
+                    false,
+                );
+            }
+            for node in &layout.nodes {
+                let base = series_color(node.color, node.branch_index, 1.0);
+                if node.is_leaf {
+                    canvas.circle(node.position, node.radius, base);
+                } else {
+                    canvas.circle(node.position, node.radius, PANEL);
+                }
+                canvas.circle_outline(node.position, node.radius, base, 1.4);
+            }
+        }
     }
     canvas.rgba()
 }
@@ -1069,6 +1136,70 @@ fn golden_density_contour() {
         "density_contour",
         render_chart_model(&GoldenChart::DensityContour(model)),
     );
+}
+
+fn hierarchy_fixture() -> HierarchyInputNode {
+    HierarchyInputNode::branch(
+        "Root",
+        [
+            HierarchyInputNode::branch(
+                "A",
+                [
+                    HierarchyInputNode::new("A1", 12.0),
+                    HierarchyInputNode::new("A2", 8.0),
+                ],
+            ),
+            HierarchyInputNode::branch(
+                "B",
+                [
+                    HierarchyInputNode::new("B1", 6.0),
+                    HierarchyInputNode::new("B2", 4.0),
+                    HierarchyInputNode::new("B3", 5.0),
+                ],
+            ),
+            HierarchyInputNode::new("C", 10.0),
+        ],
+    )
+}
+
+#[test]
+fn golden_sunburst() {
+    let model = sunburst(&hierarchy_fixture())
+        .hole(0.2)
+        .color_scale(ColorScale::Viridis)
+        .resolve()
+        .unwrap();
+    assert_golden("sunburst", render_chart_model(&GoldenChart::Sunburst(model)));
+}
+
+#[test]
+fn golden_icicle() {
+    let model = icicle(&hierarchy_fixture())
+        .padding(2.0)
+        .color_scale(ColorScale::Plasma)
+        .resolve()
+        .unwrap();
+    assert_golden("icicle", render_chart_model(&GoldenChart::Icicle(model)));
+}
+
+#[test]
+fn golden_pack() {
+    let model = pack(&hierarchy_fixture())
+        .padding(4.0)
+        .color_scale(ColorScale::Viridis)
+        .resolve()
+        .unwrap();
+    assert_golden("pack", render_chart_model(&GoldenChart::Pack(model)));
+}
+
+#[test]
+fn golden_tree_dendrogram() {
+    let model = dendrogram(&hierarchy_fixture())
+        .orientation(lace_viz::px::TreeOrientation::LeftRight)
+        .colors(&[0x4c78a8, 0xf58518, 0x54a24b])
+        .resolve()
+        .unwrap();
+    assert_golden("tree_dendrogram", render_chart_model(&GoldenChart::Tree(model)));
 }
 
 #[test]

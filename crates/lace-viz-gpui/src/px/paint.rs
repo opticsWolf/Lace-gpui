@@ -12,8 +12,9 @@ use gpui_kit::{
 use super::{
     AnnotationKind, AreaModel, BarModel, BoxModel, ChartModel, ChartView, ColorbarLayout,
     ContourModel, DensityContourModel, FacetModel, FrameLayout, HeatmapModel, HexbinModel,
-    HistogramModel, IsolineModel, LineLayout, LineModel, PieModel, PolarModel, PxStyle, Rect,
-    RidgelineModel, ScatterModel, Tooltip, TreemapModel, ViolinModel, apply_viewport, hex_hsla,
+    HistogramModel, IcicleModel, IsolineModel, LineLayout, LineModel, PackModel, PieModel,
+    PolarModel, PxStyle, Rect, RidgelineModel, ScatterModel, SunburstModel, Tooltip,
+    TreeLabelAnchor, TreeModel, TreemapModel, ViolinModel, apply_viewport, hex_hsla,
 };
 use lace_viz::px::{Rgb, layout_facets};
 
@@ -568,6 +569,20 @@ impl Painter<'_> {
         );
     }
 
+    fn stroke_circle(&mut self, center: [f32; 2], radius: f32, color: Hsla, width: f32) {
+        let steps = 40usize;
+        let points: Vec<[f32; 2]> = (0..steps)
+            .map(|step| {
+                let angle = std::f64::consts::TAU * step as f64 / steps as f64;
+                [
+                    center[0] + radius * angle.cos() as f32,
+                    center[1] + radius * angle.sin() as f32,
+                ]
+            })
+            .collect();
+        self.polyline(&points, color, width, true);
+    }
+
     fn polyline(&mut self, points: &[[f32; 2]], color: Hsla, width: f32, close: bool) {
         if points.len() < 2 {
             return;
@@ -766,8 +781,190 @@ fn paint_model(
         ChartModel::DensityContour(model) => {
             paint_density_contour(model, painter, canvas, hover)
         }
+        ChartModel::Sunburst(model) => paint_sunburst(model, painter, canvas, hover),
+        ChartModel::Icicle(model) => paint_icicle(model, painter, canvas, hover),
+        ChartModel::Pack(model) => paint_pack(model, painter, canvas, hover),
+        ChartModel::Tree(model) => paint_tree(model, painter, canvas, hover),
         ChartModel::Mesh(_) | ChartModel::Surface3D(_) => None,
     }
+}
+
+fn paint_sunburst(
+    model: &SunburstModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    let edge = resolve_color(Some(0xffffff), 0, painter.style, 0.92);
+    for sector in &layout.sectors {
+        let color = resolve_color(sector.color, 0, painter.style, model.options.opacity);
+        painter.fill_polygon(&sector.polygon, color);
+        painter.polyline(&sector.polygon, edge, 1.0, true);
+        if let Some(position) = sector.label_position {
+            let label = painter.shape(&sector.name, px(9.5), painter.style.foreground);
+            let width = f32::from(label.width());
+            let origin = painter.origin;
+            let _ = label.paint(
+                point(
+                    px(origin[0] + position[0] - width * 0.5),
+                    px(origin[1] + position[1] - 5.0),
+                ),
+                px(9.5),
+                TextAlign::Left,
+                None,
+                painter.window,
+                painter.cx,
+            );
+        }
+    }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    painter.chrome_plain(
+        &layout.frame,
+        &[],
+        model.options.title.as_deref(),
+        None,
+        None,
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_icicle(
+    model: &IcicleModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    let border = resolve_color(Some(0xffffff), 0, painter.style, 0.35);
+    for cell in &layout.cells {
+        let color = resolve_color(cell.color, 0, painter.style, model.options.opacity);
+        painter.rect(cell.rect, 2.0, color);
+        painter.outline_rect(cell.rect, border, 0.8);
+        if layout.show_labels && cell.rect.width >= 32.0 && cell.rect.height >= 14.0 {
+            let label = painter.shape(&cell.name, px(10.0), painter.style.foreground);
+            let width = f32::from(label.width());
+            let origin = painter.origin;
+            let x = cell.rect.x + (cell.rect.width - width) * 0.5;
+            let y = cell.rect.y + cell.rect.height * 0.5 - 5.0;
+            let _ = label.paint(
+                point(px(origin[0] + x), px(origin[1] + y)),
+                px(10.0),
+                TextAlign::Left,
+                None,
+                painter.window,
+                painter.cx,
+            );
+        }
+    }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    painter.chrome_plain(
+        &layout.frame,
+        &[],
+        model.options.title.as_deref(),
+        None,
+        None,
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_pack(
+    model: &PackModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    for circle in &layout.circles {
+        let fill = resolve_color(circle.color, 0, painter.style, circle.fill_alpha);
+        painter.circle(circle.center, circle.radius, fill);
+        let mut stroke = resolve_color(circle.color, 0, painter.style, 0.92);
+        stroke.a *= 0.92;
+        painter.stroke_circle(circle.center, circle.radius, stroke, 1.2);
+        if layout.show_labels && circle.is_leaf && circle.radius >= 14.0 {
+            let label = painter.shape(&circle.name, px(9.5), painter.style.foreground);
+            let width = f32::from(label.width());
+            let origin = painter.origin;
+            let _ = label.paint(
+                point(
+                    px(origin[0] + circle.center[0] - width * 0.5),
+                    px(origin[1] + circle.center[1] - 5.0),
+                ),
+                px(9.5),
+                TextAlign::Left,
+                None,
+                painter.window,
+                painter.cx,
+            );
+        }
+    }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    painter.chrome_plain(
+        &layout.frame,
+        &[],
+        model.options.title.as_deref(),
+        None,
+        None,
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_tree(
+    model: &TreeModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    for link in &layout.links {
+        let color = resolve_color(link.color, link.branch_index, painter.style, 0.58);
+        painter.polyline(&link.points, color, 1.5, false);
+    }
+    for node in &layout.nodes {
+        let base = resolve_color(node.color, node.branch_index, painter.style, 1.0);
+        let fill = if node.is_leaf {
+            base
+        } else {
+            painter.style.plot.background
+        };
+        painter.circle(node.position, node.radius, fill);
+        painter.stroke_circle(node.position, node.radius, base, 1.8);
+        if let Some(label_position) = node.label_position {
+            let label = painter.shape(&node.name, px(9.8), painter.style.plot.label);
+            let width = f32::from(label.width());
+            let x = match node.label_anchor {
+                TreeLabelAnchor::Start => label_position[0],
+                TreeLabelAnchor::Middle => label_position[0] - width * 0.5,
+                TreeLabelAnchor::End => label_position[0] - width,
+            };
+            let origin = painter.origin;
+            let _ = label.paint(
+                point(px(origin[0] + x), px(origin[1] + label_position[1] - 5.0)),
+                px(9.8),
+                TextAlign::Left,
+                None,
+                painter.window,
+                painter.cx,
+            );
+        }
+    }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    painter.chrome_plain(
+        &layout.frame,
+        &[],
+        model.options.title.as_deref(),
+        None,
+        None,
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
 }
 
 fn paint_hexbin(

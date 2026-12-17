@@ -10,6 +10,7 @@ mod density_contour;
 mod facet;
 mod heatmap;
 mod hexbin;
+mod hierarchy;
 mod histogram;
 mod line;
 mod mesh3d;
@@ -44,6 +45,13 @@ pub use heatmap::{
 };
 pub use hexbin::{
     HexbinAggregation, HexbinCellLayout, HexbinChart, HexbinLayout, HexbinModel, hexbin,
+};
+pub use hierarchy::{
+    HierarchyInputNode, IcicleBuilder, IcicleCellLayout, IcicleLayout, IcicleModel,
+    IcicleOrientation, PackBuilder, PackCircleLayout, PackLayoutResult, PackModel, SunburstBuilder,
+    SunburstLayout, SunburstModel, SunburstSectorLayout, TreeBuilder, TreeLabelAnchor,
+    TreeLayoutResult, TreeLinkLayout, TreeModel, TreeNodeLayout, TreeOrientation, dendrogram,
+    icicle, pack, sunburst, tree,
 };
 pub use histogram::{
     HistMode, HistNorm, HistogramBar, HistogramChart, HistogramLayout, HistogramModel,

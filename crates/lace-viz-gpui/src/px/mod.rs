@@ -144,6 +144,14 @@ pub enum ChartModel {
     Hexbin(HexbinModel),
     /// 2D KDE density contour chart.
     DensityContour(DensityContourModel),
+    /// Radial sunburst chart.
+    Sunburst(SunburstModel),
+    /// Rectangular icicle chart.
+    Icicle(IcicleModel),
+    /// Nested circle packing chart.
+    Pack(PackModel),
+    /// Tidy tree or dendrogram.
+    Tree(TreeModel),
 }
 
 impl ChartModel {
@@ -168,6 +176,10 @@ impl ChartModel {
             Self::Polar(model) => model.options.size,
             Self::Hexbin(model) => model.options.size,
             Self::DensityContour(model) => model.options.size,
+            Self::Sunburst(model) => model.options.size,
+            Self::Icicle(model) => model.options.size,
+            Self::Pack(model) => model.options.size,
+            Self::Tree(model) => model.options.size,
         }
     }
 
@@ -192,6 +204,10 @@ impl ChartModel {
             Self::Polar(model) => Some(&model.options),
             Self::Hexbin(model) => Some(&model.options),
             Self::DensityContour(model) => Some(&model.options),
+            Self::Sunburst(model) => Some(&model.options),
+            Self::Icicle(model) => Some(&model.options),
+            Self::Pack(model) => Some(&model.options),
+            Self::Tree(model) => Some(&model.options),
         }
     }
 }
@@ -283,7 +299,11 @@ fn model_domains(model: &ChartModel) -> Option<DomainInfo> {
         | ChartModel::Mesh(_)
         | ChartModel::Surface3D(_)
         | ChartModel::Facet(_)
-        | ChartModel::Polar(_) => None,
+        | ChartModel::Polar(_)
+        | ChartModel::Sunburst(_)
+        | ChartModel::Icicle(_)
+        | ChartModel::Pack(_)
+        | ChartModel::Tree(_) => None,
         ChartModel::Violin(m) => Some(DomainInfo {
             x: m.x_domain,
             y: m.y_domain,
@@ -492,6 +512,30 @@ impl BuildChart for HexbinChart {
 impl BuildChart for DensityContourChart {
     fn into_chart_model(self) -> Result<ChartModel, ChartError> {
         Ok(ChartModel::DensityContour(self.resolve()?))
+    }
+}
+
+impl BuildChart for SunburstBuilder {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Sunburst(self.resolve()?))
+    }
+}
+
+impl BuildChart for IcicleBuilder {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Icicle(self.resolve()?))
+    }
+}
+
+impl BuildChart for PackBuilder {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Pack(self.resolve()?))
+    }
+}
+
+impl BuildChart for TreeBuilder {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Tree(self.resolve()?))
     }
 }
 
