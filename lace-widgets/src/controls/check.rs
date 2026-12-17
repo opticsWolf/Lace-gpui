@@ -211,6 +211,8 @@ impl RenderOnce for CheckBox {
     }
 }
 
+type RadioSelect = dyn Fn(&mut Window, &mut App);
+
 /// A `QRadioButton`.
 #[derive(IntoElement)]
 pub struct RadioButton {
@@ -219,7 +221,7 @@ pub struct RadioButton {
     checked: bool,
     disabled: bool,
     forced: Option<State>,
-    on_select: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_select: Option<Rc<RadioSelect>>,
 }
 
 impl RadioButton {

@@ -268,6 +268,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "approx"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab112f0a86d568ea0e627cc1d6be74a1e9cd55214684db5561995f6dad897c6"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3740,9 +3749,36 @@ name = "lace-gpui"
 version = "0.3.0"
 dependencies = [
  "gpui-kit",
+ "lace-viz",
+ "lace-viz-gpui",
  "lace-widgets",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "lace-viz"
+version = "0.0.1"
+dependencies = [
+ "approx",
+ "bytemuck",
+ "image",
+ "pollster 0.4.0",
+ "smallvec",
+ "stats_alloc",
+ "thiserror 2.0.21",
+ "wgpu",
+]
+
+[[package]]
+name = "lace-viz-gpui"
+version = "0.0.1"
+dependencies = [
+ "gpui-kit",
+ "image",
+ "lace-viz",
+ "pollster 0.4.0",
+ "wgpu",
 ]
 
 [[package]]
@@ -6324,6 +6360,12 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "stats_alloc"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c0e04424e733e69714ca1bbb9204c1a57f09f5493439520f9f68c132ad25eec"
 
 [[package]]
 name = "str_indices"

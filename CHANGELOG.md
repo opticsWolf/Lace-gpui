@@ -6,6 +6,63 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`crates/lace-viz`**, the pure visualization core, vendored from
+  gpui-toolkit's ISC-licensed `gpui-mesh` and `gpui-scene3d` (see
+  `crates/lace-viz/NOTICE.md`): mesh data model, orbit camera, transfer
+  functions, chunk preparation, a CPU z-buffer rasterizer, volume raycasting,
+  legend/colour-bar drawing, time playback and PNG/MP4 movie export. It has no
+  GPUI dependency and no default `wgpu` dependency, so it builds on every
+  backend and on wasm. Its optional `wgpu` feature adds an offscreen `wgpu` 31
+  renderer (`scene3d::gpu`, ported from upstream `gpu_render.rs`) and the
+  GPU-preparation helpers it uses. It carries upstream's CPU-only integration
+  tests, including the allocation contracts (with a test-only counting
+  allocator vendored from `gpui-profiler`), and under `wgpu` the two upstream
+  renderer tests (`camera_precision`, `gpu_upload_limits`).
+- **`lace-viz::d3`** adds CPU linear, log, time, band, point and ordinal
+  scales, ticks, marching-squares contours, and LTTB/min-max decimation from
+  gpui-toolkit, with upstream unit tests.
+- **`crates/lace-viz-gpui`**: `SceneView` and its presenters. A `Scene` and a
+  `Camera` render through a pluggable `ScenePresenter` (the CPU rasterizer by
+  default). GPUI element state caches the frame under `presentation::RenderKey`
+  and evicts the atlas image when the frame is replaced or the element disappears.
+  `SceneView` also has `set_presenter`/`presenter_description`, and `ScenePresenter`
+  gained a defaulted `describe`.
+- **Offscreen `wgpu` 31 presenter.** With the `wgpu` feature,
+  `WgpuPresenter` renders a scene on a standalone headless device into an
+  owned target, reads it back as the same `Frame` the CPU rasterizer returns,
+  and keeps the uploaded scene cached between frames (geometry by revision,
+  materials by value). It is never required: no adapter, a failed device
+  request or a device loss switches it permanently to `CpuRaster` and records
+  why in its status.
+- **`LinePlot`**, a reusable streaming 2D line plot: growing capacity-capped
+  series, scales-derived numeric axes, viewport-driven LTTB decimation (only
+  visible samples, re-decimated on zoom/pan/resize), drag-to-pan,
+  wheel-to-zoom about the pointer, `fit_x`, theme-aware `PlotStyle`, and SVG
+  export.
+- **Workbench panes.** `examples/lace_workbench.rs` gains a "3D View" pane
+  (a torus mesh with drag-to-orbit, wheel-to-zoom, Fit and Wireframe; with
+  the `wgpu` feature a GPU button switches between `CpuRaster` and
+  `WgpuPresenter` and the status line names the transport) and a
+  "2D Graphs" pane (a 4,096-bin spectrum and a 25 Hz streaming series on
+  `LinePlot`, Gaussian contours, calibration scatter and channel power bars,
+  Grid and Fit toggles, SVG export, and live theme restyling).
+  Both arrive through the new `viz` feature, which the backend features carry.
+- A root `wgpu` feature (`["viz", "lace-viz-gpui/wgpu"]`) enables the GPU
+  presenter in the workbench.
+- A `rust-toolchain.toml` pinning Rust 1.100.
+
+### Changed
+
+- **Breaking:** the workspace is `edition = "2024"` with
+  `rust-version = "1.100"` and workspace `resolver = "3"`. The MSRV of
+  `lace-gpui` and `lace-widgets` rises from the 2021 edition's to Rust 1.100.
+- `lace-gpui` has two new optional dependencies (`lace-viz`,
+  `lace-viz-gpui`) behind the `viz` feature; a default build pulls neither.
+- `SceneView` manages painting and cache eviction through its GPUI element.
+  The manual `paint_into` and `clear_image` methods were removed.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

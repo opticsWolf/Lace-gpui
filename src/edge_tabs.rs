@@ -164,10 +164,10 @@ impl TabEdgeStyle {
         if self.outline <= px(0.) {
             return None;
         }
-        if !focused {
-            if let Some(c) = self.outline_unfocused {
-                return (c.a > 0.).then_some(c);
-            }
+        if !focused
+            && let Some(c) = self.outline_unfocused
+        {
+            return (c.a > 0.).then_some(c);
         }
         let c = self.outline_active;
         if c.a <= 0. {
@@ -643,10 +643,10 @@ impl EdgeTabBar {
                 .position(|panel| panel.panel_id(cx) == id)
         });
 
-        if self.last_active.replace(Some(active_ix)) != Some(active_ix) {
-            if let Some(pos) = visible.iter().position(|ix| *ix == active_ix) {
-                self.scroll.scroll_to_item(pos);
-            }
+        if self.last_active.replace(Some(active_ix)) != Some(active_ix)
+            && let Some(pos) = visible.iter().position(|ix| *ix == active_ix)
+        {
+            self.scroll.scroll_to_item(pos);
         }
 
         let focused = group_focused(group, window, cx);
@@ -1101,6 +1101,19 @@ impl EdgeTabBar {
     }
 }
 
+/// Whether the last tab ends at the tab row's right edge.
+fn tabs_reach_end(scroll: &ScrollHandle, tabs: usize) -> bool {
+    let Some(last) = tabs.checked_sub(1).and_then(|ix| scroll.bounds_for_item(ix)) else {
+        return false;
+    };
+    last.right() >= scroll.bounds().right() - px(1.)
+}
+
+/// How wide the shade beside the title-bar button card is.
+const CARD_SHADE: Pixels = px(10.);
+/// How strong that shade is at the card's edge.
+const CARD_SHADE_ALPHA: f32 = 0.18;
+
 #[cfg(test)]
 mod tests {
     use super::TabOverflow;
@@ -1131,16 +1144,3 @@ mod tests {
         assert!(TabOverflow::from_excess(3, held, true, true, false).shown);
     }
 }
-
-/// Whether the last tab ends at the tab row's right edge.
-fn tabs_reach_end(scroll: &ScrollHandle, tabs: usize) -> bool {
-    let Some(last) = tabs.checked_sub(1).and_then(|ix| scroll.bounds_for_item(ix)) else {
-        return false;
-    };
-    last.right() >= scroll.bounds().right() - px(1.)
-}
-
-/// How wide the shade beside the title-bar button card is.
-const CARD_SHADE: Pixels = px(10.);
-/// How strong that shade is at the card's edge.
-const CARD_SHADE_ALPHA: f32 = 0.18;

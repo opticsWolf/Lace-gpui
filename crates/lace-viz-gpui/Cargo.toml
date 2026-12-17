@@ -1,0 +1,28 @@
+[package]
+name = "lace-viz-gpui"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "GPUI adapters for lace-viz: the SceneView element, the streaming LinePlot and scene presenters."
+
+[features]
+default = ["gpui-fast"]
+# The GPUI backend, passed through to gpui-kit (mirrors the root crate).
+# `component` brings the theme the plot takes its colours from; both backends
+# are built with it by every consumer.
+gpui-fast = ["gpui-kit/gpui-fast", "gpui-kit/component", "gpui-kit/x11", "gpui-kit/web-threads"]
+gpui-pre = ["gpui-kit/gpui-pre", "gpui-kit/component", "gpui-kit/x11", "gpui-kit/web-threads"]
+# The offscreen wgpu-31 scene presenter (offscreen target, readback, CPU
+# fallback) and the GPU preparation helpers it uses in lace-viz.
+wgpu = ["dep:wgpu", "dep:pollster", "lace-viz/wgpu"]
+
+[dependencies]
+gpui-kit = { version = "1.0", default-features = false }
+lace-viz = { path = "../lace-viz" }
+# Same version GPUI resolves, so `RenderImage::new` takes our frame unchanged.
+image = { version = "0.25", default-features = false }
+# Only for the offscreen GPU presenter: a standalone device on the same wgpu
+# generation GPUI itself resolves (31.0.1), and a blocking executor to open it.
+wgpu = { version = "31", optional = true }
+pollster = { version = "0.4", optional = true }

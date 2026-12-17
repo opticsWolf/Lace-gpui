@@ -1,0 +1,7 @@
+//! CPU plotting algorithms vendored from gpui-d3rs and gpui-px.
+
+pub mod array;
+pub mod contour;
+pub mod decimate;
+pub mod scale;
+pub mod time;

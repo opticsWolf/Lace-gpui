@@ -1729,10 +1729,10 @@ impl ItemView {
                 .when(self.sorting, |d| {
                     d.on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         // The release after a resize drag is no click.
-                        if let ClickEvent::Mouse(m) = ev {
-                            if f32::from(m.up.position.x - m.down.position.x).abs() > 3.0 {
-                                return;
-                            }
+                        if let ClickEvent::Mouse(m) = ev
+                            && f32::from(m.up.position.x - m.down.position.x).abs() > 3.0
+                        {
+                            return;
                         }
                         let (c, asc) = next_sort(&mut this.sort, c, ev.modifiers().shift);
                         let keys = this.sort.clone();

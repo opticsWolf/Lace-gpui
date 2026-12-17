@@ -130,11 +130,13 @@ pub enum MenuEntry {
     Widget(MenuWidget),
 }
 
+type MenuWidgetBuilder = dyn Fn(&mut Window, &mut App) -> AnyElement;
+
 /// The widget of a [`MenuEntry::Widget`] row, built afresh each frame.
 #[derive(Clone)]
 pub struct MenuWidget {
     width: f32,
-    build: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>,
+    build: Rc<MenuWidgetBuilder>,
 }
 
 impl MenuWidget {
@@ -537,11 +539,11 @@ impl Menu {
             .max_h(px(max_h))
             .overflow_y_scroll()
             .track_scroll(&scroll);
-        if entries.is_empty() {
-            if let Some(t) = self.empty.clone().filter(|_| level == 0) {
-                let muted = hsla(crate::style::paint::muted(&style, State::NORMAL));
-                list = list.child(div().px(px(8.)).py(px(3.)).text_color(muted).child(t));
-            }
+        if entries.is_empty()
+            && let Some(t) = self.empty.clone().filter(|_| level == 0)
+        {
+            let muted = hsla(crate::style::paint::muted(&style, State::NORMAL));
+            list = list.child(div().px(px(8.)).py(px(3.)).text_color(muted).child(t));
         }
         let open_here = self.nav.opened().get(level).copied().filter(|_| self.nav.opened().starts_with(prefix));
         for (i, entry) in entries.iter().enumerate() {
@@ -558,10 +560,10 @@ impl Menu {
                     .on_hover({
                         let (hover, hp) = (self.on_hover.clone(), path.clone());
                         move |entered, window, cx| {
-                            if *entered {
-                                if let Some(f) = &hover {
-                                    f(&hp, window, cx)
-                                }
+                            if *entered
+                                && let Some(f) = &hover
+                            {
+                                f(&hp, window, cx)
                             }
                         }
                     })
@@ -577,24 +579,24 @@ impl Menu {
                     let (hover, click) = (self.on_hover.clone(), self.on_activate.clone());
                     let (hp, cp) = (path.clone(), path.clone());
                     item = item.on_hover(move |entered, window, cx| {
-                        if entered {
-                            if let Some(f) = &hover {
-                                f(&hp, window, cx)
-                            }
+                        if entered
+                            && let Some(f) = &hover
+                        {
+                            f(&hp, window, cx)
                         }
                     });
                     if let Some(f) = click {
                         item = item.on_click(move |window, cx| f(&cp, window, cx));
                     }
                     let mut wrap = div().relative().child(item);
-                    if open_here == Some(i) {
-                        if let Some(children) = entry.children() {
-                            let sub = self.panel(level + 1, &path, children, None, window, cx);
-                            wrap = wrap.child(
-                                deferred(Fan { row_width: px(width - 2.0), children: vec![sub] })
-                                    .with_priority(level + 1),
-                            );
-                        }
+                    if open_here == Some(i)
+                        && let Some(children) = entry.children()
+                    {
+                        let sub = self.panel(level + 1, &path, children, None, window, cx);
+                        wrap = wrap.child(
+                            deferred(Fan { row_width: px(width - 2.0), children: vec![sub] })
+                                .with_priority(level + 1),
+                        );
                     }
                     wrap.into_any_element()
                 }

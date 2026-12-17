@@ -92,7 +92,6 @@ struct Gallery {
     tree_checks: [bool; 11],
     expanded: [bool; 3],
     tree_sel: Option<usize>,
-    list_sel: usize,
     tree_view: Entity<ItemView>,
     table_view: Entity<ItemView>,
     list_view: Entity<ItemView>,
@@ -209,7 +208,6 @@ impl Gallery {
             tree_checks: [false, true, false, true, false, true, false, true, false, true, true],
             expanded: [true, true, false],
             tree_sel: Some(1),
-            list_sel: 1,
             tree_view: tree_view(cx),
             table_view: table_view(cx),
             list_view: list_view(cx),
@@ -648,7 +646,7 @@ impl Gallery {
 
     /// A small table: header, numbered rows, a vertical scrollbar.
     fn table(&self, style: &LaceStyle, w: &WeakEntity<Self>) -> impl IntoElement {
-        let pal = style.pal(State::NORMAL).clone();
+        let pal = *style.pal(State::NORMAL);
         let line = hsla(rules::frame_line(style, State::NORMAL));
         let total = 6usize;
         let visible = 4.0;
@@ -712,7 +710,7 @@ impl Gallery {
 
     /// The checkbox tree, `rows` rows tall at least.
     fn tree(&self, style: &LaceStyle, w: &WeakEntity<Self>, min_rows: usize) -> impl IntoElement {
-        let pal = style.pal(State::NORMAL).clone();
+        let pal = *style.pal(State::NORMAL);
         let row_h = 20.0;
         let mut body = div().flex().flex_col();
         let mut shown = 0;
@@ -836,41 +834,8 @@ impl Gallery {
 // ---------------------------------------------------------------------------
 
 impl Gallery {
-    fn list(&self, style: &LaceStyle, w: &WeakEntity<Self>) -> impl IntoElement {
-        let pal = style.pal(State::NORMAL).clone();
-        let rows = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"].into_iter().enumerate().map(|(i, label)| {
-            let rid = SharedString::from(format!("list{i}"));
-            let s = State { selected: self.list_sel == i, disabled: i == 3, ..State::NORMAL };
-            let pick = w.clone();
-            item_row_div(style, s)
-                .id(rid)
-                .h(px(20.))
-                .px(px(4.))
-                .child(label)
-                .when(i != 3, |d| {
-                    d.on_click(move |_, _, cx| {
-                        let _ = pick.update(cx, |g, cx| {
-                            g.list_sel = i;
-                            cx.notify();
-                        });
-                    })
-                })
-        });
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(hsla(pal.base))
-            .border_1()
-            .border_color(hsla(rules::frame_line(style, State::NORMAL)))
-            .rounded(px(style.frame_radius))
-            .p(px(style.frame_inset(style.frame_radius)))
-            .py(px(2.0f32.max(style.frame_inset(style.frame_radius))))
-            .children(rows)
-    }
-
     fn text_pane(&self, style: &LaceStyle, state: &Entity<TextareaState>) -> impl IntoElement {
-        let pal = style.pal(State::NORMAL).clone();
+        let pal = *style.pal(State::NORMAL);
         div()
             .size_full()
             .p(px(4.0f32.max(style.frame_inset(style.frame_radius))))
@@ -960,7 +925,7 @@ impl Gallery {
 
 /// A labelled pane for the splitter demos.
 fn demo_pane(style: &LaceStyle, title: &'static str, note: &'static str) -> impl IntoElement {
-    let pal = style.pal(State::NORMAL).clone();
+    let pal = *style.pal(State::NORMAL);
     div()
         .size_full()
         .p(px(4.))
@@ -983,7 +948,7 @@ fn demo_pane(style: &LaceStyle, title: &'static str, note: &'static str) -> impl
 
 /// The room left beside a demo: drag the outer handle into it.
 fn room(style: &LaceStyle, text: &'static str) -> impl IntoElement {
-    let pal = style.pal(State::NORMAL).clone();
+    let pal = *style.pal(State::NORMAL);
     div()
         .size_full()
         .flex()
@@ -1057,7 +1022,7 @@ impl Gallery {
 impl Render for Gallery {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = cx.lace().clone();
-        let pal = style.pal(State::NORMAL).clone();
+        let pal = *style.pal(State::NORMAL);
         let w = cx.entity().downgrade();
         let theme = self.theme;
         let header = div()

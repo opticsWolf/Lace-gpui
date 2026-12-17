@@ -54,6 +54,11 @@ The gpui-kit modules need a GPUI backend, chosen by feature:
 | `gpui-fast` (recommended) | [GPUI Fast](https://github.com/longbridge/gpui-fast) |
 | `gpui-pre` | gpui 0.3 |
 
+`wgpu` can be combined with either backend (`--features gpui-fast,wgpu`): it
+enables the offscreen `wgpu` 31 scene presenter and the workbench's GPU toggle.
+Without it, and whenever no GPU adapter can be opened at runtime, the CPU
+rasterizer is used.
+
 `gpui-kit` alone names no backend and fails to build with a message saying
 so. `lace-widgets` defaults to `gpui-fast`; build it with
 `default-features = false, features = ["gpui-pre"]` for gpui 0.3.
@@ -77,6 +82,49 @@ gpui-fast-windows = { path = "path/to/patches/gpui-fast-windows" }
 The workspace also holds **`lace-widgets`**, which draws LaceStyle as custom
 gpui widgets (push buttons, checks, fields, ranges, containers, chrome, item
 views) with vector glyphs. The workbench example fills its panes with them.
+
+### Toolchain
+
+The whole workspace is `edition = "2024"` and needs **Rust 1.100 or newer**:
+`lace-gpui`, `lace-widgets`, `crates/lace-viz` and `crates/lace-viz-gpui` all
+declare `rust-version = "1.100"`, and the workspace resolves with
+`resolver = "3"`. `rust-toolchain.toml` pins `1.100`, so a rustup checkout
+builds with the tested toolchain rather than whatever `stable` is:
+
+```sh
+rustup toolchain install 1.100   # once; the file selects it afterwards
+cargo build --workspace --features gpui-fast
+```
+
+### Visualization crates
+
+`crates/lace-viz` is the workspace's pure visualization core, vendored from
+gpui-toolkit's ISC-licensed `gpui-mesh` and `gpui-scene3d` (see
+`crates/lace-viz/NOTICE.md`): mesh data model, orbit camera, transfer
+functions, chunk preparation, a CPU z-buffer rasterizer, volume raycasting and
+PNG/MP4 movie export. It has no GPUI dependency, so it builds on every backend
+and on wasm.
+
+`crates/lace-viz-gpui` adds the GPUI side: `SceneView`, an element that renders
+a `Scene` from a `Camera` through a pluggable presenter — [`CpuRaster`] by
+default — caching the frame under a presentation key and uploading it with
+`Window::paint_image`; and `LinePlot`, a reusable streaming 2D line plot with
+viewport-driven LTTB decimation, pan/wheel zoom, theme-aware styling and SVG
+export. With the `wgpu` feature it also provides `WgpuPresenter`, which renders
+the scene on a standalone offscreen `wgpu` 31 device and falls back to the CPU
+rasterizer when no GPU can be opened.
+
+Both crates are optional and ride the backend features through the `viz`
+feature, so a default `cargo build` pulls neither. The root `wgpu` feature
+(`viz` plus `lace-viz-gpui/wgpu`) turns on the GPU presenter and the workbench's
+3D View GPU toggle. The workbench uses them:
+`cargo run --features gpui-fast --example lace_workbench` opens the **3D View**
+pane (drag to orbit, scroll to zoom, Fit, Wireframe, and with `wgpu` a GPU
+switch showing the active transport) beside the **2D Graphs** pane (spectrum
+and a live streaming series on `LinePlot`, contours, scatter/bars and SVG
+export).
+
+[`CpuRaster`]: crates/lace-viz-gpui/src/presenter.rs
 
 ## Using it
 
@@ -175,7 +223,7 @@ All but `dump_tokens` need `--features gpui-fast`.
 
 | Example | What it shows |
 |---|---|
-| `lace_workbench` | The full Lace look. The dock, edge tabs, sidebars, floating panes and drop overlay are filled with `lace-widgets` panes. The toolbar has theme and preset pickers and the sidebar focus mode. Takes an optional theme name. |
+| `lace_workbench` | The full Lace look. The dock, edge tabs, sidebars, floating panes and drop overlay are filled with `lace-widgets` panes, plus the **3D View** (`lace-viz-gpui`, GPU toggle when built with `wgpu`) and **2D Graphs** (`LinePlot` plus `gpui-kit` charts) panes. The toolbar has theme and preset pickers and the sidebar focus mode. Takes an optional theme name. |
 | `dock_geometry` | The geometry skin on stock gpui-kit panels: three presets, a Split lab, and a per-panel shadow toggle. |
 | `gallery` | A dock application with a per-token Geometry lab and the Lace style / Theme only toggle. |
 | `widgets` | The gpui-kit component catalogue under a Lace theme. |
@@ -290,10 +338,16 @@ cargo check --all-targets --features gpui-fast
 
 | Suite | Tests | Covers |
 |---|---|---|
-| lib (`--features gpui-fast`) | 48 | Colour math, `BaseStyle`, the skin's theme-to-dock mapping (tab stripes, sidebar rings), geometry defaults and side ownership, overflow, floating sizes and sidebar layout |
+| lib (`--features gpui-fast`) | 83 | Colour math, `BaseStyle`, the skin's theme-to-dock mapping (tab stripes, sidebar rings), geometry defaults and side ownership, overflow, floating sizes and sidebar layout |
 | `tests/engine.rs` | 16 | Every theme derives with a unique fingerprint. Text, surface and status floors, `keep_tint`, geometry passthrough, explicit-colour caps |
 | `tests/classic_parity.rs` | 1 | The classic Basics' shared tokens pinned to Lace 0.9.7 |
-| `lace-widgets` | 29 | LaceStyle tones, rules and paint |
+| `lace-widgets` | 53 | LaceStyle tones, rules and paint |
+| `crates/lace-viz` | 343 | Vendored mesh/scene3d CPU core: geometry and grid limits, camera precision, surface extraction, the rasterizer, transfer functions, volume marching, movie frames, and the five allocation contracts (258 unit, 50 integration, 35 doctests). `--features wgpu` adds 4 GPU renderer tests (`camera_precision`, `gpu_upload_limits`) |
+| `crates/lace-viz-gpui` | 18 | Presenter and `SceneView` rendering/caching, `LinePlot` streaming and SVG, `PlotStyle`, and frame conversion. `--features wgpu` adds 4 `WgpuPresenter`/presenter-switch tests |
+
+`cargo test --workspace --features gpui-fast` runs all of them (516 passed,
+12 ignored with this revision); `--features gpui-fast,wgpu` runs 524 passed,
+12 ignored, including the GPU presenter tests against the local adapter.
 
 A GUI build (`gpui-fast` or `gpui-pre`) links GPUI's windowing stack. On a headless Linux
 box it needs `libxkbcommon`, `libxkbcommon-x11` and related packages;

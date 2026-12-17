@@ -1,0 +1,7 @@
+# The workspace's MSRV, pinned so every member builds on the same toolchain.
+#
+# Both the root crate and `lace-widgets` are `edition = "2024"` and declare
+# `rust-version = "1.100"`; `crates/lace-viz*` match. Rust 1.100 is the first
+# stable release the whole workspace is developed and tested against.
+[toolchain]
+channel = "1.100"

@@ -1,4 +1,11 @@
 /target
+# uv-managed venv for coderadar-rs
+/.venv/
+# coderadar code-intelligence store
+/.coderadar/
+/.coderadar.toml
+# read-only upstream checkout for lace-viz (see upstream/UPSTREAM.md)
+/upstream/
 **/*.rs.bk
 *.pdb
 .DS_Store

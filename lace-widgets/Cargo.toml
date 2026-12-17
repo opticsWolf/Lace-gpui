@@ -1,7 +1,8 @@
 [package]
 name = "lace-widgets"
 version = "0.0.1"
-edition = "2021"
+edition = "2024"
+rust-version = "1.100"
 license = "Apache-2.0"
 description = "LaceStyle for gpui: Lace's flat, vector-drawn control layer as custom gpui widgets."
 

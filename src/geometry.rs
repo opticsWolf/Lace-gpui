@@ -708,10 +708,10 @@ impl GeometryDockSkin {
     }
 
     pub(crate) fn set_frame_padding(&self, padding: [Option<Pixels>; 4], cx: &mut App) {
-        if self.frame_padding.replace(padding) != padding {
-            if let Some(area) = self.area.upgrade() {
-                area.update(cx, |_, cx| cx.notify());
-            }
+        if self.frame_padding.replace(padding) != padding
+            && let Some(area) = self.area.upgrade()
+        {
+            area.update(cx, |_, cx| cx.notify());
         }
     }
 

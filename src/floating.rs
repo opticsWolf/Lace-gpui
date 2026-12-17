@@ -655,10 +655,11 @@ impl FloatingLayer {
                 || resolve(&entry.key, window, cx).is_some_and(|view| {
                     self.float_view(entry.key.clone(), view, entry.position, size, cx)
                 });
-            if restored && entry.home.is_some() {
-                if let Some(pane) = self.panes.iter_mut().find(|pane| pane.key == entry.key) {
-                    pane.home = entry.home.clone();
-                }
+            if restored
+                && let Some(home) = &entry.home
+                && let Some(pane) = self.panes.iter_mut().find(|pane| pane.key == entry.key)
+            {
+                pane.home = Some(home.clone());
             }
             if !restored {
                 // Kept in place: a layout missing one pane is still the

@@ -39,6 +39,14 @@
 //! to check band geometry, drag and resize behavior, and layout round trips,
 //! including panels no host can provide.
 //!
+//! With the `viz` feature (enabled by both backends) the centre dock also has
+//! a **3D View** pane (a torus mesh, orbit/zoom, Fit, Wireframe; with the
+//! `wgpu` feature a GPU button switches the offscreen presenter in and out
+//! and the status line names the active transport) and a **2D Graphs** pane
+//! (4,096-bin spectrum and a 25 Hz streaming series on the reusable
+//! `LinePlot`, plus contours, scatter and bar charts, a Grid toggle and SVG
+//! export of the spectrum).
+//!
 //! Restoring a dock rebuilds its panels through the `PanelRegistry`, so the
 //! panes come back as new entities. Each builder calls
 //! `lace_gpui::restore::track`, and after the load `Sidebars::adopt` and
@@ -58,7 +66,7 @@ use gpui_kit::component::dock::{
 };
 
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::component::theme::ActiveTheme;
+use gpui_kit::component::theme::{ActiveTheme, Theme};
 use gpui_kit::component::Icon;
 use gpui_kit::*;
 
@@ -95,6 +103,24 @@ use lace_widgets::glyph::{self, Dir};
 use lace_widgets::style::{hsla, rules, ActiveStyle, LaceStyle, State};
 use lace_widgets::controls::DynamicRange;
 use lace_widgets::views::{Column, Delegate, ItemModel, ItemView, Mode, SelectionMode, Value};
+
+#[cfg(feature = "viz")]
+use gpui_kit::component::chart::{BarChart, LineChart};
+#[cfg(feature = "viz")]
+use lace_viz::d3::{
+    contour::{Contour, ContourGenerator},
+    scale::{LinearScale, LogScale, Scale},
+};
+#[cfg(feature = "viz")]
+use lace_viz::mesh::{DataSet, Field};
+#[cfg(feature = "viz")]
+use lace_viz::scene3d::{Actor, Scene, TransferFunction};
+#[cfg(feature = "viz")]
+use lace_viz_gpui::{LinePlot, PlotStyle, SceneView};
+#[cfg(feature = "wgpu")]
+use lace_viz_gpui::WgpuPresenter;
+#[cfg(feature = "wgpu")]
+use lace_viz_gpui::CpuRaster;
 
 const THEMES: &[&lace_gpui::engine::ThemeSpec] = &lace_gpui::themes::ALL;
 
@@ -1105,7 +1131,7 @@ impl Render for Appearance {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = cx.lace().clone();
         let w = cx.entity().downgrade();
-        let pal = style.pal(State::NORMAL).clone();
+        let pal = *style.pal(State::NORMAL);
         let swatches = [
             ("window", pal.window),
             ("text", pal.window_text),
@@ -1403,6 +1429,562 @@ impl Render for Mixer {
 }
 
 // ---------------------------------------------------------------------------
+// 3D View: lace-viz-gpui's SceneView over a vendored triangle mesh
+// ---------------------------------------------------------------------------
+
+/// A torus as an unstructured triangle mesh with a point field: the shape
+/// `lace-viz`'s surface preparation and CPU rasterizer consume.
+#[cfg(feature = "viz")]
+fn torus(major: usize, minor: usize) -> DataSet {
+    let mut positions = Vec::with_capacity(major * minor);
+    let mut heights = Vec::with_capacity(major * minor);
+    for i in 0..major {
+        let u = i as f64 / major as f64 * std::f64::consts::TAU;
+        for j in 0..minor {
+            let v = j as f64 / minor as f64 * std::f64::consts::TAU;
+            let (sin_u, cos_u) = u.sin_cos();
+            let (sin_v, cos_v) = v.sin_cos();
+            let ring = 1.0 + 0.45 * cos_v;
+            positions.push([ring * cos_u, ring * sin_u, 0.45 * sin_v]);
+            heights.push(0.45 * sin_v);
+        }
+    }
+    let mut triangles = Vec::with_capacity(major * minor * 2);
+    for i in 0..major {
+        let next_row = (i + 1) % major;
+        for j in 0..minor {
+            let next_col = (j + 1) % minor;
+            let a = (i * minor + j) as u32;
+            let b = (next_row * minor + j) as u32;
+            let c = (i * minor + next_col) as u32;
+            let d = (next_row * minor + next_col) as u32;
+            // Wound counter-clockwise seen from outside, so the rasterizer's
+            // smooth normals point away from the tube.
+            triangles.push([a, b, d]);
+            triangles.push([a, d, c]);
+        }
+    }
+    DataSet::surface("torus", positions, &triangles).with_field(Field::scalar("height", heights))
+}
+
+/// The 3D pane: a `SceneView` with drag-to-orbit and wheel-to-zoom.
+#[cfg(feature = "viz")]
+struct View3d {
+    focus: FocusHandle,
+    view: Entity<SceneView>,
+    wireframe: bool,
+    /// Whether the offscreen GPU presenter is selected (feature `wgpu`).
+    #[cfg(feature = "wgpu")]
+    gpu: bool,
+    drag: Option<Point<Pixels>>,
+}
+
+#[cfg(feature = "viz")]
+dock_panel!(View3d, "3D View", "box");
+
+#[cfg(feature = "viz")]
+impl View3d {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            view: cx.new(|_| SceneView::fitted(Self::scene(false))),
+            wireframe: false,
+            #[cfg(feature = "wgpu")]
+            gpu: false,
+            drag: None,
+        }
+    }
+
+    /// Switches the view between the CPU rasterizer and the offscreen GPU
+    /// presenter; the latter falls back to CPU by itself when no adapter opens.
+    #[cfg(feature = "wgpu")]
+    fn set_gpu(&mut self, gpu: bool, cx: &mut Context<Self>) {
+        self.gpu = gpu;
+        self.view.update(cx, |view, cx| {
+            if gpu {
+                view.set_presenter(WgpuPresenter::new());
+            } else {
+                view.set_presenter(CpuRaster::new());
+            }
+            cx.notify();
+        });
+    }
+
+    fn scene(wireframe: bool) -> Scene {
+        let mut scene = Scene::new().with_actor(
+            Actor::new(torus(36, 18))
+                .coloured_by("height", TransferFunction::viridis([-0.45, 0.45]))
+                .wireframe(wireframe),
+        );
+        // Darker than the panel fill, so the mesh reads as a viewport.
+        scene.background = [0.09, 0.09, 0.12, 1.0];
+        scene
+    }
+}
+
+#[cfg(feature = "viz")]
+impl Render for View3d {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = cx.lace().clone();
+        let w = cx.entity().downgrade();
+        let hint = self
+            .view
+            .read(cx)
+            .last_error()
+            .map_or_else(|| "drag to orbit · scroll to zoom".to_string(), str::to_owned);
+        let transport = self.view.read(cx).presenter_description();
+        let toolbar = row()
+            .child(lw::ToolButton::new("v3-fit", "Fit").on_click(tap(
+                &w,
+                |this: &mut View3d, _, cx| {
+                    this.view.update(cx, |view, cx| {
+                        view.fit();
+                        cx.notify();
+                    });
+                },
+            )))
+            .child(
+                lw::ToolButton::new("v3-wire", "Wireframe")
+                    .checked(self.wireframe)
+                    .on_click(tap(&w, |this: &mut View3d, _, cx| {
+                        this.wireframe = !this.wireframe;
+                        let wireframe = this.wireframe;
+                        this.view.update(cx, |view, cx| {
+                            for actor in &mut view.scene_mut().actors {
+                                actor.wireframe = wireframe;
+                            }
+                            cx.notify();
+                        });
+                    })),
+            );
+        #[cfg(feature = "wgpu")]
+        let toolbar = toolbar.child(
+            lw::ToolButton::new("v3-gpu", "GPU")
+                .checked(self.gpu)
+                .on_click(tap(&w, |this: &mut View3d, _, cx| {
+                    this.set_gpu(!this.gpu, cx);
+                })),
+        );
+        let toolbar = toolbar
+            .child(div().flex_1())
+            .child(div().text_color(muted(&style)).child(transport));
+        pane(&style)
+            .child(toolbar)
+            .child(
+                framed(&style)
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                            this.drag = Some(event.position);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        let Some(last) = this.drag else {
+                            return;
+                        };
+                        this.drag = Some(event.position);
+                        let dx = f32::from(event.position.x - last.x);
+                        let dy = f32::from(event.position.y - last.y);
+                        this.view.update(cx, |view, cx| {
+                            view.orbit(dx * 0.01, -dy * 0.01);
+                            cx.notify();
+                        });
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.drag = None),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.drag = None),
+                    )
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                        let steps = match event.delta {
+                            ScrollDelta::Pixels(delta) => f32::from(delta.y) / 40.0,
+                            ScrollDelta::Lines(delta) => delta.y,
+                            // Backends that page at a time: one notch is enough.
+                            _ => 1.0,
+                        };
+                        let factor = if steps >= 0.0 { 1.0 / 0.92 } else { 0.92 };
+                        this.view.update(cx, |view, cx| {
+                            view.dolly(factor);
+                            cx.notify();
+                        });
+                    }))
+                    .child(self.view.clone()),
+            )
+            .child(div().text_color(muted(&style)).child(hint))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2D Graphs
+// ---------------------------------------------------------------------------
+
+/// One plotted series: an x label and a value.
+#[cfg(feature = "viz")]
+type Curve = Vec<(SharedString, f64)>;
+
+/// A unit-height peak: the shape a spectral line has.
+#[cfg(feature = "viz")]
+fn lorentzian(x: f64, centre: f64, width: f64) -> f64 {
+    let offset = (x - centre) / width;
+    1.0 / (1.0 + offset * offset)
+}
+
+#[cfg(feature = "viz")]
+fn plot_canvas(
+    x_domain: (f64, f64),
+    y_domain: (f64, f64),
+    grid: Option<Hsla>,
+    draw: impl FnOnce(&LinearScale, &LinearScale, &mut Window) + 'static,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let left = bounds.left() + px(2.);
+            let right = bounds.right() - px(2.);
+            let top = bounds.top() + px(2.);
+            let bottom = bounds.bottom() - px(2.);
+            if left >= right || top >= bottom {
+                return;
+            }
+            let x = LinearScale::new()
+                .domain(x_domain.0, x_domain.1)
+                .range(f32::from(left).into(), f32::from(right).into());
+            let y = LinearScale::new()
+                .domain(y_domain.0, y_domain.1)
+                .range(f32::from(bottom).into(), f32::from(top).into());
+            if let Some(color) = grid {
+                let mut path = PathBuilder::stroke(px(1.));
+                for tick in x.ticks(5) {
+                    let tick = px(x.scale(tick) as f32);
+                    path.move_to(point(tick, top));
+                    path.line_to(point(tick, bottom));
+                }
+                for tick in y.ticks(4) {
+                    let tick = px(y.scale(tick) as f32);
+                    path.move_to(point(left, tick));
+                    path.line_to(point(right, tick));
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            draw(&x, &y, window);
+        },
+    )
+    .size_full()
+}
+
+#[cfg(feature = "viz")]
+struct Graphs {
+    focus: FocusHandle,
+    grid: bool,
+    /// 4,096-bin spectrum on the reusable streaming plot.
+    spectrum: Entity<LinePlot>,
+    /// A 20 Hz series fed by a timer, to show the plot streaming.
+    live: Entity<LinePlot>,
+    live_sample: usize,
+    timer: bool,
+    contours: Arc<[Contour]>,
+    calibration: Curve,
+    channels: Curve,
+    status: SharedString,
+    /// Re-styles both plots when the active gpui-kit theme changes.
+    _theme_subscription: Subscription,
+}
+
+#[cfg(feature = "viz")]
+dock_panel!(Graphs, "2D Graphs", "chart-line");
+
+#[cfg(feature = "viz")]
+impl Graphs {
+    const SPECTRUM_BINS: u32 = 4096;
+    const WAVELENGTH: (f64, f64) = (400.0, 1400.0);
+    const FIELD_DOMAIN: (f64, f64) = (-2.0, 2.0);
+    /// Seconds between streaming samples.
+    const LIVE_STEP: f64 = 0.04;
+    /// Seconds of the live series kept in view.
+    const LIVE_WINDOW: f64 = 8.0;
+    /// Samples kept in memory, four times the visible window.
+    const LIVE_SAMPLES: usize = 2_000;
+
+    fn new(cx: &mut Context<Self>) -> Self {
+        let plot_style = PlotStyle::from_theme(cx.theme());
+        let mut spectrum = LinePlot::new(plot_style.clone());
+        let series = spectrum.add_series("luminance");
+        let wavelength = LinearScale::new().range(Self::WAVELENGTH.0, Self::WAVELENGTH.1);
+        spectrum.extend(
+            series,
+            (0..Self::SPECTRUM_BINS).map(|index| {
+                let sample = f64::from(index) / f64::from(Self::SPECTRUM_BINS - 1);
+                let intensity =
+                    0.08 + lorentzian(sample, 0.31, 0.035) + 0.55 * lorentzian(sample, 0.66, 0.06);
+                (wavelength.scale(sample), intensity)
+            }),
+        );
+        spectrum.set_x_domain([Self::WAVELENGTH.0, Self::WAVELENGTH.1]);
+        spectrum.set_y_domain(Some([0.0, 1.05]));
+
+        let mut live = LinePlot::new(plot_style);
+        let live_series = live.add_series("sensor");
+        live.set_capacity(live_series, Some(Self::LIVE_SAMPLES));
+        live.set_x_domain([0.0, Self::LIVE_WINDOW]);
+        let spectrum = cx.new(|_| spectrum);
+        let live = cx.new(|_| live);
+        let _theme_subscription = cx.observe_global::<Theme>(|graphs, cx| {
+            let style = PlotStyle::from_theme(cx.theme());
+            graphs
+                .spectrum
+                .update(cx, |plot, _| plot.set_style(style.clone()));
+            graphs.live.update(cx, |plot, _| plot.set_style(style));
+        });
+
+        const GRID_SIZE: u32 = 64;
+        let (min, max) = Self::FIELD_DOMAIN;
+        let axis = LinearScale::new()
+            .domain(0.0, f64::from(GRID_SIZE - 1))
+            .range(min, max);
+        let values: Vec<_> = (0..GRID_SIZE)
+            .flat_map(|row| {
+                let y = axis.scale(f64::from(row));
+                let axis = &axis;
+                (0..GRID_SIZE).map(move |column| {
+                    let x = axis.scale(f64::from(column));
+                    (-((x + 0.65).powi(2) + (y + 0.3).powi(2)) / 0.32).exp()
+                        + 0.85 * (-((x - 0.65).powi(2) + (y - 0.4).powi(2)) / 0.48).exp()
+                })
+            })
+            .collect();
+        let levels = LogScale::new().domain(0.15, 0.8);
+        let thresholds: Vec<_> = (0..5)
+            .filter_map(|index| levels.invert(f64::from(index) / 4.0))
+            .collect();
+        let contours = ContourGenerator::new(GRID_SIZE as usize, GRID_SIZE as usize)
+            .x(min, max)
+            .y(min, max)
+            .contours(&values, &thresholds)
+            .into();
+
+        // A short calibration run, drawn as dots along its fit.
+        let calibration = (0..14)
+            .map(|i| {
+                let x = i as f64 / 13.0;
+                let noise = if i % 3 == 0 { 0.04 } else { -0.03 };
+                (SharedString::from(format!("{}", 20 + i * 5)), 0.15 + 0.7 * x + noise)
+            })
+            .collect();
+        // Per-channel power, drawn as bars.
+        let channels = ["Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6", "Ch 7", "Ch 8"]
+            .into_iter()
+            .zip([42.0, 58.0, 51.0, 73.0, 66.0, 84.0, 78.0, 61.0])
+            .map(|(name, value)| (SharedString::from(name), value))
+            .collect();
+        Self {
+            focus: cx.focus_handle(),
+            grid: true,
+            spectrum,
+            live,
+            live_sample: 0,
+            timer: false,
+            contours,
+            calibration,
+            channels,
+            status: SharedString::from("drag to pan · scroll to zoom"),
+            _theme_subscription,
+        }
+    }
+
+    /// Starts the 25 Hz timer that streams samples into the live plot, once.
+    fn start_timer(&mut self, cx: &mut Context<Self>) {
+        if self.timer {
+            return;
+        }
+        self.timer = true;
+        let interval = std::time::Duration::from_secs_f64(Self::LIVE_STEP);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(interval).await;
+                if this
+                    .update(cx, |graphs, cx| {
+                        graphs.tick(cx);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    // The pane is gone; stop streaming.
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Appends one sample to the live series and slides the window with it.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let sample = self.live_sample;
+        self.live_sample += 1;
+        let t = sample as f64 * Self::LIVE_STEP;
+        // Deterministic pseudo-noise: the demo needs no clock or RNG crate.
+        let hashed = (sample as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
+        let noise = (hashed as f64 / f64::from(1u32 << 24) - 0.5) * 0.12;
+        let value = 0.62 * (t * 1.9).sin() + 0.24 * (t * 6.1 + 0.7).sin() + noise;
+        self.live.update(cx, |plot, _| {
+            plot.push(0, t, value);
+            plot.set_x_domain([t - Self::LIVE_WINDOW, t]);
+        });
+    }
+
+    /// Applies the Grid toggle to both canvas plots.
+    fn set_grid(&self, cx: &mut Context<Self>, grid: bool) {
+        self.spectrum.update(cx, |plot, _| plot.set_grid(grid));
+        self.live.update(cx, |plot, _| plot.set_grid(grid));
+    }
+
+    /// Writes the spectrum plot as SVG next to the build output.
+    fn export_svg(&mut self, cx: &mut Context<Self>) {
+        let path = std::path::Path::new("target/lace-spectrum.svg");
+        let svg = self.spectrum.update(cx, |plot, _| plot.to_svg(900, 320));
+        self.status = match std::fs::write(path, svg) {
+            Ok(()) => SharedString::from(format!("wrote {}", path.display())),
+            Err(error) => SharedString::from(format!("SVG export failed: {error}")),
+        };
+    }
+}
+
+#[cfg(feature = "viz")]
+impl Render for Graphs {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.start_timer(cx);
+        let style = cx.lace().clone();
+        let w = cx.entity().downgrade();
+        let color = cx.theme().colors.primary;
+        let grid = self
+            .grid
+            .then(|| hsla(rules::frame_line(&style, State::NORMAL)));
+        let contours = self.contours.clone();
+        let live_stats = {
+            let live = self.live.read(cx);
+            (live.samples(), live.drawn_points())
+        };
+        let status = self.status.clone();
+        let plot = |title: SharedString, chart: AnyElement| {
+            framed(&style)
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(8.))
+                .h(px(210.))
+                .flex_none()
+                .child(title)
+                .child(div().flex_1().min_h_0().child(chart))
+        };
+        scroll_pane("graphs-scroll", &style)
+            .child(
+                row()
+                    .child(
+                        lw::ToolButton::new("gr-grid", "Grid")
+                            .checked(self.grid)
+                            .on_click(tap(&w, |g: &mut Graphs, _, cx| {
+                                g.grid = !g.grid;
+                                let grid = g.grid;
+                                g.set_grid(cx, grid);
+                            })),
+                    )
+                    .child(lw::ToolButton::new("gr-fit", "Fit").on_click(tap(
+                        &w,
+                        |g: &mut Graphs, _, cx| {
+                            g.spectrum.update(cx, |plot, _| plot.fit_x());
+                            g.live.update(cx, |plot, cx| {
+                                plot.fit_x();
+                                cx.notify();
+                            });
+                        },
+                    )))
+                    .child(lw::ToolButton::new("gr-svg", "SVG").on_click(tap(
+                        &w,
+                        |g: &mut Graphs, _, cx| {
+                            g.export_svg(cx);
+                            cx.notify();
+                        },
+                    )))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_color(muted(&style))
+                            .child(format!("{status} · live {} of {} samples", live_stats.1, live_stats.0)),
+                    ),
+            )
+            .child(plot(
+                SharedString::from("Spectrum · 4,096 bins · 400–1,400 nm · LTTB per pixel"),
+                self.spectrum.clone().into_any_element(),
+            ))
+            .child(plot(
+                SharedString::from("Live · 25 Hz streaming series · 8 s window"),
+                self.live.clone().into_any_element(),
+            ))
+            .child(plot(
+                SharedString::from("Contours · two Gaussian peaks"),
+                plot_canvas(
+                    Self::FIELD_DOMAIN,
+                    Self::FIELD_DOMAIN,
+                    grid,
+                    move |x, y, window| {
+                        let mut path = PathBuilder::stroke(px(1.25));
+                        for ring in contours.iter().flat_map(|contour| &contour.coordinates) {
+                            let mut points = ring.points.iter().map(|p| {
+                                point(px(x.scale(p.x) as f32), px(y.scale(p.y) as f32))
+                            });
+                            if let Some(first) = points.next() {
+                                path.move_to(first);
+                                for next in points {
+                                    path.line_to(next);
+                                }
+                            }
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, color);
+                        }
+                    },
+                )
+                .into_any_element(),
+            ))
+            .child(plot(
+                SharedString::from("Calibration · 14 points"),
+                LineChart::new(self.calibration.clone())
+                    .id("graphs-calibration")
+                    .x(|item| item.0.clone())
+                    .y(|item| item.1)
+                    .name("Calibration")
+                    .dot()
+                    .grid(self.grid)
+                    .tick_margin(2)
+                    .y_tick_count(4)
+                    .accessibility_label("Calibration points along a linear fit")
+                    .into_any_element(),
+            ))
+            .child(plot(
+                SharedString::from("Channel power"),
+                BarChart::new(self.channels.clone())
+                    .id("graphs-channels")
+                    .band(|item| item.0.clone())
+                    .value(|item| item.1)
+                    .name("Channel power")
+                    .value_axis(true)
+                    .value_tick_count(3)
+                    .grid(self.grid)
+                    .accessibility_label("Per-channel power, eight channels")
+                    .into_any_element(),
+            ))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The workbench
 // ---------------------------------------------------------------------------
 
@@ -1605,6 +2187,10 @@ impl Workbench {
         let console = cx.new(|cx| Console::new(window, cx));
         let problems = cx.new(Problems::new);
         let mixer = cx.new(Mixer::new);
+        #[cfg(feature = "viz")]
+        let view3d = cx.new(View3d::new);
+        #[cfg(feature = "viz")]
+        let graphs = cx.new(Graphs::new);
 
         let left = DockLayout::tabs()
             .panel_view(panel_view(explorer.clone()), cx)
@@ -1617,6 +2203,17 @@ impl Workbench {
             .panel_view(panel_view(layout.clone()), cx)
             .active_index(1);
         let side = DockLayout::tabs().panel_view(panel_view(overview.clone()), cx).active_index(0);
+        #[cfg(feature = "viz")]
+        let viz = DockLayout::tabs()
+            .panel_view(panel_view(view3d.clone()), cx)
+            .panel_view(panel_view(graphs.clone()), cx)
+            .active_index(0);
+        #[cfg(feature = "viz")]
+        let center = DockLayout::h_split()
+            .child(workbench, None)
+            .child(viz, Some(px(360.)))
+            .child(side, Some(px(280.)));
+        #[cfg(not(feature = "viz"))]
         let center = DockLayout::h_split().child(workbench, None).child(side, Some(px(280.)));
         let right = DockLayout::tabs()
             .panel_view(panel_view(properties.clone()), cx)
@@ -1656,6 +2253,13 @@ impl Workbench {
             ("problems", PanelId::from(problems.entity_id())),
             ("mixer", PanelId::from(mixer.entity_id())),
         ];
+        #[cfg_attr(not(feature = "viz"), allow(unused_mut))]
+        let mut keyed: Vec<(&str, PanelId)> = keyed.to_vec();
+        #[cfg(feature = "viz")]
+        keyed.extend([
+            ("view3d", PanelId::from(view3d.entity_id())),
+            ("graphs", PanelId::from(graphs.entity_id())),
+        ]);
         let keyed = Rc::new(keyed);
         let pinned = [PanelId::from(navigation.entity_id()), PanelId::from(mixer.entity_id())];
         let for_sidebars = keyed.clone();
@@ -2108,7 +2712,7 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = cx.lace().clone();
-        let pal = style.pal(State::NORMAL).clone();
+        let pal = *style.pal(State::NORMAL);
         let w = cx.entity().downgrade();
         let theme = self.theme;
         let preset = Preset::ALL.iter().position(|p| *p == self.preset).unwrap_or(0);
@@ -2289,6 +2893,10 @@ fn rebuild(
         "console" => panel_view(cx.new(|cx| Console::new(window, cx))),
         "problems" => panel_view(cx.new(Problems::new)),
         "mixer" => panel_view(cx.new(Mixer::new)),
+        #[cfg(feature = "viz")]
+        "view3d" => panel_view(cx.new(View3d::new)),
+        #[cfg(feature = "viz")]
+        "graphs" => panel_view(cx.new(Graphs::new)),
         _ => return None,
     };
     Some(view)
@@ -2298,7 +2906,7 @@ fn rebuild(
 /// panels a saved layout names. A name with no builder becomes Lace's
 /// placeholder instead, which is the point: the entry is kept.
 fn register_panels(skin: Rc<GeometryDockSkin>, cx: &mut App) {
-    for (key, name) in KEY_TO_PANEL {
+    for (key, name) in panels() {
         let skin = skin.clone();
         register_panel(cx, name, move |_, window, cx| {
             rebuild(key, &skin, window, cx).unwrap_or_else(|| {
@@ -2312,10 +2920,10 @@ fn register_panels(skin: Rc<GeometryDockSkin>, cx: &mut App) {
 
 /// The host key for a registry panel name.
 fn panel_key(name: &str) -> Option<&'static str> {
-    KEY_TO_PANEL
-        .iter()
+    panels()
+        .into_iter()
         .find(|(_, panel)| *panel == name)
-        .map(|(key, _)| *key)
+        .map(|(key, _)| key)
 }
 
 /// The rail icon for a key.
@@ -2334,6 +2942,10 @@ fn key_icon(key: &str) -> Option<Icon> {
         "console" => Console::ICON,
         "problems" => Problems::ICON,
         "mixer" => Mixer::ICON,
+        #[cfg(feature = "viz")]
+        "view3d" => View3d::ICON,
+        #[cfg(feature = "viz")]
+        "graphs" => Graphs::ICON,
         _ => return None,
     }))
 }
@@ -2355,6 +2967,19 @@ const KEY_TO_PANEL: [(&str, &str); 13] = [
     ("problems", "Problems"),
     ("mixer", "Mixer"),
 ];
+
+/// The panes the "viz" feature adds: the vendored 3D core and the chart layer.
+#[cfg(feature = "viz")]
+const VIZ_PANELS: [(&str, &str); 2] = [("view3d", "3D View"), ("graphs", "2D Graphs")];
+
+/// Every panel key this build can rebuild, core panes first.
+fn panels() -> Vec<(&'static str, &'static str)> {
+    #[cfg_attr(not(feature = "viz"), allow(unused_mut))]
+    let mut table = KEY_TO_PANEL.to_vec();
+    #[cfg(feature = "viz")]
+    table.extend(VIZ_PANELS);
+    table
+}
 
 fn main() {
     let theme = std::env::args()

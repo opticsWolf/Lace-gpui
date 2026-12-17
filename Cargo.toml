@@ -1,7 +1,8 @@
 [package]
 name = "lace-gpui"
 version = "0.3.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.100"
 license = "Apache-2.0"
 description = "Lace's OKLCH theming engine, ported to gpui-kit: 37 curated themes, a zero-dependency colour core, a bridge onto gpui_kit::ThemeColor, and Lace's dock look."
 repository = "https://github.com/opticsWolf/Lace-gpui"
@@ -17,10 +18,18 @@ default = []
 # Pick a GPUI backend; `gpui-kit` alone names none:
 # - `gpui-fast`: GPUI Fast (longbridge/gpui-fast), the recommended backend.
 # - `gpui-pre`:  gpui 0.3.
-gpui-fast = ["gpui-kit", "gpui-kit/gpui-fast"]
-gpui-pre = ["gpui-kit", "gpui-kit/gpui-pre"]
+gpui-fast = ["gpui-kit", "gpui-kit/gpui-fast", "viz", "lace-viz-gpui/gpui-fast"]
+gpui-pre = ["gpui-kit", "gpui-kit/gpui-pre", "viz", "lace-viz-gpui/gpui-pre"]
 # Backend-neutral bridge; enabled by either backend feature.
 gpui-kit = ["dep:gpui-kit", "dep:serde", "dep:serde_json"]
+# `lace-viz` (pure mesh/scene/raster core) and its GPUI adapters, which back
+# the workbench's "3D View" and "2D Graphs" panels. Enabled by either backend
+# feature, so the examples see it too; a default build pulls neither crate.
+viz = ["dep:lace-viz", "dep:lace-viz-gpui"]
+# The offscreen wgpu-31 scene presenter behind `lace-viz-gpui/wgpu`. The CPU
+# rasterizer stays the default; this lets the workbench switch on the GPU path
+# when a device is available.
+wgpu = ["viz", "lace-viz-gpui/wgpu"]
 
 [dependencies]
 # Without default features, so only the chosen backend is built.
@@ -32,14 +41,25 @@ gpui-kit = { version = "1.0", optional = true, default-features = false, feature
 ] }
 serde = { version = "1", optional = true, features = ["derive"] }
 serde_json = { version = "1", optional = true }
+# The visualization core and its gpui-kit adapter. Optional: the library never
+# imports them, only `examples/lace_workbench.rs` does.
+lace-viz = { path = "crates/lace-viz", optional = true }
+lace-viz-gpui = { path = "crates/lace-viz-gpui", optional = true, default-features = false }
 
 [dev-dependencies]
 # The backend follows this crate's own feature.
 lace-widgets = { path = "lace-widgets", default-features = false }
 
+[lints.cargo]
+# `lace-viz-gpui` is used by `examples/lace_workbench.rs` only; a library-only
+# build of the `viz` feature therefore looks like an unused optional
+# dependency. Examples and tests do use it.
+unused_dependencies = "allow"
+
 [workspace]
-members = [".", "lace-widgets"]
+members = [".", "crates/lace-viz", "crates/lace-viz-gpui", "lace-widgets"]
 exclude = ["patches"]
+resolver = "3"
 
 [[example]]
 name = "buttons"

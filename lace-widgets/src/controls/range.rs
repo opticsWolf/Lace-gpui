@@ -341,10 +341,10 @@ impl RenderOnce for Slider {
                         }
                         was
                     });
-                    if was {
-                        if let Some(d) = &released {
-                            d(false, window, cx);
-                        }
+                    if was
+                        && let Some(d) = &released
+                    {
+                        d(false, window, cx);
                     }
                 });
             },

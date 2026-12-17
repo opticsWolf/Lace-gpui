@@ -36,19 +36,14 @@
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
 use gpui_kit::gpui::{
-    App, BoxShadow, Div, ElementId, Hsla, InteractiveElement, MouseButton, MouseDownEvent,
-    MouseUpEvent, ParentElement, SharedString, Styled, Window, div, px,
+    App, BoxShadow, Div, Hsla, InteractiveElement, MouseButton, ParentElement, SharedString,
+    Styled, Window, div, px,
 };
-use gpui_kit::prelude::FluentBuilder;
 
 /// Hover halo: tight enough to read as density, not haze.
 const HOVER_BLUR: f32 = 8.0;
 /// Hover halo strength.
 const HOVER_ALPHA: f32 = 0.30;
-/// Press halo: smaller blur, higher alpha — denser and brighter.
-const PRESS_BLUR: f32 = 5.0;
-/// Press halo strength.
-const PRESS_ALPHA: f32 = 0.45;
 
 /// A blurred accent halo. `BoxShadow` is gpui's only blur primitive; with no
 /// offset and an accent colour it reads as a glow.

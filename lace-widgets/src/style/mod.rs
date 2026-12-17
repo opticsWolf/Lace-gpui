@@ -406,8 +406,8 @@ pub fn set_font_scale(scale: f32, cx: &mut App) {
     if cx.has_global::<Theme>() {
         let k = scale / old;
         let theme = Theme::global_mut(cx);
-        theme.font_size = theme.font_size * k;
-        theme.mono_font_size = theme.mono_font_size * k;
+        theme.font_size *= k;
+        theme.mono_font_size *= k;
     }
     if cx.has_global::<LaceStyle>() {
         let style = cx.global::<LaceStyle>().scaled(scale);
@@ -562,10 +562,10 @@ impl ActiveStyle for App {
         if let Some(style) = self.try_global::<ScopedStyle>() {
             return &style.0;
         }
-        if skin::modern_look(self) {
-            if let Some(style) = self.try_global::<ModernStyle>() {
-                return &style.0;
-            }
+        if skin::modern_look(self)
+            && let Some(style) = self.try_global::<ModernStyle>()
+        {
+            return &style.0;
         }
         self.global::<LaceStyle>()
     }

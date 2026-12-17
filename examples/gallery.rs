@@ -223,7 +223,7 @@ fn section(label: &'static str, rule: color::Rgba, muted: color::Rgba) -> impl I
 
 impl Render for GeoPanel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let spec = themes::by_name(self.theme_name).unwrap_or(&themes::ALL[0]);
+        let spec = themes::by_name(self.theme_name).unwrap_or(themes::ALL[0]);
         let t = build_tokens(spec);
         let chrome = format!("{:?}", skin::dock_chrome(spec));
 

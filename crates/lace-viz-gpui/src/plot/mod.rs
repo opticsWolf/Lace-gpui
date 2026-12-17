@@ -1,0 +1,903 @@
+//! A streaming 2D line plot for GPUI.
+//!
+//! [`LinePlot`] is a view (an `Entity` implementing [`Render`]) that keeps a
+//! small number of growing series and paints them against numeric axes with
+//! ticks taken from the vendored scales in [`lace_viz::d3::scale`].
+//!
+//! Three properties make it usable for real-time instrument data:
+//!
+//! - **Streaming.** Series grow through [`LinePlot::push`] and
+//!   [`LinePlot::extend`] and can be capped with [`LinePlot::set_capacity`],
+//!   which drops the oldest samples once the cap is reached. Appending is
+//!   amortised `O(1)`; nothing is copied per frame.
+//! - **Viewport-driven decimation.** Geometry is rebuilt only when the data,
+//!   the visible X range or the pixel width changes, and only for the visible
+//!   samples (with one neighbour outside each edge so the curve reaches the
+//!   plot edge). [`lttb_line_points`] reduces them to one point per pixel
+//!   column, so zooming, panning and resizing each re-decimate to what is
+//!   actually drawn.
+//! - **Interaction.** Left-drag pans, the wheel zooms about the pointer, and
+//!   [`LinePlot::fit_x`] returns to the data extent. The Y axis follows the
+//!   visible samples until it is fixed by [`LinePlot::set_y_domain`].
+//!
+//! Colours come from [`PlotStyle`], which a host builds from the active theme
+//! (see [`PlotStyle::from_theme`]) or from Lace's own tokens.
+//!
+//! ```no_run
+//! use gpui_kit::{Context, IntoElement, Render, Window, px};
+//! use lace_viz_gpui::{LinePlot, PlotStyle};
+//!
+//! struct Spectrum {
+//!     plot: gpui_kit::Entity<LinePlot>,
+//! }
+//!
+//! impl Render for Spectrum {
+//!     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+//!         self.plot.clone()
+//!     }
+//! }
+//!
+//! # fn build(theme: &gpui_kit::component::theme::Theme) -> LinePlot {
+//! let mut plot = LinePlot::new(PlotStyle::from_theme(theme));
+//! let series = plot.add_series("power");
+//! for bin in 0..4_096 {
+//!     let x = f64::from(bin);
+//!     plot.push(series, x, 1.0 / (1.0 + (x - 900.0) * (x - 900.0)));
+//! }
+//! plot.fit_x();
+//! plot
+//! # }
+//! ```
+
+mod paint;
+mod style;
+mod svg;
+
+pub use style::PlotStyle;
+
+use std::sync::Arc;
+
+use gpui_kit::{
+    Context, Hsla, InteractiveElement as _, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString, Size, Styled, Window,
+    div,
+};
+use lace_viz::d3::decimate::{DECIMATION_BUDGET, lttb_line_points};
+use lace_viz::d3::scale::{LinearScale, Scale};
+use lace_viz::d3::decimate::LinePoint;
+
+/// Space reserved around the plot area for the axis labels, in CSS pixels.
+const MARGIN_LEFT: f64 = 48.0;
+/// Space below the plot area for the X tick labels.
+const MARGIN_BOTTOM: f64 = 20.0;
+/// Space above the plot area, so the curve never sits on the frame edge.
+const MARGIN_TOP: f64 = 8.0;
+/// Space right of the plot area.
+const MARGIN_RIGHT: f64 = 10.0;
+/// One point per pixel column below this width is not worth the LTTB pass.
+const MIN_DECIMATION_WIDTH: usize = 32;
+
+/// One named data series.
+struct Series {
+    name: SharedString,
+    color: Option<Hsla>,
+    points: Arc<Vec<LinePoint>>,
+    /// Oldest samples dropped once the series grows past this length.
+    capacity: Option<usize>,
+    /// Bumped on every data change, so cached geometry knows when to rebuild.
+    revision: u64,
+    cache: Option<SeriesGeometry>,
+}
+
+impl Series {
+    fn new(name: impl Into<SharedString>) -> Self {
+        Self {
+            name: name.into(),
+            color: None,
+            points: Arc::new(Vec::new()),
+            capacity: None,
+            revision: 0,
+            cache: None,
+        }
+    }
+
+    fn push(&mut self, x: f64, y: f64) {
+        let points = Arc::make_mut(&mut self.points);
+        points.push(LinePoint::new(x, y));
+        if let Some(capacity) = self.capacity
+            && points.len() > capacity
+        {
+            // Drop a quarter of the window at a time, so streaming stays
+            // amortised O(1) instead of memmoving on every sample.
+            let drop = (capacity / 4).max(1).min(points.len());
+            points.drain(..drop);
+        }
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn clear(&mut self) {
+        Arc::make_mut(&mut self.points).clear();
+        self.cache = None;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn len(&self) -> usize {
+        self.points.len()
+    }
+}
+
+/// Visible samples of one series, decimated to the current pixel width.
+#[derive(Clone)]
+struct SeriesGeometry {
+    /// Identity of the inputs this geometry was built from.
+    key: GeometryKey,
+    points: Vec<LinePoint>,
+    /// Samples inside the visible X range before decimation.
+    visible: usize,
+    /// Finite Y extent of the visible samples.
+    y_extent: Option<[f64; 2]>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GeometryKey {
+    revision: u64,
+    x: [u64; 2],
+    budget: usize,
+}
+
+impl GeometryKey {
+    fn new(revision: u64, x: [f64; 2], budget: usize) -> Self {
+        Self {
+            revision,
+            x: x.map(f64::to_bits),
+            budget,
+        }
+    }
+}
+
+/// The resolved plot layout in local pixels: the same numbers paint the
+/// window and the SVG export.
+#[derive(Clone, Debug)]
+pub struct PlotGeometry {
+    /// Local CSS pixel size of the whole plot, including the axis margins.
+    pub size: [f32; 2],
+    /// Plot area inside the axis margins, as `[left, top, right, bottom]`.
+    pub plot: [f32; 4],
+    /// Visible X domain.
+    pub x_domain: [f64; 2],
+    /// Visible Y domain.
+    pub y_domain: [f64; 2],
+    /// X gridlines and labels, with their local pixel positions.
+    pub x_ticks: Vec<Tick>,
+    /// Y gridlines and labels, with their local pixel positions.
+    pub y_ticks: Vec<Tick>,
+    /// Series polylines in local pixels, ready to stroke.
+    pub series: Vec<SeriesPath>,
+    /// Total samples across all series.
+    pub samples: usize,
+    /// Points actually drawn across all series.
+    pub drawn: usize,
+}
+
+impl PlotGeometry {
+    /// Whether the plot area is large enough to draw anything.
+    #[must_use]
+    pub fn is_drawable(&self) -> bool {
+        self.plot[2] - self.plot[0] >= 2.0 && self.plot[3] - self.plot[1] >= 2.0
+    }
+}
+
+/// One axis gridline: its value, local pixel position and formatted label.
+#[derive(Clone, Debug)]
+pub struct Tick {
+    /// Scale value the tick marks.
+    pub value: f64,
+    /// Local pixel position along its axis.
+    pub position: f32,
+    /// Formatted label text.
+    pub label: SharedString,
+}
+
+/// One series' polyline in local pixels.
+#[derive(Clone, Debug)]
+pub struct SeriesPath {
+    /// Visible colour.
+    pub color: Hsla,
+    /// Samples inside the visible X range, before decimation.
+    pub visible: usize,
+    /// Polyline vertices, in drawing order.
+    pub points: Vec<[f32; 2]>,
+}
+
+/// The interaction state left behind by the last layout, in window pixels.
+#[derive(Clone, Copy)]
+struct Layout {
+    origin: Point<Pixels>,
+    plot: [f32; 4],
+    x: LinearScale,
+    y: LinearScale,
+    x_domain: [f64; 2],
+    y_domain: [f64; 2],
+}
+
+/// A streaming 2D line plot.
+///
+/// The view owns its series, the visible viewport and the drawing style, so a
+/// host only appends samples and calls `cx.notify()`; see the module docs.
+pub struct LinePlot {
+    series: Vec<Series>,
+    viewport: Viewport,
+    style: PlotStyle,
+    grid: bool,
+    x_ticks: usize,
+    y_ticks: usize,
+    /// How many points the last layout actually drew, for status lines.
+    last_drawn: usize,
+    last_samples: usize,
+    layout: Option<Layout>,
+    drag: Option<Point<Pixels>>,
+}
+
+/// The visible data window: X is always explicit, Y follows the data until
+/// the user fixes it.
+#[derive(Clone, Copy, Debug)]
+struct Viewport {
+    x: [f64; 2],
+    y: Option<[f64; 2]>,
+}
+
+impl Default for LinePlot {
+    fn default() -> Self {
+        Self::new(PlotStyle::default())
+    }
+}
+
+impl LinePlot {
+    /// Creates an empty plot with the given colours.
+    #[must_use]
+    pub fn new(style: PlotStyle) -> Self {
+        Self {
+            series: Vec::new(),
+            viewport: Viewport {
+                x: [0.0, 1.0],
+                y: None,
+            },
+            style,
+            grid: true,
+            x_ticks: 6,
+            y_ticks: 4,
+            last_drawn: 0,
+            last_samples: 0,
+            layout: None,
+            drag: None,
+        }
+    }
+
+    /// The drawing style.
+    #[must_use]
+    pub fn style(&self) -> &PlotStyle {
+        &self.style
+    }
+
+    /// Replaces the drawing style, e.g. after a theme change.
+    pub fn set_style(&mut self, style: PlotStyle) {
+        self.style = style;
+        self.invalidate();
+    }
+
+    /// Whether gridlines are drawn.
+    #[must_use]
+    pub fn grid(&self) -> bool {
+        self.grid
+    }
+
+    /// Turns gridlines on or off.
+    pub fn set_grid(&mut self, grid: bool) {
+        self.grid = grid;
+    }
+
+    /// Appends a series and returns its index.
+    pub fn add_series(&mut self, name: impl Into<SharedString>) -> usize {
+        self.series.push(Series::new(name));
+        self.series.len() - 1
+    }
+
+    /// Overrides a series' colour; by default each series takes a colour from
+    /// the style's palette.
+    pub fn set_series_color(&mut self, index: usize, color: Hsla) {
+        if let Some(series) = self.series.get_mut(index) {
+            series.color = Some(color);
+        }
+    }
+
+    /// A series' label.
+    #[must_use]
+    pub fn series_name(&self, index: usize) -> Option<&str> {
+        self.series.get(index).map(|series| series.name.as_ref())
+    }
+
+    /// A series' sample count.
+    #[must_use]
+    pub fn series_len(&self, index: usize) -> usize {
+        self.series.get(index).map_or(0, Series::len)
+    }
+
+    /// Caps a series' length, dropping the oldest samples as it grows.
+    pub fn set_capacity(&mut self, index: usize, capacity: Option<usize>) {
+        if let Some(series) = self.series.get_mut(index) {
+            series.capacity = capacity.map(|cap| cap.max(2));
+        }
+    }
+
+    /// Appends one sample to a series.
+    ///
+    /// Out-of-order X values are kept as given; the plot then decimates the
+    /// whole series instead of the visible window, because the visible window
+    /// can only be sliced by binary search when X is sorted.
+    pub fn push(&mut self, index: usize, x: f64, y: f64) {
+        if let Some(series) = self.series.get_mut(index) {
+            series.push(x, y);
+        }
+    }
+
+    /// Appends samples to a series.
+    pub fn extend(&mut self, index: usize, points: impl IntoIterator<Item = (f64, f64)>) {
+        if let Some(series) = self.series.get_mut(index) {
+            for (x, y) in points {
+                series.push(x, y);
+            }
+        }
+    }
+
+    /// Drops every sample of a series, keeping its identity and colour.
+    pub fn clear(&mut self, index: usize) {
+        if let Some(series) = self.series.get_mut(index) {
+            series.clear();
+        }
+    }
+
+    /// The visible X domain.
+    #[must_use]
+    pub fn x_domain(&self) -> [f64; 2] {
+        self.viewport.x
+    }
+
+    /// Sets the visible X domain. It is ordered and kept finite.
+    pub fn set_x_domain(&mut self, domain: [f64; 2]) {
+        self.viewport.x = ordered_domain(domain, self.viewport.x);
+        self.layout = None;
+    }
+
+    /// The fixed Y domain, or `None` when the axis follows the data.
+    #[must_use]
+    pub fn y_domain(&self) -> Option<[f64; 2]> {
+        self.viewport.y
+    }
+
+    /// Fixes the Y domain, or returns the axis to following the data.
+    pub fn set_y_domain(&mut self, domain: Option<[f64; 2]>) {
+        self.viewport.y = domain.map(|domain| ordered_domain(domain, [-1.0, 1.0]));
+        self.layout = None;
+    }
+
+    /// The data extent across all series, as `([x0, x1], [y0, y1])`.
+    #[must_use]
+    pub fn data_bounds(&self) -> Option<([f64; 2], [f64; 2])> {
+        let mut extents: Option<([f64; 2], [f64; 2])> = None;
+        for series in &self.series {
+            for point in series.points.iter() {
+                if !point.x.is_finite() || !point.y.is_finite() {
+                    continue;
+                }
+                let entry = extents.get_or_insert((
+                    [point.x, point.x],
+                    [point.y, point.y],
+                ));
+                entry.0[0] = entry.0[0].min(point.x);
+                entry.0[1] = entry.0[1].max(point.x);
+                entry.1[0] = entry.1[0].min(point.y);
+                entry.1[1] = entry.1[1].max(point.y);
+            }
+        }
+        extents
+    }
+
+    /// Sets the X axis to the data extent, with a small margin.
+    pub fn fit_x(&mut self) {
+        if let Some(([x0, x1], _)) = self.data_bounds() {
+            self.set_x_domain(padded([x0, x1], 0.02));
+        }
+    }
+
+    /// Sets both axes to the data extent.
+    pub fn fit_all(&mut self) {
+        if let Some((x, y)) = self.data_bounds() {
+            self.set_x_domain(padded(x, 0.02));
+            self.set_y_domain(Some(padded(y, 0.06)));
+        }
+    }
+
+    /// Pans both axes by a pixel delta, using the scales of the last paint.
+    pub fn pan_pixels(&mut self, dx: f32, dy: f32) {
+        let Some(layout) = self.layout else {
+            return;
+        };
+        let width = f64::from(layout.plot[2] - layout.plot[0]).max(1.0);
+        let height = f64::from(layout.plot[3] - layout.plot[1]).max(1.0);
+        let x_span = layout.x_domain[1] - layout.x_domain[0];
+        let y_span = layout.y_domain[1] - layout.y_domain[0];
+        let x_shift = -f64::from(dx) * x_span / width;
+        let y_shift = f64::from(dy) * y_span / height;
+        self.set_x_domain([layout.x_domain[0] + x_shift, layout.x_domain[1] + x_shift]);
+        self.set_y_domain(Some([layout.y_domain[0] + y_shift, layout.y_domain[1] + y_shift]));
+    }
+
+    /// Zooms both axes by `factor` (`< 1` zooms in), anchored at `position`
+    /// when it is inside the plot area and at the centre otherwise.
+    pub fn zoom_at(&mut self, factor: f64, position: Option<Point<Pixels>>) {
+        let Some(layout) = self.layout else {
+            return;
+        };
+        let factor = if factor.is_finite() && factor > 0.0 {
+            factor
+        } else {
+            return;
+        };
+        let anchor = position.map(|position| {
+            [
+                f64::from(position.x - layout.origin.x),
+                f64::from(position.y - layout.origin.y),
+            ]
+        });
+        let inside = anchor.is_some_and(|[x, y]| {
+            x >= f64::from(layout.plot[0])
+                && x <= f64::from(layout.plot[2])
+                && y >= f64::from(layout.plot[1])
+                && y <= f64::from(layout.plot[3])
+        });
+        let [ax, ay] = if inside {
+            let [x, y] = anchor.expect("anchor checked inside the plot area");
+            [
+                layout
+                    .x
+                    .invert(x)
+                    .unwrap_or(f64::midpoint(layout.x_domain[0], layout.x_domain[1])),
+                layout
+                    .y
+                    .invert(y)
+                    .unwrap_or(f64::midpoint(layout.y_domain[0], layout.y_domain[1])),
+            ]
+        } else {
+            [
+                f64::midpoint(layout.x_domain[0], layout.x_domain[1]),
+                f64::midpoint(layout.y_domain[0], layout.y_domain[1]),
+            ]
+        };
+        let zoom = |domain: [f64; 2], anchor: f64| {
+            [anchor + (domain[0] - anchor) * factor, anchor + (domain[1] - anchor) * factor]
+        };
+        self.set_x_domain(zoom(layout.x_domain, ax));
+        self.set_y_domain(Some(zoom(layout.y_domain, ay)));
+    }
+
+    /// Points drawn by the last layout, across all series.
+    #[must_use]
+    pub fn drawn_points(&self) -> usize {
+        self.last_drawn
+    }
+
+    /// Samples held by all series.
+    #[must_use]
+    pub fn samples(&self) -> usize {
+        self.series.iter().map(Series::len).sum()
+    }
+
+    fn invalidate(&mut self) {
+        for series in &mut self.series {
+            series.cache = None;
+        }
+        self.layout = None;
+    }
+
+    /// Ensures a series' decimated geometry matches the current inputs.
+    fn prepare_series(&mut self, index: usize, x_domain: [f64; 2], budget: usize) {
+        let Some(series) = self.series.get_mut(index) else {
+            return;
+        };
+        let key = GeometryKey::new(series.revision, x_domain, budget);
+        if series.cache.as_ref().is_some_and(|cache| cache.key == key) {
+            return;
+        }
+        let mut y_extent: Option<[f64; 2]> = None;
+        let (visible, points) = if is_sorted(&series.points) {
+            let (start, end) = visible_range(&series.points, x_domain);
+            let slice = &series.points[start..end];
+            for point in slice {
+                if point.y.is_finite() {
+                    let extent = y_extent.get_or_insert([point.y, point.y]);
+                    extent[0] = extent[0].min(point.y);
+                    extent[1] = extent[1].max(point.y);
+                }
+            }
+            (slice.len(), decimate(slice, budget))
+        } else {
+            for point in series.points.iter() {
+                if point.y.is_finite() {
+                    let extent = y_extent.get_or_insert([point.y, point.y]);
+                    extent[0] = extent[0].min(point.y);
+                    extent[1] = extent[1].max(point.y);
+                }
+            }
+            let all: &[LinePoint] = &series.points;
+            (all.len(), decimate(all, budget))
+        };
+        series.cache = Some(SeriesGeometry {
+            key,
+            points,
+            visible,
+            y_extent,
+        });
+    }
+
+    /// Resolves the layout for a plot of `size` CSS pixels at `origin`.
+    fn layout(&mut self, origin: Point<Pixels>, size: Size<Pixels>) -> PlotGeometry {
+        let width = f32::from(size.width).max(0.0);
+        let height = f32::from(size.height).max(0.0);
+        let plot = [
+            MARGIN_LEFT as f32,
+            MARGIN_TOP as f32,
+            (width - MARGIN_RIGHT as f32).max(0.0),
+            (height - MARGIN_BOTTOM as f32).max(0.0),
+        ];
+        let plot_width = f64::from((plot[2] - plot[0]).max(0.0));
+        let plot_height = f64::from((plot[3] - plot[1]).max(0.0));
+        let budget = decimation_budget(plot_width);
+
+        // Decimate first: the auto Y domain is the visible data extent.
+        let x_domain = ordered_domain(self.viewport.x, [-1.0, 1.0]);
+        for index in 0..self.series.len() {
+            self.prepare_series(index, x_domain, budget);
+        }
+        let mut y_extent: Option<[f64; 2]> = None;
+        for series in &self.series {
+            let Some(cache) = &series.cache else {
+                continue;
+            };
+            let Some(extent) = cache.y_extent else {
+                continue;
+            };
+            let entry = y_extent.get_or_insert(extent);
+            entry[0] = entry[0].min(extent[0]);
+            entry[1] = entry[1].max(extent[1]);
+        }
+        let y_domain = self
+            .viewport
+            .y
+            .or_else(|| y_extent.map(|extent| padded(extent, 0.08)))
+            .map_or([-1.0, 1.0], |domain| nice_domain(domain, self.y_ticks));
+
+        let x = LinearScale::new()
+            .domain(x_domain[0], x_domain[1])
+            .range(f64::from(plot[0]), f64::from(plot[2]));
+        let y = LinearScale::new()
+            .domain(y_domain[0], y_domain[1])
+            .range(f64::from(plot[3]), f64::from(plot[1]));
+
+        let x_tick_count = ((plot_width / 80.0).floor() as usize).clamp(2, self.x_ticks.max(2));
+        let y_tick_count = ((plot_height / 36.0).floor() as usize).clamp(2, self.y_ticks.max(2));
+        let x_ticks = x
+            .ticks(x_tick_count)
+            .into_iter()
+            .filter(|value| value.is_finite())
+            .filter(|value| *value >= x_domain[0] && *value <= x_domain[1])
+            .map(|value| Tick {
+                value,
+                position: x.scale(value) as f32,
+                label: format_tick(value),
+            })
+            .collect();
+        let y_ticks = y
+            .ticks(y_tick_count)
+            .into_iter()
+            .filter(|value| value.is_finite())
+            .filter(|value| *value >= y_domain[0] && *value <= y_domain[1])
+            .map(|value| Tick {
+                value,
+                position: y.scale(value) as f32,
+                label: format_tick(value),
+            })
+            .collect();
+
+        let mut series_paths = Vec::with_capacity(self.series.len());
+        let mut samples = 0;
+        let mut drawn = 0;
+        for (index, series) in self.series.iter().enumerate() {
+            samples += series.len();
+            let Some(cache) = &series.cache else {
+                continue;
+            };
+            drawn += cache.points.len();
+            let color = series
+                .color
+                .unwrap_or_else(|| self.style.palette(index));
+            let points = cache
+                .points
+                .iter()
+                .filter(|point| point.x.is_finite() && point.y.is_finite())
+                .map(|point| [x.scale(point.x) as f32, y.scale(point.y) as f32])
+                .collect();
+            series_paths.push(SeriesPath {
+                color,
+                visible: cache.visible,
+                points,
+            });
+        }
+        self.last_samples = samples;
+        self.last_drawn = drawn;
+        self.layout = Some(Layout {
+            origin,
+            plot,
+            x,
+            y,
+            x_domain,
+            y_domain,
+        });
+        PlotGeometry {
+            size: [width, height],
+            plot,
+            x_domain,
+            y_domain,
+            x_ticks,
+            y_ticks,
+            series: series_paths,
+            samples,
+            drawn,
+        }
+    }
+
+    /// Resolves the layout for a plot of the given size without a window, for
+    /// headless geometry checks.
+    #[must_use]
+    pub fn geometry(&mut self, width: u32, height: u32) -> PlotGeometry {
+        self.layout(
+            Point::new(gpui_kit::px(0.0), gpui_kit::px(0.0)),
+            Size {
+                width: gpui_kit::px(width as f32),
+                height: gpui_kit::px(height as f32),
+            },
+        )
+    }
+}
+
+impl Render for LinePlot {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+        let background = self.style.background;
+        let element = paint::PlotElement {
+            plot: cx.entity(),
+        };
+        let wheel_factor = self.style.zoom_factor;
+        div()
+            .size_full()
+            .bg(background)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    this.drag = Some(event.position);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let Some(last) = this.drag else {
+                    return;
+                };
+                this.drag = Some(event.position);
+                let dx = f32::from(event.position.x - last.x);
+                let dy = f32::from(event.position.y - last.y);
+                this.pan_pixels(dx, dy);
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.drag = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.drag = None),
+            )
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                // Convert to pixels (one line is 40 px on both backends) and
+                // back to wheel steps, so lines, pixels and paged deltas all
+                // zoom by the same amount per notch.
+                let delta = event.delta.pixel_delta(gpui_kit::px(40.0));
+                let steps = f32::from(delta.y) / 40.0;
+                let factor = wheel_factor.powf(f64::from(steps));
+                this.zoom_at(factor, Some(event.position));
+                cx.notify();
+            }))
+            .child(element)
+    }
+}
+
+/// Converts a sample slice to at most `budget` points.
+fn decimate(points: &[LinePoint], budget: usize) -> Vec<LinePoint> {
+    if points.len() <= budget {
+        return points.to_vec();
+    }
+    lttb_line_points(points, budget)
+}
+
+/// Whether X is non-decreasing, i.e. the visible window can be sliced by
+/// binary search.
+fn is_sorted(points: &[LinePoint]) -> bool {
+    points.windows(2).all(|window| window[0].x <= window[1].x)
+}
+
+/// The `[start, end)` range of samples to draw: everything inside `domain`,
+/// plus one sample on each side so the curve reaches the plot edge.
+fn visible_range(points: &[LinePoint], domain: [f64; 2]) -> (usize, usize) {
+    if points.is_empty() {
+        return (0, 0);
+    }
+    let [lo, hi] = [domain[0].min(domain[1]), domain[0].max(domain[1])];
+    let start = points.partition_point(|point| point.x < lo).saturating_sub(1);
+    let end = points
+        .partition_point(|point| point.x <= hi)
+        .saturating_add(1)
+        .min(points.len());
+    (start.min(end), end)
+}
+
+/// One point per pixel column, capped at the vendored budget.
+fn decimation_budget(plot_width: f64) -> usize {
+    let width = plot_width.max(0.0) as usize;
+    width.clamp(MIN_DECIMATION_WIDTH, DECIMATION_BUDGET)
+}
+
+/// Orders a domain and falls back to `fallback` when it is degenerate.
+fn ordered_domain(domain: [f64; 2], fallback: [f64; 2]) -> [f64; 2] {
+    let [lo, hi] = [domain[0].min(domain[1]), domain[0].max(domain[1])];
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+        return fallback;
+    }
+    [lo, hi]
+}
+
+/// Grows a degenerate extent by a fraction of its span, or by one when it has
+/// no span at all.
+fn padded(domain: [f64; 2], fraction: f64) -> [f64; 2] {
+    let [lo, hi] = [domain[0].min(domain[1]), domain[0].max(domain[1])];
+    if !lo.is_finite() || !hi.is_finite() {
+        return [-1.0, 1.0];
+    }
+    let span = hi - lo;
+    let pad = if span > 0.0 {
+        span * fraction
+    } else {
+        lo.abs().max(1.0) * 0.05
+    };
+    let padded = [lo - pad, hi + pad];
+    if padded.iter().all(|value| value.is_finite()) {
+        padded
+    } else {
+        [lo, hi.max(lo + 1.0)]
+    }
+}
+
+/// Extends a domain to tick boundaries so the top and bottom gridlines sit on
+/// the axis ends.
+fn nice_domain(domain: [f64; 2], ticks: usize) -> [f64; 2] {
+    let domain = ordered_domain(domain, [-1.0, 1.0]);
+    let scale = LinearScale::new()
+        .domain(domain[0], domain[1])
+        .nice(Some(ticks.max(2)));
+    ordered_domain(
+        [scale.domain_min(), scale.domain_max()],
+        domain,
+    )
+}
+
+/// Formats an axis value without trailing noise; large and small magnitudes
+/// switch to exponent form.
+fn format_tick(value: f64) -> SharedString {
+    let magnitude = value.abs();
+    if value == 0.0 {
+        return SharedString::from("0");
+    }
+    if !(1e-3..1e5).contains(&magnitude) {
+        return SharedString::from(format!("{value:.1e}"));
+    }
+    let decimals = if magnitude >= 100.0 {
+        0
+    } else if magnitude >= 10.0 {
+        1
+    } else if magnitude >= 1.0 {
+        2
+    } else {
+        3
+    };
+    SharedString::from(format!("{value:.decimals$}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plot() -> LinePlot {
+        let mut plot = LinePlot::new(PlotStyle::default());
+        let series = plot.add_series("s");
+        for index in 0..10_000 {
+            let x = f64::from(index);
+            plot.push(series, x, (x * 0.01).sin());
+        }
+        plot.set_x_domain([0.0, 9_999.0]);
+        plot
+    }
+
+    #[test]
+    fn geometry_decimates_to_the_pixel_width() {
+        let mut plot = plot();
+        let geometry = plot.geometry(320, 180);
+        assert!(geometry.is_drawable());
+        assert_eq!(geometry.samples, 10_000);
+        let drawn = geometry.series[0].points.len();
+        assert!(drawn <= 10_000, "{drawn}");
+        assert!(drawn > 100, "{drawn} points for 320 px");
+        assert!(plot.drawn_points() > 0);
+    }
+
+    #[test]
+    fn zooming_the_viewport_redraws_fewer_samples() {
+        let mut plot = plot();
+        let all = plot.geometry(400, 200).series[0].points.len();
+        plot.set_x_domain([4_000.0, 4_100.0]);
+        let zoomed = plot.geometry(400, 200).series[0].points.len();
+        assert!(zoomed < all, "{zoomed} vs {all}");
+        assert!(zoomed >= 2);
+    }
+
+    #[test]
+    fn appending_keeps_streaming_series_bounded() {
+        let mut plot = LinePlot::new(PlotStyle::default());
+        let series = plot.add_series("live");
+        plot.set_capacity(series, Some(1_000));
+        for index in 0..5_000 {
+            plot.push(series, f64::from(index), 1.0);
+        }
+        let len = plot.series_len(series);
+        assert!(len <= 1_000, "{len}");
+        assert!(len >= 500, "{len}");
+    }
+
+    #[test]
+    fn fitting_uses_the_data_extent() {
+        let mut plot = plot();
+        plot.fit_x();
+        let domain = plot.x_domain();
+        assert!(domain[0] <= 0.0 && domain[1] >= 9_999.0, "{domain:?}");
+    }
+
+    #[test]
+    fn visible_range_keeps_one_sample_past_each_edge() {
+        let points: Vec<_> = (0..10).map(|x| LinePoint::new(f64::from(x), 0.0)).collect();
+        let (start, end) = visible_range(&points, [4.5, 6.5]);
+        assert_eq!((start, end), (4, 8));
+    }
+
+    #[test]
+    fn tick_labels_stay_short() {
+        assert_eq!(format_tick(0.0), "0");
+        assert_eq!(format_tick(12.5), "12.5");
+        assert_eq!(format_tick(0.25), "0.250");
+        assert!(format_tick(1.5e9).contains('e'));
+    }
+
+    #[test]
+    fn panning_moves_the_domain_by_the_pixel_delta() {
+        let mut plot = plot();
+        let _ = plot.geometry(400, 200);
+        let before = plot.x_domain();
+        plot.pan_pixels(-10.0, 0.0);
+        let after = plot.x_domain();
+        assert!(after[0] > before[0]);
+        assert!(after[1] > before[1]);
+    }
+}

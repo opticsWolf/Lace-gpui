@@ -562,12 +562,13 @@ impl RenderOnce for Scrollbar {
                     if phase != DispatchPhase::Bubble || !ev.dragging() {
                         return;
                     }
-                    if let Some((from, v0)) = mv.read(cx).drag {
-                        if travel > 0.0 {
-                            let v = (v0 + ((along_of(ev.position) - from) / travel) as f64 * max).clamp(0.0, max);
-                            if v != value {
-                                f(v, window, cx);
-                            }
+                    if let Some((from, v0)) = mv.read(cx).drag
+                        && travel > 0.0
+                    {
+                        let v = (v0 + ((along_of(ev.position) - from) / travel) as f64 * max)
+                            .clamp(0.0, max);
+                        if v != value {
+                            f(v, window, cx);
                         }
                     }
                 });

@@ -331,11 +331,11 @@ impl ThemeOverrides {
             };
             match key.as_str() {
                 "base" | "extends" => {
-                    if key == "base" {
-                        if let Some(colour) = crate::theme_json::parse_colour(text) {
-                            overrides.push(key, colour);
-                            continue;
-                        }
+                    if key == "base"
+                        && let Some(colour) = crate::theme_json::parse_colour(text)
+                    {
+                        overrides.push(key, colour);
+                        continue;
                     }
                     if crate::themes::by_name(text).is_some() {
                         overrides.base = Some(text.clone());

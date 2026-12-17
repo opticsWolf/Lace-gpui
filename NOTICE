@@ -18,6 +18,20 @@ The OKLab constants come from Björn Ottosson's OKLab (published 2020,
 https://bottosson.github.io/posts/oklab/), used by Lace's colour science and
 by this port in the same matrix form.
 
+`crates/lace-viz` vendors the CPU core of gpui-toolkit under the ISC licence,
+and ports gpui-scene3d's offscreen wgpu renderer (`gpu_render.rs`) to wgpu 31
+behind its optional `wgpu` feature:
+
+  gpui-toolkit: https://github.com/pierreaubert/gpui-toolkit
+  Copyright 2025-2025 Pierre F. Aubert
+  SPDX-License-Identifier: ISC
+  pinned at commit a2831b8cab29059415798b297578ebef9463d5df
+  crates copied: gpui-mesh, gpui-scene3d, gpui-d3rs, gpui-px, gpui-profiler
+
+Every copied file keeps its ISC header; the full notice, the licence text and
+the list of adjustments (including the wgpu 31 renderer port) are in
+`crates/lace-viz/NOTICE.md`.
+
 This project is licensed under the Apache License, Version 2.0
 (http://www.apache.org/licenses/LICENSE-2.0). Lace itself is licensed under
 the Apache License, Version 2.0.
