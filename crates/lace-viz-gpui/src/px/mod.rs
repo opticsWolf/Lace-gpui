@@ -160,6 +160,8 @@ pub enum ChartModel {
     Chord(ChordModel),
     /// Force-directed network graph.
     Network(NetworkModel),
+    /// 3D line or scatter chart backed by `scene3d`/`SceneView`.
+    Plot3D(Box<Plot3DModel>),
 }
 
 impl ChartModel {
@@ -192,6 +194,7 @@ impl ChartModel {
             Self::Sankey(model) => model.options.size,
             Self::Chord(model) => model.options.size,
             Self::Network(model) => model.options.size,
+            Self::Plot3D(model) => model.options.size,
         }
     }
 
@@ -224,6 +227,7 @@ impl ChartModel {
             Self::Sankey(model) => Some(&model.options),
             Self::Chord(model) => Some(&model.options),
             Self::Network(model) => Some(&model.options),
+            Self::Plot3D(model) => Some(&model.options),
         }
     }
 }
@@ -322,7 +326,8 @@ fn model_domains(model: &ChartModel) -> Option<DomainInfo> {
         | ChartModel::Tree(_)
         | ChartModel::Sankey(_)
         | ChartModel::Chord(_)
-        | ChartModel::Network(_) => None,
+        | ChartModel::Network(_)
+        | ChartModel::Plot3D(_) => None,
         ChartModel::Violin(m) => Some(DomainInfo {
             x: m.x_domain,
             y: m.y_domain,
@@ -589,6 +594,12 @@ impl BuildChart for NetworkChart {
     }
 }
 
+impl BuildChart for Plot3DChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Plot3D(Box::new(self.resolve()?)))
+    }
+}
+
 type FacetCellEntry = (
     usize,
     usize,
@@ -754,6 +765,9 @@ impl ChartView {
             })),
             ChartModel::Surface3D(surface) => Some(cx.new(|_| {
                 SceneView::new(surface.scene.clone(), surface.camera, CpuRaster::new())
+            })),
+            ChartModel::Plot3D(plot) => Some(cx.new(|_| {
+                SceneView::new(plot.scene.clone(), plot.camera, CpuRaster::new())
             })),
             _ => None,
         };
@@ -1044,6 +1058,7 @@ impl Render for ChartView {
                 ChartModel::Surface3D(model) => {
                     (model.options.title.clone(), model.scene.background)
                 }
+                ChartModel::Plot3D(model) => (model.options.title.clone(), model.scene.background),
                 _ => (None, [0.08, 0.09, 0.11, 1.0]),
             };
             let bg = Hsla::from(Rgba {

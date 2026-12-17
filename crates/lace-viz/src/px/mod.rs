@@ -59,8 +59,9 @@ pub use charts::{
     LineLayout, LineModel, LineSeriesData, LineSeriesLayout, MeshLayout, MeshModel, MeshPlotChart,
     NetworkChart, NetworkEdgeLayout, NetworkLayout, NetworkModel, NetworkNodeLayout, PackBuilder,
     PackCircleLayout, PackLayoutResult, PackModel, PieChart, PieLayout, PieModel, PieSliceLayout,
-    PolarAxisLabel, PolarChart, PolarLayout, PolarModel, PolarPointLayout, PolarRingLayout,
-    PolarSeries, PolarSeriesLayout, RidgelineChart, RidgelineEntry, RidgelineLayout,
+    Plot3DChart, Plot3DKind, Plot3DLayout, Plot3DModel, Plot3DSeries, PolarAxisLabel,
+    PolarChart, PolarLayout, PolarModel, PolarPointLayout, PolarRingLayout, PolarSeries,
+    PolarSeriesLayout, RidgelineChart, RidgelineEntry, RidgelineLayout,
     RidgelineModel, SankeyChart, SankeyLayout, SankeyLinkColor, SankeyLinkLayout, SankeyModel,
     SankeyNodeAlignment, SankeyNodeLayout, ScatterChart, ScatterLayout, ScatterModel,
     ScatterPoint, ScatterSeries, SunburstBuilder, SunburstLayout, SunburstModel,
@@ -72,8 +73,9 @@ pub use charts::{
 };
 pub use charts::{
     area, bar, boxplot, chord, contour, dendrogram, density_contour, donut, heatmap, hexbin,
-    histogram, icicle, isoline, layout_facets, line, line_xy, mesh_plot, network, pack, pie,
-    polar, radar, ridgeline, sankey, scatter, sunburst, surface3d, tree, treemap, violin, voronoi,
+    histogram, icicle, isoline, layout_facets, line, line3d, line_xy, mesh_plot, network, pack,
+    pie, polar, radar, ridgeline, sankey, scatter, scatter3d, sunburst, surface3d, tree, treemap,
+    violin, voronoi,
 };
 pub use crate::d3::contour::KernelType;
 pub use annotations::{

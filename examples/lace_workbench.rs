@@ -2589,6 +2589,54 @@ impl Charts {
             .build(cx)
             .expect("network demo data is valid");
 
+        let line3d_data: Vec<(f64, f64, f64)> = (0..54)
+            .map(|index| {
+                let t = f64::from(index) / 53.0;
+                let angle = t * std::f64::consts::TAU * 2.5;
+                let radius = 0.7 + 0.35 * t;
+                (
+                    radius * angle.cos(),
+                    radius * angle.sin(),
+                    t * 2.4 - 1.2,
+                )
+            })
+            .collect();
+        let line3d_x: Vec<f64> = line3d_data.iter().map(|point| point.0).collect();
+        let line3d_y: Vec<f64> = line3d_data.iter().map(|point| point.1).collect();
+        let line3d_z: Vec<f64> = line3d_data.iter().map(|point| point.2).collect();
+        let line3d_chart = chart_px::line3d(&line3d_x, &line3d_y, &line3d_z)
+            .color_values(&line3d_z)
+            .color_scale(chart_px::ColorScale::Plasma)
+            .stroke_width(2.6)
+            .show_points(true)
+            .title("Line3D · helix via scene3d/SceneView")
+            .build(cx)
+            .expect("line3d demo data is valid");
+
+        let scatter3d_data: Vec<(f64, f64, f64)> = (0..42)
+            .map(|index| {
+                let i = f64::from(index);
+                let y = 1.0 - (i / 41.0) * 2.0;
+                let r = (1.0 - y * y).max(0.0).sqrt();
+                let theta = i * 2.399_963_229_7;
+                (r * theta.cos(), y, r * theta.sin())
+            })
+            .collect();
+        let scatter3d_x: Vec<f64> = scatter3d_data.iter().map(|point| point.0).collect();
+        let scatter3d_y: Vec<f64> = scatter3d_data.iter().map(|point| point.1).collect();
+        let scatter3d_z: Vec<f64> = scatter3d_data.iter().map(|point| point.2).collect();
+        let scatter3d_sizes: Vec<f64> = scatter3d_z
+            .iter()
+            .map(|z| 4.0 + (z.abs() * 3.2))
+            .collect();
+        let scatter3d_chart = chart_px::scatter3d(&scatter3d_x, &scatter3d_y, &scatter3d_z)
+            .color_values(&scatter3d_z)
+            .color_scale(chart_px::ColorScale::Viridis)
+            .point_sizes(&scatter3d_sizes)
+            .title("Scatter3D · spherical point cloud")
+            .build(cx)
+            .expect("scatter3d demo data is valid");
+
         let radar_chart = chart_px::radar(
             &["Bass", "Low mid", "Mid", "High mid", "Treble"],
             &[0.9, 0.75, 0.6, 0.72, 0.85],
@@ -2630,6 +2678,8 @@ impl Charts {
                 ("Sankey · flow diagram".to_string(), sankey_chart),
                 ("Chord · group flows".to_string(), chord_chart),
                 ("Network · force graph".to_string(), network_chart),
+                ("Line3D · helix scene".to_string(), line3d_chart),
+                ("Scatter3D · point cloud scene".to_string(), scatter3d_chart),
             ],
         }
     }
@@ -2639,7 +2689,7 @@ impl Charts {
 fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
     use chart_px::ChartModel;
     match model {
-        ChartModel::Mesh(_) | ChartModel::Surface3D(_) => {
+        ChartModel::Mesh(_) | ChartModel::Surface3D(_) | ChartModel::Plot3D(_) => {
             "drag to orbit · Ctrl+wheel to zoom · pinch to zoom"
         }
         ChartModel::Pie(_)

@@ -59,7 +59,7 @@ crates/lace-viz/src/px/              <- crates/gpui-px/src/ (color_scale.rs,
                                         pie.rs, contour/contour_chart.rs,
                                         isoline/isoline_chart.rs, treemap/*,
                                         mesh_plot/*, express/three_d_facets.rs
-                                        surface/facet layout,
+                                        surface/facet/line3d/scatter3d layout,
                                         express/distributions.rs violin and
                                         ridgeline, express/polar_geo.rs
                                         polar/radar, express/spatial2d.rs
@@ -185,6 +185,11 @@ The copies include the following local adjustments.
   accumulator as pairs to satisfy Clippy's argument count lint. The Sankey and
   chord charts render flow ribbons through local sampled polygons and the
   network chart uses the vendored deterministic phyllotaxis initialization.
+  `line3d`/`scatter3d` reuse the `scene3d` actor path instead of upstream's
+  CPU screen-space projector: line segments become six-sided tube meshes (so
+  `stroke_width` remains visible) and markers become octahedra sized from
+  `point_radius`/`point_sizes`, with optional point scalar fields for
+  `color_values`; `SceneView` supplies orbit/dolly/presenters.
 
 The copied algorithms retain their upstream behaviour and unit tests. The
 scale tests use upstream's test-only `approx` dependency.

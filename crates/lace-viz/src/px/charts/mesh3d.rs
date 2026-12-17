@@ -25,7 +25,7 @@ use crate::px::ChartError;
 use crate::px::color::ColorScale;
 use crate::scene3d::{Actor, Camera, Scene, TransferFunction};
 
-fn transfer_from_scale(scale: &ColorScale, range: [f64; 2]) -> TransferFunction {
+pub(crate) fn transfer_from_scale(scale: &ColorScale, range: [f64; 2]) -> TransferFunction {
     let stops: Vec<(f64, [f32; 4])> = (0..=8)
         .map(|index| {
             let t = f64::from(index) / 8.0;

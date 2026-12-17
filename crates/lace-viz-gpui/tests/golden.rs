@@ -22,8 +22,8 @@ use lace_viz::px::{
     PolarModel, Rect, RidgelineModel, SankeyModel, ScaleType, ScatterModel, SunburstModel,
     TreeModel, TreemapModel, TreemapNode, ViolinModel, VoronoiModel, area, bar, boxplot, chord,
     contour, dendrogram, density_contour, hexbin, histogram, heatmap, icicle, isoline,
-    layout_facets, line, mesh_plot, network, pack, pie, radar, ridgeline, sankey, scatter,
-    sunburst, surface3d, treemap, violin, voronoi,
+    layout_facets, line, line3d, mesh_plot, network, pack, pie, radar, ridgeline, sankey, scatter,
+    scatter3d, sunburst, surface3d, treemap, violin, voronoi,
 };
 use lace_viz::scene3d::render as render_scene;
 
@@ -1391,6 +1391,61 @@ fn golden_network() {
         .resolve()
         .unwrap();
     assert_golden("network", render_chart_model(&GoldenChart::Network(model)));
+}
+
+#[test]
+fn golden_line3d() {
+    let data: Vec<(f64, f64, f64)> = (0..54)
+        .map(|index| {
+            let t = f64::from(index) / 53.0;
+            let angle = t * std::f64::consts::TAU * 2.5;
+            let radius = 0.7 + 0.35 * t;
+            (
+                radius * angle.cos(),
+                radius * angle.sin(),
+                t * 2.4 - 1.2,
+            )
+        })
+        .collect();
+    let x: Vec<f64> = data.iter().map(|point| point.0).collect();
+    let y: Vec<f64> = data.iter().map(|point| point.1).collect();
+    let z: Vec<f64> = data.iter().map(|point| point.2).collect();
+    let model = line3d(&x, &y, &z)
+        .color_values(&z)
+        .color_scale(ColorScale::Plasma)
+        .stroke_width(2.6)
+        .show_points(true)
+        .resolve()
+        .unwrap();
+    let layout = model.layout().unwrap();
+    let frame = render_scene(&layout.scene, &layout.camera, WIDTH, HEIGHT).unwrap();
+    assert_golden("line3d_cpu_raster", frame.rgba);
+}
+
+#[test]
+fn golden_scatter3d() {
+    let data: Vec<(f64, f64, f64)> = (0..42)
+        .map(|index| {
+            let i = f64::from(index);
+            let y = 1.0 - (i / 41.0) * 2.0;
+            let r = (1.0 - y * y).max(0.0).sqrt();
+            let theta = i * 2.399_963_229_7;
+            (r * theta.cos(), y, r * theta.sin())
+        })
+        .collect();
+    let x: Vec<f64> = data.iter().map(|point| point.0).collect();
+    let y: Vec<f64> = data.iter().map(|point| point.1).collect();
+    let z: Vec<f64> = data.iter().map(|point| point.2).collect();
+    let sizes: Vec<f64> = z.iter().map(|value| 4.0 + value.abs() * 3.2).collect();
+    let model = scatter3d(&x, &y, &z)
+        .color_values(&z)
+        .color_scale(ColorScale::Viridis)
+        .point_sizes(&sizes)
+        .resolve()
+        .unwrap();
+    let layout = model.layout().unwrap();
+    let frame = render_scene(&layout.scene, &layout.camera, WIDTH, HEIGHT).unwrap();
+    assert_golden("scatter3d_cpu_raster", frame.rgba);
 }
 
 #[test]

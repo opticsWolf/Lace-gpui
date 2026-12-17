@@ -790,7 +790,7 @@ fn paint_model(
         ChartModel::Sankey(model) => paint_sankey(model, painter, canvas, hover),
         ChartModel::Chord(model) => paint_chord(model, painter, canvas, hover),
         ChartModel::Network(model) => paint_network(model, painter, canvas, hover),
-        ChartModel::Mesh(_) | ChartModel::Surface3D(_) => None,
+        ChartModel::Mesh(_) | ChartModel::Surface3D(_) | ChartModel::Plot3D(_) => None,
     }
 }
 

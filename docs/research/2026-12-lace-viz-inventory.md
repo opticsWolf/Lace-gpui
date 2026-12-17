@@ -879,7 +879,7 @@ Still open / carried:
 | 4 | Vendor pure scales/contour/decimate; build real-time 2D plot on `gpui-base::plot` or direct paint | Medium | Done. CPU vendoring, direct-paint contour charts and the reusable streaming `LinePlot` (capacity-capped series, viewport LTTB decimation, pan/zoom, theme style, SVG export) are in; the Graphs pane uses it for the spectrum and a 25 Hz live series. |
 | 5 | Optional: offscreen wgpu 31 presenter (readback → `RenderImage`), px-style chart builders, SVG export | Later | Done for the presenter and SVG export. `lace-viz::scene3d::gpu` (wgpu 31 port of `gpu_render.rs`) and `lace-viz-gpui::gpu::WgpuPresenter` (CPU fallback) live behind the `wgpu` feature, vendored GPU tests pass on a real adapter, and the workbench 3D pane switches CPU/GPU. |
 | 6 | Port the px-style builder layer: pure builders/layouts in `lace-viz::px`, GPUI elements in `lace-viz-gpui::px` | Medium | Done (2026-12-17): line, scatter, bar, area, histogram and heatmap builders and pure layouts are in; the workbench **Charts** pane shows all six through the new API. See 4.1. |
-| 7 | Port the remaining px chart kinds (box, pie, contour, isoline, treemap, mesh/surface), express helpers (annotations, facets, colour/size mapping) and shared interaction state; finish line log/legend/LinePlot styling/tooltips | Medium–high | Done (2026-12-17): all listed kinds and helpers are in `lace-viz::px` / `lace-viz-gpui::px`, the workbench Charts pane collects the ported chart cards (28 including mesh and surface via `SceneView`), and interaction state/crosshair/tooltips are wired through `ChartView` and `LinePlot`. See 4.1 for skipped express families. |
+| 7 | Port the remaining px chart kinds (box, pie, contour, isoline, treemap, mesh/surface), express helpers (annotations, facets, colour/size mapping) and shared interaction state; finish line log/legend/LinePlot styling/tooltips | Medium–high | Done (2026-12-17): all listed kinds and helpers are in `lace-viz::px` / `lace-viz-gpui::px`, the workbench Charts pane collects the ported chart cards (30 including mesh, surface, line3d and scatter3d via `SceneView`), and interaction state/crosshair/tooltips are wired through `ChartView` and `LinePlot`. See 4.1 for skipped express families. |
 
 ### 4.1 `gpui-px` builder survey and port status (2026-12-17)
 
@@ -1008,18 +1008,32 @@ return `Result<impl IntoElement, ChartError>`; data can be replaced through
   groups with legend, sizes, edge weights, optional labels, node/edge hover,
   static interaction). All have GPUI painting, workbench cards and golden
   images.
-- Workbench: the **Charts** pane now shows 28 cards — line, log line with
+- **Express 3D line/scatter (2026-12-17):** `line3d` and `scatter3d` builders
+  validate `(x, y, z)` series, optional extra series, scalar `.color_values()`
+  with colour scale, `.point_sizes()`, `.point_radius()`, `.stroke_width()`,
+  `.show_points()`, `.show_colorbar()`, view angles, background and camera
+  overrides. Because Lace already has `scene3d`/`SceneView`, the pure builder
+  converts the data into `Scene` actors: six-sided tube meshes for line
+  segments (so stroke width is visible and orbits in CPU/wgpu renderers) and
+  octahedron marker meshes sized from point radius/sizes, with per-point
+  scalar fields for continuous colouring. `Plot3DModel`/`Plot3DLayout`
+  validate camera and scene preparation; GPUI reuses `SceneView` for
+  drag-orbit and Ctrl+wheel/pinch dolly. Workbench cards and CPU-raster golden
+  images were added. Like the existing mesh/surface `SceneView` cards, the 3D
+  charts use orbit/dolly rather than 2D hover tooltips.
+- Workbench: the **Charts** pane now shows 30 cards — line, log line with
   legend/points, scatter with size+colour mapping and annotation, bar, area,
   histogram, heatmap, box, donut, contour, isoline, treemap, mesh torus,
   3D surface, 2x2 facet grid, violin, ridgeline, radar, hexbin, density
-  contour, sunburst, icicle, pack, dendrogram, voronoi, sankey, chord and
-  network — all built with the new API and with interaction hints in their
-  titles.
+  contour, sunburst, icicle, pack, dendrogram, voronoi, sankey, chord,
+  network, line3d and scatter3d — all built with the new API and with
+  interaction hints in their titles.
 
-**Not ported / skipped.** The extra upstream `express` families that need
-unvendored geo helpers (choropleth/scatter_geo, line3d/scatter3d/surface_isometric),
-upstream `mesh_plot` GPU picking/field reduction/contour export, pie
-rounded-corner geometry, SVG/static export,
+**Not ported / skipped.** `choropleth`/`scatter_geo` were skipped because they
+need geo/TopoJSON projection helpers that were not vendored (not trivial), and
+`surface_isometric` is intentionally covered by the existing `surface3d`
+SceneView path. Upstream `mesh_plot` GPU picking/field reduction/contour
+export, pie rounded-corner geometry, SVG/static export,
 accessibility/capability/visual-regression manifests, bar error bars,
 secondary Y axes, tick formatters and non-linear (Natural) curves are left
 out. `Curve::{Linear, StepAfter}` is the only curve set ported. Line charts
@@ -1032,14 +1046,14 @@ Verified on Windows with Rust 1.100 (`rustc 1.100.1`):
 | Command | Result |
 |---|---|
 | `cargo build --workspace --features gpui-fast --examples` | Passed |
-| `cargo test --workspace --features "gpui-fast,shared-texture"` | Passed: 586 passed, 12 ignored, 0 failed |
+| `cargo test --workspace --features "gpui-fast,shared-texture"` | Passed: 747 passed, 12 ignored, 0 failed |
 | `cargo check -p lace-viz-gpui --no-default-features --features gpui-pre` | Passed |
 | `cargo clippy --workspace --all-targets --features "gpui-fast,shared-texture"` | Passed, 0 warnings |
 | `cargo run --features gpui-fast --example lace_workbench` (~20 s) | Opened, no panic, closed normally |
 
-Still open: pixel-level golden frames for the workbench; SVG export and
-accessibility summaries for the new kinds; optional per-cell interaction in
-facet grids; and porting the remaining dependency-heavy `express` families.
+Still open: workbench-level screenshots; SVG export and accessibility
+summaries for the new kinds; optional per-cell interaction in facet grids; and
+the skipped geo/`surface_isometric` `express` families.
 
 ## 5. Licensing
 

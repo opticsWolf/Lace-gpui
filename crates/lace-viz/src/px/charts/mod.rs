@@ -16,6 +16,7 @@ mod histogram;
 mod line;
 mod mesh3d;
 mod pie;
+mod plot3d;
 mod polar;
 mod ridgeline;
 mod scatter;
@@ -74,6 +75,9 @@ pub use mesh3d::{
 };
 pub use pie::{
     PieChart, PieLayout, PieModel, PieSliceLayout, donut, pie,
+};
+pub use plot3d::{
+    Plot3DChart, Plot3DKind, Plot3DLayout, Plot3DModel, Plot3DSeries, line3d, scatter3d,
 };
 pub use polar::{
     PolarAxisLabel, PolarChart, PolarLayout, PolarModel, PolarPointLayout, PolarRingLayout,
