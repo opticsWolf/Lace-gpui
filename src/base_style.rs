@@ -36,17 +36,21 @@ pub const HOVER_STEP: f64 = 0.04;
 /// Pressed lightness step, in OKLCH L (`_paint.PRESS_STEP`).
 pub const PRESS_STEP: f64 = 0.08;
 /// Share of text mixed over the window for a resting scrollbar thumb
-/// (`_primitives.scrollbar`).
-pub const SCROLLBAR_REST: f64 = 0.32;
-/// Share of text mixed over the window for a hovered scrollbar thumb.
-pub const SCROLLBAR_HOVER: f64 = 0.45;
+/// (lace-widgets `rules::scrollbar`).
+pub const SCROLLBAR_REST: f64 = 0.30;
+/// Further share of text mixed into the resting thumb when hovered.
+pub const SCROLLBAR_HOVER: f64 = 0.25;
 /// Share of text mixed over the window for a dragged scrollbar thumb.
 ///
 /// gpui-kit paints its active thumb with the hover token, so this one is
 /// recorded but not mapped separately.
 pub const SCROLLBAR_PRESSED: f64 = 0.55;
-/// Share of text mixed over the window for an expanded scrollbar track.
-pub const SCROLLBAR_TRACK: f64 = 0.05;
+/// Share of text mixed over the window for the scrollbar track.
+pub const SCROLLBAR_TRACK: f64 = 0.20;
+/// Share of the accent mixed into the scrollbar track, so it sits in tone.
+pub const SCROLLBAR_TRACK_TINT: f64 = 0.18;
+/// Track opacity (0-255): semi-transparent over the content.
+pub const SCROLLBAR_TRACK_ALPHA: u8 = 0x81;
 /// Share of text mixed over the window for a slider's neutral groove.
 ///
 /// gpui-kit's single `slider_bar` colour drives both the groove and the
@@ -346,9 +350,15 @@ impl BaseStyle {
             accent_hover: color::step_contrast(accent, HOVER_STEP),
             accent_active: color::step_contrast(accent, PRESS_STEP),
             focus_ring: legible_on(accent, panel, ui_ratio),
-            scrollbar_track: mix_text(SCROLLBAR_TRACK),
-            scrollbar_thumb: legible_on(mix_text(SCROLLBAR_REST), canvas, ui_ratio),
-            scrollbar_thumb_hover: legible_on(mix_text(SCROLLBAR_HOVER), canvas, ui_ratio),
+            // Same look as lace-widgets' Scrollbar (`rules::scrollbar`): a
+            // semi-transparent track tinted toward the accent, a quiet flat
+            // thumb that only strengthens under the pointer.
+            scrollbar_track: {
+                let [r, g, b, _] = color::mix(mix_text(SCROLLBAR_TRACK), accent, SCROLLBAR_TRACK_TINT);
+                [r, g, b, SCROLLBAR_TRACK_ALPHA]
+            },
+            scrollbar_thumb: mix_text(SCROLLBAR_REST),
+            scrollbar_thumb_hover: color::mix(mix_text(SCROLLBAR_REST), t.text, SCROLLBAR_HOVER),
             slider_thumb: button,
         }
     }
@@ -545,10 +555,10 @@ impl BaseStyle {
         tokens.progress_bar.background = sweep(self.accent, source.accent_bright);
 
         // Thumbs get a little more roundness than a face.
-        tokens.scrollbar_thumb.background =
-            raised(self.scrollbar_thumb, at(THUMB_LIFT), at(THUMB_SHADE));
+        // Scrollbar thumbs are flat, matching lace-widgets' Scrollbar.
+        tokens.scrollbar_thumb.background = vertical(self.scrollbar_thumb, self.scrollbar_thumb);
         tokens.scrollbar_thumb_hover.background =
-            raised(self.scrollbar_thumb_hover, at(THUMB_LIFT), at(THUMB_SHADE));
+            vertical(self.scrollbar_thumb_hover, self.scrollbar_thumb_hover);
         tokens.slider_thumb.background = raised(self.slider_thumb, at(THUMB_LIFT), at(THUMB_SHADE));
         tokens.switch_thumb.background = raised(self.slider_thumb, at(THUMB_LIFT), at(THUMB_SHADE));
 
@@ -662,16 +672,14 @@ mod tests {
     }
 
     #[test]
-    fn scrollbar_thumb_is_ui_legible() {
+    fn scrollbar_thumb_is_visible_and_hover_is_stronger() {
         for name in ["midnight", "cream", "dracula", "cyberpunk_neon"] {
             let t = crate::build(spec(name));
             let b = BaseStyle::from_tokens(&t);
-            let ratio = color::contrast_ratio(b.scrollbar_thumb, t.canvas_bg);
-            assert!(
-                ratio + 1e-6 >= b.ui_ratio,
-                "{name} thumb {ratio} < {}",
-                b.ui_ratio
-            );
+            let rest = color::contrast_ratio(b.scrollbar_thumb, t.canvas_bg);
+            let hover = color::contrast_ratio(b.scrollbar_thumb_hover, t.canvas_bg);
+            assert!(rest > 1.3, "{name} thumb {rest}");
+            assert!(hover > rest, "{name} hover {hover} <= {rest}");
         }
     }
 
