@@ -472,6 +472,8 @@ pub struct FrameLayout {
     pub x_ticks: Vec<AxisTick>,
     /// Y axis ticks, positioned in local pixels.
     pub y_ticks: Vec<AxisTick>,
+    /// Resolved annotations in local pixels.
+    pub annotations: Vec<super::annotations::AnnotationLayout>,
 }
 
 /// Inputs to [`layout_frame`].
@@ -694,6 +696,7 @@ pub fn layout_frame(request: FrameRequest<'_>) -> FrameLayout {
         colorbar,
         x_ticks: Vec::new(),
         y_ticks: Vec::new(),
+        annotations: Vec::new(),
     }
 }
 

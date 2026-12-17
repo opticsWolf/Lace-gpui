@@ -160,6 +160,13 @@ impl AreaModel {
         let (xt, yt) = tick_counts(plot.width, plot.height, self.options.tick_count);
         frame.x_ticks = x_scale.ticks(xt);
         frame.y_ticks = y_scale.ticks(yt);
+        crate::px::annotations::validate_annotations(&self.options.annotations)?;
+        crate::px::annotations::apply_annotations(
+            &mut frame,
+            &self.options.annotations,
+            &x_scale,
+            &y_scale,
+        );
         let len = self
             .series
             .first()

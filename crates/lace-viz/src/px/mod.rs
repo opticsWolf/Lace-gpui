@@ -40,22 +40,34 @@
 mod charts;
 mod color;
 mod error;
+pub mod annotations;
+pub mod interaction;
 pub mod layout;
 
 pub use charts::{
-    AreaChart, AreaLayout, AreaLayer, AreaMode, BarChart, BarLayout, BarMode, BarOrientation,
-    BarRect, BarSeries, CommonOptions, Curve, HeatmapCell, HeatmapChart, HeatmapLayout,
-    HistNorm, HistMode, HistogramBar, HistogramChart, HistogramLayout, LineChart, LineLayout,
-    LineSeriesData, LineSeriesLayout, ScatterChart, ScatterLayout, ScatterPoint, ScatterSeries,
-    ThresholdMethod,
+    AreaChart, AreaLayout, AreaLayer, AreaMode, AreaModel, BarChart, BarLayout, BarMode, BarModel,
+    BarOrientation, BarRect, BarSeries, BoxLayout, BoxLayoutData, BoxModel, BoxPlotChart,
+    BoxPlotOrientation, BoxStats, CommonOptions, ContourBandLayout, ContourChart, ContourLayout,
+    ContourModel, Curve, FacetCellLayout, FacetLayout, HeatmapCell, HeatmapChart, HeatmapLayout,
+    HeatmapModel, HistMode, HistNorm, HistogramBar, HistogramChart, HistogramLayout,
+    HistogramModel, IsolineChart, IsolineLayout, IsolineModel, IsolinePathLayout, LineChart,
+    LineLayout, LineModel, LineSeriesData, LineSeriesLayout, MeshLayout, MeshModel, MeshPlotChart,
+    PieChart, PieLayout, PieModel, PieSliceLayout, ScatterChart, ScatterLayout, ScatterModel,
+    ScatterPoint, ScatterSeries, Surface3DChart, Surface3DLayout, Surface3DModel, ThresholdMethod,
+    TilingMethod, Treemap, TreemapCell, TreemapLayout, TreemapModel, TreemapNode,
 };
 pub use charts::{
-    area, bar, heatmap, histogram, line, line_xy, scatter,
+    area, bar, boxplot, contour, donut, heatmap, histogram, isoline, layout_facets, line, line_xy,
+    mesh_plot, pie, scatter, surface3d, treemap,
 };
-pub use charts::{
-    AreaModel, BarModel, HeatmapModel, HistogramModel, LineModel, ScatterModel,
+pub use annotations::{
+    AnnotationKind, AnnotationLayout, ChartAnnotation, ChartAnnotationShape, ChartAnnotationTarget,
 };
 pub use color::{AutoOrFixed, ColorRange, ColorScale, Rgb};
+pub use interaction::{
+    ChartInteraction, ChartKeyboardAction, InteractionMode, InteractiveConfig, apply_wheel_zoom,
+    keyboard_action_for_key,
+};
 pub use error::ChartError;
 pub use layout::{
     AxisTick, ColorbarLayout, ColorbarTick, FrameLayout, FrameRequest, LegendEntry, LegendLayout,

@@ -9,10 +9,12 @@ use gpui_kit::{
 };
 
 use super::{
-    AreaModel, BarModel, ChartModel, ChartView, ColorbarLayout, FrameLayout, HeatmapModel,
-    HistogramModel, PxStyle, Rect, ScatterModel, Tooltip, hex_hsla,
+    AnnotationKind, AreaModel, BarModel, BoxModel, ChartModel, ChartView, ColorbarLayout,
+    ContourModel, FacetModel, FrameLayout, HeatmapModel, HistogramModel, IsolineModel, LineLayout,
+    LineModel, PieModel, PxStyle, Rect, ScatterModel, Tooltip, TreemapModel, apply_viewport,
+    hex_hsla,
 };
-use lace_viz::px::Rgb;
+use lace_viz::px::{Rgb, layout_facets};
 
 /// The GPUI element that paints a non-line `ChartView` inside its bounds.
 pub(super) struct ChartElement {
@@ -289,6 +291,148 @@ impl Painter<'_> {
         if let Some(colorbar) = colorbar {
             self.colorbar(colorbar);
         }
+        self.annotations(frame);
+    }
+
+    fn annotations(&mut self, frame: &FrameLayout) {
+        for annotation in &frame.annotations {
+            let base = annotation.color.map_or_else(
+                || {
+                    annotation
+                        .series_index
+                        .map_or(self.style.plot.axis, |index| self.style.plot.palette(index))
+                },
+                |hex| hex_hsla(hex, 1.0),
+            );
+            let mut color = base;
+            color.a *= annotation.opacity;
+            match &annotation.kind {
+                AnnotationKind::Rect { rect } => {
+                    let mut fill = color;
+                    fill.a = annotation.opacity * 0.18;
+                    self.rect(*rect, 0.0, fill);
+                    self.outline_rect(*rect, color, annotation.stroke_width);
+                }
+                AnnotationKind::Line { from, to } => {
+                    self.line_segment(*from, *to, color, annotation.stroke_width);
+                }
+                AnnotationKind::Arrow { from, to, label } => {
+                    self.line_segment(*from, *to, color, annotation.stroke_width);
+                    let dx = to[0] - from[0];
+                    let dy = to[1] - from[1];
+                    let length = dx.hypot(dy).max(0.001);
+                    let ux = dx / length;
+                    let uy = dy / length;
+                    let head = 6.0;
+                    let left = [
+                        to[0] - ux * head - uy * head * 0.5,
+                        to[1] - uy * head + ux * head * 0.5,
+                    ];
+                    let right = [
+                        to[0] - ux * head + uy * head * 0.5,
+                        to[1] - uy * head - ux * head * 0.5,
+                    ];
+                    self.line_segment(*to, left, color, annotation.stroke_width);
+                    self.line_segment(*to, right, color, annotation.stroke_width);
+                    if !label.is_empty() {
+                        self.text(label, from[0] + 4.0, from[1] - 6.0, px(10.0), color);
+                    }
+                }
+                AnnotationKind::Text { position, label } => {
+                    self.text(label, position[0] + 4.0, position[1] - 12.0, px(10.0), color);
+                }
+            }
+        }
+    }
+
+    fn line_segment(&mut self, from: [f32; 2], to: [f32; 2], color: Hsla, width: f32) {
+        let mut path = PathBuilder::stroke(px(width.max(0.5)));
+        path.move_to(point(
+            px(self.origin[0] + from[0]),
+            px(self.origin[1] + from[1]),
+        ));
+        path.line_to(point(
+            px(self.origin[0] + to[0]),
+            px(self.origin[1] + to[1]),
+        ));
+        if let Ok(path) = path.build() {
+            self.window.paint_path(path, color);
+        }
+    }
+
+    fn outline_rect(&mut self, rect: Rect, color: Hsla, width: f32) {
+        let x0 = self.origin[0] + rect.x;
+        let y0 = self.origin[1] + rect.y;
+        let x1 = x0 + rect.width;
+        let y1 = y0 + rect.height;
+        let mut path = PathBuilder::stroke(px(width.max(0.5)));
+        path.move_to(point(px(x0), px(y0)));
+        path.line_to(point(px(x1), px(y0)));
+        path.line_to(point(px(x1), px(y1)));
+        path.line_to(point(px(x0), px(y1)));
+        path.close();
+        if let Ok(path) = path.build() {
+            self.window.paint_path(path, color);
+        }
+    }
+
+    fn circle(&mut self, center: [f32; 2], radius: f32, color: Hsla) {
+        self.rect(
+            Rect::new(
+                center[0] - radius,
+                center[1] - radius,
+                radius * 2.0,
+                radius * 2.0,
+            ),
+            radius,
+            color,
+        );
+    }
+
+    fn polyline(&mut self, points: &[[f32; 2]], color: Hsla, width: f32, close: bool) {
+        if points.len() < 2 {
+            return;
+        }
+        let mut path = PathBuilder::stroke(px(width.max(0.5)));
+        let first = point(
+            px(self.origin[0] + points[0][0]),
+            px(self.origin[1] + points[0][1]),
+        );
+        path.move_to(first);
+        for vertex in points.iter().skip(1) {
+            path.line_to(point(
+                px(self.origin[0] + vertex[0]),
+                px(self.origin[1] + vertex[1]),
+            ));
+        }
+        if close {
+            path.close();
+        }
+        if let Ok(path) = path.build() {
+            self.window.paint_path(path, color);
+        }
+    }
+
+    fn fill_polygon(&mut self, points: &[[f32; 2]], color: Hsla) {
+        if points.len() < 3 {
+            return;
+        }
+        let mut path = PathBuilder::fill();
+        let first = point(
+            px(self.origin[0] + points[0][0]),
+            px(self.origin[1] + points[0][1]),
+        );
+        path.move_to(first);
+        for vertex in points.iter().skip(1) {
+            path.line_to(point(
+                px(self.origin[0] + vertex[0]),
+                px(self.origin[1] + vertex[1]),
+            ));
+        }
+        path.close();
+        if let Ok(path) = path.build() {
+            self.window.paint_path(path, color);
+        }
     }
 
     fn colorbar(&mut self, colorbar: &ColorbarLayout) {
@@ -365,6 +509,15 @@ impl ChartView {
         self.origin = origin;
         let style = PxStyle::from_theme(cx.theme());
         let hover = self.hover;
+        let model = if self.has_domains {
+            apply_viewport(
+                &self.model,
+                self.interaction.x_domain_array(),
+                self.interaction.y_domain_array(),
+            )
+        } else {
+            self.model.clone()
+        };
         let mut painter = Painter {
             style: &style,
             origin,
@@ -372,17 +525,63 @@ impl ChartView {
             cx,
         };
         let canvas = [width, height];
-        let tooltip = match &self.model {
-            ChartModel::Line(_) => None,
-            ChartModel::Scatter(model) => paint_scatter(model, &mut painter, canvas, hover),
-            ChartModel::Bar(model) => paint_bar(model, &mut painter, canvas, hover),
-            ChartModel::Area(model) => paint_area(model, &mut painter, canvas, hover),
-            ChartModel::Histogram(model) => painter_histogram(model, &mut painter, canvas, hover),
-            ChartModel::Heatmap(model) => paint_heatmap(model, &mut painter, canvas, hover),
+        let outcome = paint_model(&model, &mut painter, canvas, hover);
+        let Some((mut tooltip, plot)) = outcome else {
+            return;
         };
+        self.last_plot = plot;
+        if !self.config.show_tooltip {
+            tooltip = None;
+        }
+        if self.config.enabled
+            && self.config.show_crosshair
+            && self.has_domains
+            && let Some([hx, hy]) = hover
+            && plot.contains(hx, hy)
+        {
+            let mut color = style.plot.grid;
+            color.a = color.a.max(0.75);
+            painter.line_segment([hx, plot.y], [hx, plot.bottom()], color, 1.0);
+            painter.line_segment([plot.x, hy], [plot.right(), hy], color, 1.0);
+        }
+        if let Some((x0, y0, x1, y1)) = self.interaction.current_brush_selection() {
+            let rect = Rect::new(
+                plot.x + x0.min(x1),
+                plot.y + y0.min(y1),
+                (x1 - x0).abs(),
+                (y1 - y0).abs(),
+            );
+            let mut fill = style.plot.axis;
+            fill.a = 0.15;
+            painter.rect(rect, 0.0, fill);
+            painter.outline_rect(rect, style.plot.axis, 1.0);
+        }
         if let Some(tooltip) = tooltip {
             painter.tooltip(&tooltip);
         }
+    }
+}
+
+fn paint_model(
+    model: &ChartModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    match model {
+        ChartModel::Line(model) => paint_line_static(model, painter, canvas, hover),
+        ChartModel::Scatter(model) => paint_scatter(model, painter, canvas, hover),
+        ChartModel::Bar(model) => paint_bar(model, painter, canvas, hover),
+        ChartModel::Area(model) => paint_area(model, painter, canvas, hover),
+        ChartModel::Histogram(model) => painter_histogram(model, painter, canvas, hover),
+        ChartModel::Heatmap(model) => paint_heatmap(model, painter, canvas, hover),
+        ChartModel::BoxPlot(model) => paint_boxplot(model, painter, canvas, hover),
+        ChartModel::Pie(model) => paint_pie(model, painter, canvas, hover),
+        ChartModel::Contour(model) => paint_contour(model, painter, canvas, hover),
+        ChartModel::Isoline(model) => paint_isoline(model, painter, canvas, hover),
+        ChartModel::Treemap(model) => paint_treemap(model, painter, canvas, hover),
+        ChartModel::Facet(model) => paint_facet(model, painter, canvas, hover),
+        ChartModel::Mesh(_) | ChartModel::Surface3D(_) => None,
     }
 }
 
@@ -391,7 +590,7 @@ fn paint_scatter(
     painter: &mut Painter<'_>,
     canvas: [f32; 2],
     hover: Option<[f32; 2]>,
-) -> Option<Tooltip> {
+) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
     painter.grid(&layout.frame, model.options.show_grid);
     for marker in &layout.points {
@@ -422,7 +621,8 @@ fn paint_scatter(
         model.options.x_label.as_deref(),
         model.options.y_label.as_deref(),
     );
-    hover.and_then(|[x, y]| layout.tooltip_at(x, y, 18.0))
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y, 18.0));
+    Some((tooltip, layout.frame.plot))
 }
 
 fn paint_bar(
@@ -430,7 +630,7 @@ fn paint_bar(
     painter: &mut Painter<'_>,
     canvas: [f32; 2],
     hover: Option<[f32; 2]>,
-) -> Option<Tooltip> {
+) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
     painter.grid(&layout.frame, model.options.show_grid);
     for bar in &layout.bars {
@@ -451,7 +651,8 @@ fn paint_bar(
         model.options.x_label.as_deref(),
         model.options.y_label.as_deref(),
     );
-    hover.and_then(|[x, y]| layout.tooltip_at(x, y))
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
 }
 
 fn paint_area(
@@ -459,7 +660,7 @@ fn paint_area(
     painter: &mut Painter<'_>,
     canvas: [f32; 2],
     hover: Option<[f32; 2]>,
-) -> Option<Tooltip> {
+) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
     painter.grid(&layout.frame, model.options.show_grid);
     let plot = layout.frame.plot;
@@ -532,7 +733,8 @@ fn paint_area(
         model.options.x_label.as_deref(),
         model.options.y_label.as_deref(),
     );
-    hover.and_then(|[x, y]| layout.tooltip_at(x, y, 24.0))
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y, 24.0));
+    Some((tooltip, layout.frame.plot))
 }
 
 fn painter_histogram(
@@ -540,7 +742,7 @@ fn painter_histogram(
     painter: &mut Painter<'_>,
     canvas: [f32; 2],
     hover: Option<[f32; 2]>,
-) -> Option<Tooltip> {
+) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
     painter.grid(&layout.frame, model.options.show_grid);
     let alpha = if model.mode == lace_viz::px::HistMode::Overlay && model.series.len() > 1 {
@@ -566,7 +768,8 @@ fn painter_histogram(
         model.options.x_label.as_deref(),
         model.options.y_label.as_deref(),
     );
-    hover.and_then(|[x, y]| layout.tooltip_at(x, y))
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
 }
 
 fn paint_heatmap(
@@ -574,7 +777,7 @@ fn paint_heatmap(
     painter: &mut Painter<'_>,
     canvas: [f32; 2],
     hover: Option<[f32; 2]>,
-) -> Option<Tooltip> {
+) -> Option<(Option<Tooltip>, Rect)> {
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
     painter.grid(&layout.frame, model.options.show_grid);
     for cell in &layout.cells {
@@ -589,5 +792,389 @@ fn paint_heatmap(
         model.options.x_label.as_deref(),
         model.options.y_label.as_deref(),
     );
-    hover.and_then(|[x, y]| layout.tooltip_at(x, y))
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_line_static(
+    model: &LineModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout: LineLayout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.grid(&layout.frame, model.options.show_grid);
+    let plot = layout.frame.plot;
+    let clamp = |[x, y]: [f32; 2]| {
+        [
+            x.clamp(plot.x, plot.right()),
+            y.clamp(plot.y, plot.bottom()),
+        ]
+    };
+    for (index, series) in layout.series.iter().enumerate() {
+        if series.points.len() < 2 {
+            continue;
+        }
+        let color = resolve_color(series.color, index, painter.style, model.options.opacity);
+        let points: Vec<[f32; 2]> = series.points.iter().map(|point| clamp(*point)).collect();
+        painter.polyline(&points, color, model.stroke_width, false);
+        if model.show_points {
+            for point in points {
+                painter.circle(point, 2.5, color);
+            }
+        }
+    }
+    let colors: Vec<_> = model
+        .series
+        .iter()
+        .enumerate()
+        .map(|(index, series)| resolve_color(series.color, index, painter.style, 1.0))
+        .collect();
+    painter.chrome(
+        &layout.frame,
+        None,
+        &colors,
+        model.options.title.as_deref(),
+        model.options.x_label.as_deref(),
+        model.options.y_label.as_deref(),
+    );
+    let tooltip = hover.and_then(|[x, y]| {
+        let mut best: Option<(f32, [f64; 2])> = None;
+        for (series_index, series) in layout.series.iter().enumerate() {
+            let Some(source) = model.series.get(series_index) else {
+                continue;
+            };
+            for (position, datum) in series.points.iter().zip(source.points.iter()) {
+                let distance = (position[0] - x).hypot(position[1] - y);
+                if best.is_none_or(|(best_distance, _)| distance < best_distance) {
+                    best = Some((distance, [datum.0, datum.1]));
+                }
+            }
+        }
+        let (distance, datum) = best?;
+        if distance > 24.0 {
+            return None;
+        }
+        Some(lace_viz::px::layout::tooltip_at(
+            [x, y],
+            format!(
+                "({}, {})",
+                lace_viz::px::layout::format_tick(datum[0]),
+                lace_viz::px::layout::format_tick(datum[1])
+            ),
+            layout.frame.size,
+        ))
+    });
+    Some((tooltip, plot))
+}
+
+fn paint_boxplot(
+    model: &BoxModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.grid(&layout.frame, model.options.show_grid);
+    let palette = painter.style.plot.palette(0);
+    let mut outline = painter.style.plot.axis;
+    outline.a = outline.a.max(0.9);
+    let box_color = resolve_color(layout.box_color, 0, painter.style, 0.45);
+    let median_color = layout
+        .median_color
+        .map_or_else(|| palette, |hex| hex_hsla(hex, 1.0));
+    let whisker_color = layout.whisker_color.map_or(outline, |hex| hex_hsla(hex, 1.0));
+    let outlier_color = layout
+        .outlier_color
+        .map_or_else(|| palette, |hex| hex_hsla(hex, 1.0));
+    for entry in &layout.boxes {
+        painter.rect(entry.rect, 1.0, box_color);
+        painter.outline_rect(entry.rect, outline, layout.stroke_width);
+        painter.line_segment(
+            entry.median[0],
+            entry.median[1],
+            median_color,
+            layout.stroke_width.max(1.5),
+        );
+        painter.line_segment(
+            entry.whisker_low[0],
+            entry.whisker_low[1],
+            whisker_color,
+            layout.stroke_width,
+        );
+        painter.line_segment(
+            entry.whisker_high[0],
+            entry.whisker_high[1],
+            whisker_color,
+            layout.stroke_width,
+        );
+        painter.line_segment(
+            entry.cap_low[0],
+            entry.cap_low[1],
+            whisker_color,
+            layout.stroke_width,
+        );
+        painter.line_segment(
+            entry.cap_high[0],
+            entry.cap_high[1],
+            whisker_color,
+            layout.stroke_width,
+        );
+        if layout.show_outliers {
+            for outlier in &entry.outliers {
+                painter.circle(*outlier, layout.outlier_radius, outlier_color);
+            }
+        }
+    }
+    painter.chrome(
+        &layout.frame,
+        None,
+        &[box_color],
+        model.options.title.as_deref(),
+        model.options.x_label.as_deref(),
+        model.options.y_label.as_deref(),
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_pie(
+    model: &PieModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    for slice in &layout.slices {
+        let color = resolve_color(
+            slice.color.or(model.options.color),
+            slice.index,
+            painter.style,
+            model.options.opacity.min(0.95),
+        );
+        painter.fill_polygon(&slice.points, color);
+        let mut border = painter.style.plot.background;
+        border.a = 0.8;
+        let mut ring = slice.points.clone();
+        if let Some(first) = ring.first().copied() {
+            ring.push(first);
+        }
+        painter.polyline(&ring, border, 1.0, false);
+        if let Some(position) = slice.label_position
+            && slice.fraction > 0.035
+        {
+            let label = format!("{:.0}%", slice.fraction * 100.0);
+            let text = painter.shape(&label, px(9.0), painter.style.foreground);
+            let width = f32::from(text.width());
+            let anchor = [
+                position[0] - width * 0.5,
+                position[1] - 5.0,
+            ];
+            let origin = painter.origin;
+            let _ = text.paint(
+                point(px(origin[0] + anchor[0]), px(origin[1] + anchor[1])),
+                px(9.0),
+                TextAlign::Left,
+                None,
+                painter.window,
+                painter.cx,
+            );
+        }
+    }
+    let colors: Vec<_> = (0..layout.slices.len())
+        .map(|index| {
+            let slice = &layout.slices[index];
+            resolve_color(
+                slice.color.or(model.options.color),
+                index,
+                painter.style,
+                1.0,
+            )
+        })
+        .collect();
+    painter.chrome(
+        &layout.frame,
+        None,
+        &colors,
+        model.options.title.as_deref(),
+        None,
+        None,
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_contour(
+    model: &ContourModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.grid(&layout.frame, model.options.show_grid);
+    for band in &layout.bands {
+        let color = rgb_hsla(band.color, model.options.opacity);
+        for ring in &band.rings {
+            painter.fill_polygon(ring, color);
+        }
+    }
+    painter.chrome(
+        &layout.frame,
+        layout.colorbar.as_ref(),
+        &[],
+        model.options.title.as_deref(),
+        model.options.x_label.as_deref(),
+        model.options.y_label.as_deref(),
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_isoline(
+    model: &IsolineModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.grid(&layout.frame, model.options.show_grid);
+    for path in &layout.paths {
+        let color = path.color.map_or_else(
+            || rgb_hsla(path.rgb, model.options.opacity),
+            |hex| hex_hsla(hex, model.options.opacity),
+        );
+        for ring in &path.rings {
+            painter.polyline(ring, color, layout.stroke_width, false);
+        }
+    }
+    painter.chrome(
+        &layout.frame,
+        layout.colorbar.as_ref(),
+        &[],
+        model.options.title.as_deref(),
+        model.options.x_label.as_deref(),
+        model.options.y_label.as_deref(),
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y, 16.0));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_treemap(
+    model: &TreemapModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    for cell in &layout.cells {
+        let color = resolve_color(
+            cell.color,
+            cell.category_index,
+            painter.style,
+            0.85,
+        );
+        painter.rect(cell.rect, 0.0, color);
+        let mut line = painter.style.plot.axis;
+        line.a = 0.7;
+        painter.outline_rect(cell.rect, line, 1.0);
+        if layout.show_labels && cell.rect.width > 34.0 && cell.rect.height > 16.0 {
+            let color = painter.style.foreground;
+            let label = painter.shape(&cell.name, px(9.0), color);
+            let width = f32::from(label.width());
+            let origin = painter.origin;
+            let x = cell.rect.x + (cell.rect.width - width) * 0.5;
+            let y = cell.rect.y + cell.rect.height * 0.5 - 5.0;
+            let _ = label.paint(
+                point(px(origin[0] + x), px(origin[1] + y)),
+                px(9.0),
+                TextAlign::Left,
+                None,
+                painter.window,
+                painter.cx,
+            );
+        }
+    }
+    painter.chrome(
+        &layout.frame,
+        None,
+        &[],
+        model.options.title.as_deref(),
+        None,
+        None,
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_facet(
+    model: &FacetModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = layout_facets(
+        model.rows,
+        model.cols,
+        model.gap,
+        canvas[0],
+        canvas[1],
+        model.title.as_deref(),
+    )
+    .ok()?;
+    if let (Some(rect), Some(title)) = (layout.frame.title, model.title.as_deref()) {
+        let title_size = px(12.0);
+        let label = painter.shape(title, title_size, painter.style.foreground);
+        let width = f32::from(label.width());
+        let origin = painter.origin;
+        let _ = label.paint(
+            point(
+                px(origin[0] + rect.x + (rect.width - width) * 0.5),
+                px(origin[1] + rect.y + 3.0),
+            ),
+            title_size,
+            TextAlign::Left,
+            None,
+            painter.window,
+            painter.cx,
+        );
+    }
+    let base_origin = painter.origin;
+    let mut tooltip = None;
+    for cell in &layout.cells {
+        let Some(child) = model
+            .cells
+            .iter()
+            .find(|entry| entry.row == cell.row && entry.col == cell.col)
+        else {
+            continue;
+        };
+        let child_size = [cell.rect.width, cell.rect.height];
+        let child_hover = hover.and_then(|[x, y]| {
+            if cell.rect.contains(x, y) {
+                Some([x - cell.rect.x, y - cell.rect.y])
+            } else {
+                None
+            }
+        });
+        painter.origin = [
+            base_origin[0] + cell.rect.x,
+            base_origin[1] + cell.rect.y,
+        ];
+        if let Some((Some(mut tip), _)) =
+            paint_model(&child.model, painter, child_size, child_hover)
+        {
+            tip.rect.x += cell.rect.x;
+            tip.rect.y += cell.rect.y;
+            tip.anchor[0] += cell.rect.x;
+            tip.anchor[1] += cell.rect.y;
+            tooltip = Some(tip);
+        }
+    }
+    painter.origin = base_origin;
+    let mut border = painter.style.plot.axis;
+    border.a = 0.6;
+    for cell in &layout.cells {
+        painter.outline_rect(cell.rect, border, 1.0);
+    }
+    Some((tooltip, layout.frame.plot))
 }

@@ -17,6 +17,8 @@
 // crates/gpui-px/src/lib/misc.rs and the builder blocks of the px charts.
 //! Builder options shared by every `px` chart.
 
+use crate::px::annotations::ChartAnnotation;
+use crate::px::interaction::{InteractionMode, InteractiveConfig};
 use crate::px::layout::{LegendEntry, LegendPosition};
 
 /// Accessor from a data item to a numeric coordinate.
@@ -47,6 +49,12 @@ pub struct CommonOptions {
     pub tick_count: Option<usize>,
     /// Optional fixed chart size; `None` fills the host bounds.
     pub size: Option<[f32; 2]>,
+    /// Annotations resolved to pixel geometry in each layout.
+    pub annotations: Vec<ChartAnnotation>,
+    /// Shared interaction and overlay configuration.
+    pub interactive: InteractiveConfig,
+    /// Interaction mode (pan, brush or zoom; `None` disables pointer editing).
+    pub interaction_mode: InteractionMode,
 }
 
 impl Default for CommonOptions {
@@ -62,6 +70,9 @@ impl Default for CommonOptions {
             legend_position: LegendPosition::Right,
             tick_count: None,
             size: None,
+            annotations: Vec::new(),
+            interactive: InteractiveConfig::default(),
+            interaction_mode: InteractionMode::Pan,
         }
     }
 }
@@ -154,6 +165,34 @@ macro_rules! impl_common_builder {
         /// Sets a fixed preferred size.
         pub fn size(mut self, width: f32, height: f32) -> Self {
             self.options.size = Some([width, height]);
+            self
+        }
+        /// Adds an annotation (text, reference line, band or arrow).
+        pub fn annotation(mut self, annotation: crate::px::annotations::ChartAnnotation) -> Self {
+            self.options.annotations.push(annotation);
+            self
+        }
+        /// Adds several annotations.
+        pub fn annotations(
+            mut self,
+            annotations: impl IntoIterator<Item = crate::px::annotations::ChartAnnotation>,
+        ) -> Self {
+            self.options.annotations.extend(annotations);
+            self
+        }
+        /// Enables or disables pointer/keyboard editing (pan, zoom, brush).
+        pub fn interactive(mut self, enabled: bool) -> Self {
+            self.options.interactive.enabled = enabled;
+            self
+        }
+        /// Enables or disables the hover crosshair overlay.
+        pub fn crosshair(mut self, enabled: bool) -> Self {
+            self.options.interactive.show_crosshair = enabled;
+            self
+        }
+        /// Chooses how drag gestures edit the viewport.
+        pub fn interaction_mode(mut self, mode: crate::px::interaction::InteractionMode) -> Self {
+            self.options.interaction_mode = mode;
             self
         }
     };

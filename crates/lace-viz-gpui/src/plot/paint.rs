@@ -1,7 +1,9 @@
-//! Painting a [`LinePlot`]: the element wrapper and the canvas-level drawing.
+//! Painting a [`LinePlot`]: the element wrapper, canvas-level drawing and
+//! hover tooltip/crosshair overlays.
 
+use gpui_kit::gpui::{BorderStyle, quad, size, transparent_black};
 use gpui_kit::{
-    App, Bounds, Element, ElementId, Entity, GlobalElementId, InspectorElementId, LayoutId,
+    App, Bounds, Element, ElementId, Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId,
     PathBuilder, Pixels, Size, Style, TextAlign, TextRun, Window, point, px, relative,
 };
 
@@ -86,6 +88,7 @@ impl LinePlot {
         self.paint_axes(&geometry, origin, window);
         self.paint_labels(&geometry, origin, window, cx);
         self.paint_series(&geometry, origin, window);
+        self.paint_hover(&geometry, bounds, window, cx);
     }
 
     /// Gridlines at every tick on both axes.
@@ -185,7 +188,7 @@ impl LinePlot {
             if series.points.len() < 2 {
                 continue;
             }
-            let mut path = PathBuilder::stroke(px(1.5));
+            let mut path = PathBuilder::stroke(px(series.stroke_width));
             let mut points = series.points.iter();
             if let Some(first) = points.next() {
                 path.move_to(clamp(*first));
@@ -196,8 +199,149 @@ impl LinePlot {
             if let Ok(path) = path.build() {
                 window.paint_path(path, series.color);
             }
+            if self.show_points {
+                for point in &series.points {
+                    let center = clamp(*point);
+                    paint_dot(window, center, 2.5, series.color);
+                }
+            }
         }
     }
+
+    /// Crosshair, nearest-point marker and tooltip for the hovered position.
+    fn paint_hover(
+        &self,
+        geometry: &PlotGeometry,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(hover) = self.hover else {
+            return;
+        };
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        let local = [
+            f32::from(hover.x - bounds.origin.x),
+            f32::from(hover.y - bounds.origin.y),
+        ];
+        let [left, top, right, bottom] = geometry.plot;
+        if local[0] < left || local[0] > right || local[1] < top || local[1] > bottom {
+            return;
+        }
+        let origin = [f32::from(bounds.origin.x), f32::from(bounds.origin.y)];
+        let mut best: Option<(f32, usize, [f32; 2])> = None;
+        for (index, series) in geometry.series.iter().enumerate() {
+            for point in &series.points {
+                let dx = point[0] - local[0];
+                let dy = point[1] - local[1];
+                let distance = dx * dx + dy * dy;
+                if best.is_none_or(|(best_distance, _, _)| distance < best_distance) {
+                    best = Some((distance, index, *point));
+                }
+            }
+        }
+        let (distance, series_index, marker) = match best {
+            Some(value) if value.0 <= 24.0 * 24.0 => value,
+            _ => return,
+        };
+        let color = geometry
+            .series
+            .get(series_index)
+            .map_or(self.style.palette(0), |series| series.color);
+        if self.show_crosshair {
+            let mut path = PathBuilder::stroke(px(1.0));
+            path.move_to(point(px(origin[0] + marker[0]), px(origin[1] + top)));
+            path.line_to(point(
+                px(origin[0] + marker[0]),
+                px(origin[1] + bottom),
+            ));
+            path.move_to(point(px(origin[0] + left), px(origin[1] + marker[1])));
+            path.line_to(point(
+                px(origin[0] + right),
+                px(origin[1] + marker[1]),
+            ));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, self.style.grid);
+            }
+        }
+        paint_dot(
+            window,
+            point(px(origin[0] + marker[0]), px(origin[1] + marker[1])),
+            4.0,
+            color,
+        );
+        if !self.show_tooltip {
+            return;
+        }
+        let domain_x = layout.x.invert(marker[0]).unwrap_or(geometry.x_domain[0]);
+        let domain_y = layout.y.invert(marker[1]).unwrap_or(geometry.y_domain[0]);
+        let name = self
+            .series_name(series_index)
+            .unwrap_or("series")
+            .to_owned();
+        let text = format!("{name}: ({domain_x:.3}, {domain_y:.3})");
+        let font_size = px(10.0);
+        let label = shape_label(
+            window,
+            text.into(),
+            font_size,
+            self.style.label,
+            self.style.font_family.as_ref(),
+        );
+        let width = f32::from(label.width()) + 16.0;
+        let height = 22.0;
+        let box_x = (marker[0] + 10.0)
+            .min(right - width - 2.0)
+            .max(left + 2.0);
+        let box_y = (marker[1] - height - 8.0).max(top + 2.0);
+        let bounds = Bounds::new(
+            point(
+                px(origin[0] + box_x),
+                px(origin[1] + box_y),
+            ),
+            size(px(width), px(height)),
+        );
+        window.paint_quad(quad(
+            bounds,
+            px(3.0),
+            self.style.background,
+            px(1.0),
+            self.style.axis,
+            BorderStyle::Solid,
+        ));
+        let _ = label.paint(
+            point(
+                px(origin[0] + box_x + 8.0),
+                px(origin[1] + box_y + 4.0),
+            ),
+            font_size,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+        let _ = distance;
+    }
+}
+
+fn paint_dot(window: &mut Window, center: gpui_kit::Point<Pixels>, radius: f32, color: Hsla) {
+    let bounds = Bounds::new(
+        point(
+            px(f32::from(center.x) - radius),
+            px(f32::from(center.y) - radius),
+        ),
+        size(px(radius * 2.0), px(radius * 2.0)),
+    );
+    window.paint_quad(quad(
+        bounds,
+        px(radius),
+        color,
+        px(0.0),
+        transparent_black(),
+        BorderStyle::Solid,
+    ));
 }
 
 /// Shapes one tick label in the window's font, optionally in the style's
@@ -206,7 +350,7 @@ fn shape_label(
     window: &mut Window,
     text: gpui_kit::SharedString,
     size: Pixels,
-    color: gpui_kit::Hsla,
+    color: Hsla,
     family: Option<&gpui_kit::SharedString>,
 ) -> gpui_kit::ShapedLine {
     let mut style = window.text_style();

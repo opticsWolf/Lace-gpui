@@ -109,6 +109,13 @@ impl HeatmapModel {
         let (xt, yt) = tick_counts(plot.width, plot.height, self.options.tick_count);
         frame.x_ticks = x.ticks(xt);
         frame.y_ticks = y.ticks(yt);
+        crate::px::annotations::validate_annotations(&self.options.annotations)?;
+        crate::px::annotations::apply_annotations(
+            &mut frame,
+            &self.options.annotations,
+            &x,
+            &y,
+        );
         let x_edges = cell_edges(&self.x_values, self.x_scale);
         let y_edges = cell_edges(&self.y_values, self.y_scale);
         let x_pixels: Vec<f32> = x_edges.iter().map(|value| x.map(*value)).collect();

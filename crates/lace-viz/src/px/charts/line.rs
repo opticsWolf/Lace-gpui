@@ -98,6 +98,13 @@ impl LineModel {
         let (xt, yt) = tick_counts(plot.width, plot.height, self.options.tick_count);
         frame.x_ticks = x.ticks(xt);
         frame.y_ticks = y.ticks(yt);
+        crate::px::annotations::validate_annotations(&self.options.annotations)?;
+        crate::px::annotations::apply_annotations(
+            &mut frame,
+            &self.options.annotations,
+            &x,
+            &y,
+        );
         let series = self
             .series
             .iter()
@@ -422,6 +429,21 @@ mod tests {
             .y_scale(ScaleType::Log)
             .resolve();
         assert!(model.is_err());
+    }
+
+    #[test]
+    fn line_log_axis_and_annotations_layout() {
+        let data = [(1.0, 1.0), (10.0, 2.0), (100.0, 3.0)];
+        let layout = line(&data)
+            .x(|point| point.0)
+            .y(|point| point.1)
+            .x_scale(ScaleType::Log)
+            .annotation(crate::px::ChartAnnotation::vline("mark", "10", 10.0))
+            .layout(320.0, 200.0)
+            .unwrap();
+        assert!(!layout.frame.x_ticks.is_empty());
+        assert_eq!(layout.frame.annotations.len(), 1);
+        assert!(layout.series[0].points[1][0] > layout.series[0].points[0][0]);
     }
 
     #[test]

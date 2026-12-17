@@ -1,14 +1,19 @@
 //! GPUI elements for the `px`-style chart builders.
 //!
 //! Builders live in [`lace_viz::px`] (pure validation, layout, scales, colour
-//! scales and hover hit-testing). This module adds the GPUI half: a
-//! [`BuildChart`] extension trait whose `.build(cx)` resolves a builder into a
-//! [`ChartView`] entity painted with `gpui_kit` paths, quads and text.
+//! scales, annotations, interaction state and hover hit-testing). This module
+//! adds the GPUI half: a [`BuildChart`] extension trait whose `.build(cx)`
+//! resolves a builder into a [`ChartView`] entity painted with `gpui_kit`
+//! paths, quads and text.
 //!
 //! Line charts are drawn by the existing streaming [`crate::LinePlot`], so
-//! they keep viewport decimation, drag-to-pan and wheel zoom. Scatter, bar,
-//! area, histogram and heatmap charts paint from their pure layouts and show
-//! hover tooltips. Colours come from the active gpui-kit theme through
+//! they keep viewport decimation, drag-to-pan, wheel zoom, log axes, legend,
+//! styled series and hover tooltips. 3D mesh and surface charts embed the
+//! existing [`crate::SceneView`] (`lace_viz::scene3d` + the CPU/GPU/shared
+//! presenters) with drag-to-orbit and wheel-to-dolly. All other chart kinds
+//! paint from their pure layouts, share a [`ChartInteraction`] state (pan,
+//! zoom, brush, hover, keyboard reset) and show hover tooltips, crosshairs
+//! and annotations. Colours come from the active gpui-kit theme through
 //! [`PlotStyle::from_theme`] unless a builder sets an explicit `0xRRGGBB`.
 
 mod paint;
@@ -16,12 +21,16 @@ mod paint;
 pub use lace_viz::px::*;
 
 use gpui_kit::component::theme::{ActiveTheme, Theme};
+use gpui_kit::gpui::InteractiveElement as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement, MouseMoveEvent,
-    ParentElement as _, Render, Rgba, SharedString, Styled as _, Window, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Hsla, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Render, Rgba,
+    ScrollEvent, SharedString, Styled as _, Window, div, px,
 };
 
 use crate::plot::{LinePlot, PlotStyle};
+use crate::presenter::CpuRaster;
+use crate::view::SceneView;
 
 /// Theme colours used by the `px` painter.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +75,34 @@ pub(crate) fn hex_hsla(hex: u32, alpha: f32) -> Hsla {
     })
 }
 
+/// One cell of a facet grid.
+#[derive(Clone, Debug)]
+pub struct FacetCellModel {
+    /// Row index.
+    pub row: usize,
+    /// Column index.
+    pub col: usize,
+    /// Chart painted in the cell.
+    pub model: Box<ChartModel>,
+}
+
+/// A resolved facet grid (small multiples).
+#[derive(Clone, Debug)]
+pub struct FacetModel {
+    /// Grid rows.
+    pub rows: usize,
+    /// Grid columns.
+    pub cols: usize,
+    /// Gap between cells.
+    pub gap: f32,
+    /// Optional title.
+    pub title: Option<String>,
+    /// Preferred size.
+    pub size: Option<[f32; 2]>,
+    /// Cells keyed by row/column.
+    pub cells: Vec<FacetCellModel>,
+}
+
 /// A resolved chart model, one variant per ported chart kind.
 #[derive(Clone, Debug)]
 pub enum ChartModel {
@@ -81,6 +118,22 @@ pub enum ChartModel {
     Histogram(HistogramModel),
     /// Heatmap.
     Heatmap(HeatmapModel),
+    /// Box plot.
+    BoxPlot(BoxModel),
+    /// Pie or donut chart.
+    Pie(PieModel),
+    /// Filled contour chart.
+    Contour(ContourModel),
+    /// Isoline chart.
+    Isoline(IsolineModel),
+    /// Treemap.
+    Treemap(TreemapModel),
+    /// 3D mesh plot.
+    Mesh(Box<MeshModel>),
+    /// 3D height-field surface.
+    Surface3D(Box<Surface3DModel>),
+    /// Facet grid (small multiples).
+    Facet(Box<FacetModel>),
 }
 
 impl ChartModel {
@@ -92,7 +145,178 @@ impl ChartModel {
             Self::Area(model) => model.options.size,
             Self::Histogram(model) => model.options.size,
             Self::Heatmap(model) => model.options.size,
+            Self::BoxPlot(model) => model.options.size,
+            Self::Pie(model) => model.options.size,
+            Self::Contour(model) => model.options.size,
+            Self::Isoline(model) => model.options.size,
+            Self::Treemap(model) => model.options.size,
+            Self::Mesh(model) => model.options.size,
+            Self::Surface3D(model) => model.options.size,
+            Self::Facet(model) => model.size,
         }
+    }
+
+    fn common_options(&self) -> Option<&CommonOptions> {
+        match self {
+            Self::Line(model) => Some(&model.options),
+            Self::Scatter(model) => Some(&model.options),
+            Self::Bar(model) => Some(&model.options),
+            Self::Area(model) => Some(&model.options),
+            Self::Histogram(model) => Some(&model.options),
+            Self::Heatmap(model) => Some(&model.options),
+            Self::BoxPlot(model) => Some(&model.options),
+            Self::Pie(model) => Some(&model.options),
+            Self::Contour(model) => Some(&model.options),
+            Self::Isoline(model) => Some(&model.options),
+            Self::Treemap(model) => Some(&model.options),
+            Self::Mesh(model) => Some(&model.options),
+            Self::Surface3D(model) => Some(&model.options),
+            Self::Facet(_) => None,
+        }
+    }
+}
+
+/// Cartesian viewport metadata of a model, used to seed interaction state.
+struct DomainInfo {
+    x: [f64; 2],
+    y: [f64; 2],
+    x_scale: ScaleType,
+    y_scale: ScaleType,
+}
+
+fn model_domains(model: &ChartModel) -> Option<DomainInfo> {
+    match model {
+        ChartModel::Line(m) => Some(DomainInfo {
+            x: m.x_domain,
+            y: m.y_domain,
+            x_scale: m.x_scale,
+            y_scale: m.y_scale,
+        }),
+        ChartModel::Scatter(m) => Some(DomainInfo {
+            x: m.x_domain,
+            y: m.y_domain,
+            x_scale: m.x_scale,
+            y_scale: m.y_scale,
+        }),
+        ChartModel::Bar(m) => {
+            let n_cats = m.categories.len().max(1) as f64;
+            if m.orientation == BarOrientation::Horizontal {
+                Some(DomainInfo {
+                    x: m.value_domain,
+                    y: [0.0, n_cats],
+                    x_scale: m.value_scale,
+                    y_scale: ScaleType::Linear,
+                })
+            } else {
+                Some(DomainInfo {
+                    x: [0.0, n_cats],
+                    y: m.value_domain,
+                    x_scale: ScaleType::Linear,
+                    y_scale: m.value_scale,
+                })
+            }
+        }
+        ChartModel::Area(m) => Some(DomainInfo {
+            x: m.x_domain,
+            y: m.y_domain,
+            x_scale: m.x_scale,
+            y_scale: m.y_scale,
+        }),
+        ChartModel::Histogram(m) => Some(DomainInfo {
+            x: m.x_domain,
+            y: m.y_domain,
+            x_scale: ScaleType::Linear,
+            y_scale: ScaleType::Linear,
+        }),
+        ChartModel::Heatmap(m) => Some(DomainInfo {
+            x: m.x_domain,
+            y: m.y_domain,
+            x_scale: m.x_scale,
+            y_scale: m.y_scale,
+        }),
+        ChartModel::BoxPlot(m) => Some(DomainInfo {
+            x: m.x_domain,
+            y: m.y_domain,
+            x_scale: ScaleType::Linear,
+            y_scale: ScaleType::Linear,
+        }),
+        ChartModel::Contour(m) => {
+            let domain = m.layout(100.0, 100.0).ok()?;
+            Some(DomainInfo {
+                x: domain.x_domain,
+                y: domain.y_domain,
+                x_scale: ScaleType::Linear,
+                y_scale: ScaleType::Linear,
+            })
+        }
+        ChartModel::Isoline(m) => {
+            let domain = m.layout(100.0, 100.0).ok()?;
+            Some(DomainInfo {
+                x: domain.x_domain,
+                y: domain.y_domain,
+                x_scale: ScaleType::Linear,
+                y_scale: ScaleType::Linear,
+            })
+        }
+        ChartModel::Pie(_)
+        | ChartModel::Treemap(_)
+        | ChartModel::Mesh(_)
+        | ChartModel::Surface3D(_)
+        | ChartModel::Facet(_) => None,
+    }
+}
+
+/// Clones a model with overridden viewport domains.
+pub(crate) fn apply_viewport(model: &ChartModel, x: [f64; 2], y: [f64; 2]) -> ChartModel {
+    match model {
+        ChartModel::Line(m) => {
+            let mut clone = m.clone();
+            clone.x_domain = x;
+            clone.y_domain = y;
+            ChartModel::Line(clone)
+        }
+        ChartModel::Scatter(m) => {
+            let mut clone = m.clone();
+            clone.x_domain = x;
+            clone.y_domain = y;
+            ChartModel::Scatter(clone)
+        }
+        ChartModel::Bar(m) => {
+            let mut clone = m.clone();
+            if m.orientation == BarOrientation::Horizontal {
+                clone.value_domain = x;
+            } else {
+                clone.value_domain = y;
+            }
+            ChartModel::Bar(clone)
+        }
+        ChartModel::Area(m) => {
+            let mut clone = m.clone();
+            clone.x_domain = x;
+            clone.y_domain = y;
+            ChartModel::Area(clone)
+        }
+        ChartModel::Histogram(m) => {
+            let mut clone = m.clone();
+            clone.x_domain = x;
+            clone.y_domain = y;
+            ChartModel::Histogram(clone)
+        }
+        ChartModel::Heatmap(m) => {
+            let mut clone = m.clone();
+            clone.x_domain = x;
+            clone.y_domain = y;
+            ChartModel::Heatmap(clone)
+        }
+        ChartModel::BoxPlot(m) => {
+            let mut clone = m.clone();
+            clone.x_domain = x;
+            clone.y_domain = y;
+            ChartModel::BoxPlot(clone)
+        }
+        ChartModel::Contour(m) => ChartModel::Contour(m.with_viewport(x, y)),
+        ChartModel::Isoline(m) => ChartModel::Isoline(m.with_viewport(x, y)),
+        other => other.clone(),
     }
 }
 
@@ -150,22 +374,189 @@ impl BuildChart for HeatmapChart {
     }
 }
 
+impl<T: 'static> BuildChart for BoxPlotChart<T> {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::BoxPlot(self.resolve()?))
+    }
+}
+
+impl BuildChart for PieChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Pie(self.resolve()?))
+    }
+}
+
+impl BuildChart for ContourChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Contour(self.resolve()?))
+    }
+}
+
+impl BuildChart for IsolineChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Isoline(self.resolve()?))
+    }
+}
+
+impl BuildChart for Treemap {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Treemap(self.resolve()?))
+    }
+}
+
+impl BuildChart for MeshPlotChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Mesh(Box::new(self.resolve()?)))
+    }
+}
+
+impl BuildChart for Surface3DChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Surface3D(Box::new(self.resolve()?)))
+    }
+}
+
+type FacetCellEntry = (
+    usize,
+    usize,
+    Box<dyn FnOnce() -> Result<ChartModel, ChartError>>,
+);
+
+/// Fluent builder for a small-multiples facet grid.
+pub struct FacetBuilder {
+    rows: usize,
+    cols: usize,
+    gap: f32,
+    title: Option<String>,
+    size: Option<[f32; 2]>,
+    cells: Vec<FacetCellEntry>,
+}
+
+impl FacetBuilder {
+    /// Sets the gap between cells.
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap.max(0.0);
+        self
+    }
+
+    /// Sets the facet title.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Sets the preferred size.
+    pub fn size(mut self, width: f32, height: f32) -> Self {
+        self.size = Some([width, height]);
+        self
+    }
+
+    /// Places a chart builder in cell `(row, col)`.
+    pub fn cell<B: BuildChart>(mut self, row: usize, col: usize, builder: B) -> Self {
+        self.cells
+            .push((row, col, Box::new(move || builder.into_chart_model())));
+        self
+    }
+}
+
+impl BuildChart for FacetBuilder {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        if self.rows == 0 || self.cols == 0 {
+            return Err(ChartError::InvalidData {
+                field: "facet_grid",
+                reason: "rows and cols must both be at least 1",
+            });
+        }
+        let mut cells = Vec::with_capacity(self.cells.len());
+        let mut seen = Vec::new();
+        for (row, col, build) in self.cells {
+            if row >= self.rows || col >= self.cols {
+                return Err(ChartError::InvalidData {
+                    field: "facet_grid",
+                    reason: "cell index exceeds grid dimensions",
+                });
+            }
+            if seen.contains(&(row, col)) {
+                return Err(ChartError::InvalidData {
+                    field: "facet_grid",
+                    reason: "duplicate cell in facet grid",
+                });
+            }
+            seen.push((row, col));
+            cells.push(FacetCellModel {
+                row,
+                col,
+                model: Box::new(build()?),
+            });
+        }
+        layout_facets(self.rows, self.cols, self.gap, 100.0, 100.0, self.title.as_deref())?;
+        Ok(ChartModel::Facet(Box::new(FacetModel {
+            rows: self.rows,
+            cols: self.cols,
+            gap: self.gap,
+            title: self.title,
+            size: self.size,
+            cells,
+        })))
+    }
+}
+
+/// Creates a facet grid builder with `rows`×`cols` cells.
+pub fn facet_grid(rows: usize, cols: usize) -> FacetBuilder {
+    FacetBuilder {
+        rows,
+        cols,
+        gap: 8.0,
+        title: None,
+        size: None,
+        cells: Vec::new(),
+    }
+}
+
 /// A GPUI view that paints one ported `px` chart.
 pub struct ChartView {
-    model: ChartModel,
+    pub(super) model: ChartModel,
     line_plot: Option<Entity<LinePlot>>,
-    hover: Option<[f32; 2]>,
-    origin: [f32; 2],
+    scene_view: Option<Entity<SceneView>>,
+    pub(super) hover: Option<[f32; 2]>,
+    pub(super) origin: [f32; 2],
+    pub(super) interaction: ChartInteraction,
+    pub(super) config: InteractiveConfig,
+    pub(super) has_domains: bool,
+    pub(super) last_plot: Rect,
+    drag: Option<Point<Pixels>>,
+    orbit_drag: Option<Point<Pixels>>,
+    focus: FocusHandle,
     _theme_subscription: gpui_kit::Subscription,
 }
 
 impl ChartView {
     /// Creates a view for a resolved model.
     pub fn new(model: ChartModel, cx: &mut Context<Self>) -> Self {
+        let domains = model_domains(&model);
+        let config = model
+            .common_options()
+            .map_or_else(InteractiveConfig::default, |options| options.interactive);
+        let mode = model
+            .common_options()
+            .map_or(InteractionMode::Pan, |options| options.interaction_mode);
+        let mut interaction = match &domains {
+            Some(info) => ChartInteraction::new(info.x[0], info.x[1], info.y[0], info.y[1])
+                .with_x_scale(info.x_scale)
+                .with_y_scale(info.y_scale),
+            None => ChartInteraction::default(),
+        };
+        interaction.mode = if config.enabled { mode } else { InteractionMode::None };
         let line_plot = match &model {
             ChartModel::Line(line) => {
                 let style = PlotStyle::from_theme(cx.theme());
                 let mut plot = LinePlot::new(style);
+                plot.set_interactive(false);
+                plot.set_x_scale_type(line.x_scale);
+                plot.set_y_scale_type(line.y_scale);
+                plot.set_show_points(line.show_points);
+                plot.set_show_crosshair(config.show_crosshair);
+                plot.set_show_tooltip(config.show_tooltip);
                 for (index, series) in line.series.iter().enumerate() {
                     let name = series
                         .label
@@ -176,6 +567,7 @@ impl ChartView {
                     if let Some(hex) = series.color {
                         plot.set_series_color(handle, hex_hsla(hex, 1.0));
                     }
+                    plot.set_series_stroke_width(handle, line.stroke_width);
                 }
                 plot.set_x_domain(line.x_domain);
                 plot.set_y_domain(Some(line.y_domain));
@@ -183,12 +575,35 @@ impl ChartView {
             }
             _ => None,
         };
+        let scene_view = match &model {
+            ChartModel::Mesh(mesh) => Some(cx.new(|_| {
+                SceneView::new(mesh.scene.clone(), mesh.camera, CpuRaster::new())
+            })),
+            ChartModel::Surface3D(surface) => Some(cx.new(|_| {
+                SceneView::new(surface.scene.clone(), surface.camera, CpuRaster::new())
+            })),
+            _ => None,
+        };
+        let has_domains = domains.is_some();
         let theme_subscription = cx.observe_global::<Theme>(|_, cx| cx.notify());
         Self {
             model,
             line_plot,
+            scene_view,
             hover: None,
             origin: [0.0, 0.0],
+            interaction,
+            config,
+            has_domains,
+            last_plot: Rect {
+                x: 48.0,
+                y: 8.0,
+                width: 200.0,
+                height: 120.0,
+            },
+            drag: None,
+            orbit_drag: None,
+            focus: cx.focus_handle(),
             _theme_subscription: theme_subscription,
         }
     }
@@ -199,22 +614,142 @@ impl ChartView {
         &self.model
     }
 
-    fn on_hover(&mut self, position: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut Context<Self>) {
-        let local = [
+    /// Shared interaction state (viewport domains, hover, mode).
+    #[must_use]
+    pub fn interaction(&self) -> &ChartInteraction {
+        &self.interaction
+    }
+
+    /// Shared interaction state, mutable.
+    pub fn interaction_mut(&mut self) -> &mut ChartInteraction {
+        &mut self.interaction
+    }
+
+    /// The embedded 3D scene view for mesh/surface charts.
+    #[must_use]
+    pub fn scene_view(&self) -> Option<&Entity<SceneView>> {
+        self.scene_view.as_ref()
+    }
+
+    fn local_pointer(&self, position: Point<Pixels>) -> [f32; 2] {
+        [
             f32::from(position.x) - self.origin[0],
             f32::from(position.y) - self.origin[1],
-        ];
+        ]
+    }
+
+    fn plot_pointer(&self, local: [f32; 2]) -> [f32; 2] {
+        [
+            local[0] - self.last_plot.x,
+            local[1] - self.last_plot.y,
+        ]
+    }
+
+    fn on_hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let local = self.local_pointer(position);
+        if self.has_domains {
+            self.interaction = self
+                .interaction
+                .clone()
+                .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
+            let plot = self.plot_pointer(local);
+            self.interaction.update_hover_pixel(plot[0], plot[1]);
+        }
         if self.hover != Some(local) {
             self.hover = Some(local);
             cx.notify();
         }
     }
 
-    fn clear_hover(&mut self, cx: &mut Context<Self>) {
-        if self.hover.take().is_some() {
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        if self.config.enable_double_click_reset && event.click_count >= 2 {
+            self.interaction.reset_zoom();
+            cx.notify();
+            return;
+        }
+        if !self.config.enabled || !self.has_domains {
+            return;
+        }
+        if self.interaction.mode == InteractionMode::Brush && self.config.enable_brush_zoom {
+            let local = self.local_pointer(event.position);
+            let plot = self.plot_pointer(local);
+            self.interaction.start_brush(plot[0], plot[1]);
+            cx.notify();
+        } else if self.interaction.mode != InteractionMode::None {
+            self.drag = Some(event.position);
+        }
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let local = self.local_pointer(event.position);
+        self.on_hover(event.position, cx);
+        if self.has_domains {
+            self.interaction = self
+                .interaction
+                .clone()
+                .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
+            let plot = self.plot_pointer(local);
+            self.interaction.update_hover_pixel(plot[0], plot[1]);
+            if let Some(last) = self.drag {
+                let dx = f32::from(event.position.x - last.x);
+                let dy = f32::from(event.position.y - last.y);
+                self.interaction.pan_by_pixels(dx, dy);
+                self.drag = Some(event.position);
+                cx.notify();
+            }
+            if self.interaction.is_brushing() {
+                self.interaction.update_brush(plot[0], plot[1]);
+                cx.notify();
+            }
+        }
+        if self.hover != Some(local) {
+            self.hover = Some(local);
             cx.notify();
         }
     }
+
+    fn on_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.interaction.is_brushing() {
+            self.interaction
+                .finish_brush(self.config.enable_brush_zoom);
+            cx.notify();
+        }
+        self.drag = None;
+    }
+
+    fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        if !self.config.enabled || !self.config.enable_wheel_zoom || !self.has_domains {
+            return;
+        }
+        self.interaction = self
+            .interaction
+            .clone()
+            .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
+        let local = self.local_pointer(event.position);
+        let plot = self.plot_pointer(local);
+        let delta = event.delta.pixel_delta(px(40.0));
+        let steps = f32::from(delta.y) / 40.0;
+        let factor = self.config.wheel_factor.powf(-f64::from(steps));
+        self.interaction.zoom_around_pixel(plot[0], plot[1], factor);
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if !self.config.enabled || !self.has_domains {
+            return;
+        }
+        if let Some(action) = keyboard_action_for_key(&event.keystroke.key) {
+            self.interaction.apply_keyboard_action(action, 40.0, 1.1);
+            cx.notify();
+        }
+    }
+
 }
 
 impl Render for ChartView {
@@ -226,6 +761,7 @@ impl Render for ChartView {
                     plot.set_style(theme_style.plot.clone());
                 }
             });
+            self.interaction = plot.read(cx).interaction().clone();
             let model = match &self.model {
                 ChartModel::Line(model) => model,
                 _ => return div().into_any_element(),
@@ -251,6 +787,49 @@ impl Render for ChartView {
                         .child(SharedString::from(title.clone())),
                 );
             }
+            if model.options.show_legend
+                && model
+                    .series
+                    .iter()
+                    .any(|series| series.label.is_some())
+            {
+                let mut legend = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(8.0))
+                    .pb(px(2.0))
+                    .flex_none();
+                for (index, series) in model.series.iter().enumerate() {
+                    let label = series
+                        .label
+                        .clone()
+                        .unwrap_or_else(|| format!("series {}", index + 1));
+                    if series.label.is_none() {
+                        continue;
+                    }
+                    let color = series.color.map_or_else(
+                        || theme_style.plot.palette(index),
+                        |hex| hex_hsla(hex, 1.0),
+                    );
+                    legend = legend.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(div().size(px(8.0)).rounded_full().bg(color))
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(theme_style.plot.label)
+                                    .child(SharedString::from(label)),
+                            ),
+                    );
+                }
+                container = container.child(legend);
+            }
             return container
                 .child(
                     div()
@@ -261,14 +840,114 @@ impl Render for ChartView {
                 )
                 .into_any_element();
         }
+        if let Some(view) = self.scene_view.clone() {
+            let (title, background) = match &self.model {
+                ChartModel::Mesh(model) => (model.options.title.clone(), model.scene.background),
+                ChartModel::Surface3D(model) => {
+                    (model.options.title.clone(), model.scene.background)
+                }
+                _ => (None, [0.08, 0.09, 0.11, 1.0]),
+            };
+            let bg = Hsla::from(Rgba {
+                r: background[0],
+                g: background[1],
+                b: background[2],
+                a: background[3],
+            });
+            let mut container = div()
+                .relative()
+                .flex()
+                .flex_col()
+                .bg(bg)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, _| {
+                        this.orbit_drag = Some(event.position);
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                    let Some(last) = this.orbit_drag else {
+                        return;
+                    };
+                    this.orbit_drag = Some(event.position);
+                    let dx = f32::from(event.position.x - last.x);
+                    let dy = f32::from(event.position.y - last.y);
+                    if let Some(view) = &this.scene_view {
+                        view.update(cx, |view, _| view.orbit(dx * 0.01, -dy * 0.01));
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| this.orbit_drag = None),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| this.orbit_drag = None),
+                )
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                    let delta = event.delta.pixel_delta(px(40.0));
+                    let steps = f32::from(delta.y) / 40.0;
+                    let factor = 0.92_f32.powf(steps);
+                    if let Some(view) = &this.scene_view {
+                        view.update(cx, |view, _| view.dolly(factor));
+                    }
+                    cx.notify();
+                }));
+            container = match self.model.preferred_size() {
+                Some([width, height]) => container.w(px(width)).h(px(height)),
+                None => container.size_full(),
+            };
+            if let Some(title) = title {
+                container = container.child(
+                    div()
+                        .h(px(22.0))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.0))
+                        .text_color(Hsla::from(Rgba {
+                            r: 0.9,
+                            g: 0.9,
+                            b: 0.92,
+                            a: 1.0,
+                        }))
+                        .child(SharedString::from(title)),
+                );
+            }
+            return container
+                .child(div().flex_1().min_h_0().w_full().child(view))
+                .into_any_element();
+        }
         let view = cx.entity();
         let mut container = div()
             .relative()
+            .track_focus(&self.focus)
             .bg(theme_style.plot.background)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.on_mouse_down(event, window, cx);
+                }),
+            )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.on_hover(event.position, cx);
+                this.on_mouse_move(event, cx);
             }))
-            .on_mouse_exit(cx.listener(|this, _, _, cx| this.clear_hover(cx)));
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.on_mouse_up(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.on_mouse_up(cx)),
+            )
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                this.on_scroll(event, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.on_key_down(event, cx);
+            }));
         container = match self.model.preferred_size() {
             Some([width, height]) => container.w(px(width)).h(px(height)),
             None => container.size_full(),

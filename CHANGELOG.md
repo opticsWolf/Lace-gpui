@@ -77,6 +77,24 @@ All notable changes to lace-gpui are recorded here. The format follows
   ported kind through the new builder API. Box plot, pie, contour/isoline,
   treemap, mesh/surface3d, the extra express families and the interaction
   state machine stay out.
+- **Extended `px` chart builders and interactions:** ported the remaining
+  skipped chart kinds into `lace-viz::px` / `lace-viz-gpui::px` — box plots,
+  pie/donut, filled contours and isolines (reusing the vendored `d3::contour`
+  marching-squares code), treemaps (all five tiling methods), and 3D mesh and
+  height-field surface charts whose builders produce a `scene3d::Scene` and
+  `Camera` and paint through the existing `SceneView` CPU/wgpu/shared-texture
+  presenters with drag orbit and wheel dolly. Added portable `express`
+  helpers: chart annotations (text, hline/vline, bands, arrows), 2x2 facet
+  grid small multiples, and scatter size mapping (colour mapping already
+  existed). Added a pure `ChartInteraction` state machine (pan, zoom with
+  history, brush selection, double-click reset, keyboard navigation, hover
+  domain and crosshair) shared by `ChartView` and `LinePlot`; all 2D charts
+  now show hover tooltips/crosshairs, drag/wheel editing and annotations.
+  `LinePlot` gained log x/y axes, configurable series stroke widths, point
+  markers, hover crosshair/tooltips, interactivity flags and legend/title
+  painting through `ChartView`. The workbench **Charts** pane now shows 15
+  cards (all ten 2D kinds plus log line, box, contour/isoline, treemap, mesh
+  torus, 3D surface and facet grid).
 - A root `wgpu` feature (`["viz", "lace-viz-gpui/wgpu"]`) enables the GPU
   presenter in the workbench.
 - A `rust-toolchain.toml` pinning Rust 1.100.

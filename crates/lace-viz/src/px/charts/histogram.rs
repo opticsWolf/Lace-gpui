@@ -179,6 +179,13 @@ impl HistogramModel {
         let (xt, yt) = tick_counts(plot.width, plot.height, self.options.tick_count);
         frame.x_ticks = x.ticks(xt);
         frame.y_ticks = y.ticks(yt);
+        crate::px::annotations::validate_annotations(&self.options.annotations)?;
+        crate::px::annotations::apply_annotations(
+            &mut frame,
+            &self.options.annotations,
+            &x,
+            &y,
+        );
         let bin_count = self.edges.len().saturating_sub(1);
         let mut bars = Vec::with_capacity(bin_count * self.series.len());
         let mut bases = vec![0.0_f64; bin_count];

@@ -186,6 +186,32 @@ impl BarModel {
             frame.x_ticks = category_ticks;
             frame.y_ticks = value_ticks;
         }
+        crate::px::annotations::validate_annotations(&self.options.annotations)?;
+        let x_annotation = PixelScale::new(
+            ScaleType::Linear,
+            [0.0, n_cats],
+            [plot.x, plot.right()],
+        )?;
+        let y_annotation = PixelScale::new(
+            ScaleType::Linear,
+            [0.0, n_cats],
+            [plot.bottom(), plot.y],
+        )?;
+        if horizontal {
+            crate::px::annotations::apply_annotations(
+                &mut frame,
+                &self.options.annotations,
+                &value_scale,
+                &y_annotation,
+            );
+        } else {
+            crate::px::annotations::apply_annotations(
+                &mut frame,
+                &self.options.annotations,
+                &x_annotation,
+                &value_scale,
+            );
+        }
         let mut bars = Vec::new();
         let mut push_bar = |series_index: usize,
                             category_index: usize,

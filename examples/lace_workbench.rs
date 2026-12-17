@@ -2114,13 +2114,40 @@ impl Charts {
             .x(|point| point.0)
             .y(|point| point.1)
             .point_radius(4.0)
+            .sizes(&scatter_colors)
+            .size_range(2.5, 8.0)
             .point_colors(&scatter_colors)
             .color_scale(chart_px::ColorScale::Viridis)
             .show_colorbar(true)
             .label("channels")
-            .title("Scatter · gain vs drive, colour = response")
+            .annotation(chart_px::ChartAnnotation::hline(
+                "limit",
+                "limit 0.7",
+                0.7,
+            ))
+            .title("Scatter · size + colour mapping · drag/wheel/hover")
             .build(cx)
             .expect("scatter demo data is valid");
+
+        let log_data: Vec<(f64, f64)> = (0..120)
+            .map(|index| {
+                let t = f64::from(index) / 119.0;
+                let frequency = 20.0_f64.powf(t * 3.0);
+                (frequency, 1.0 / (1.0 + (frequency / 800.0).powf(1.5)))
+            })
+            .collect();
+        let log_line = chart_px::line(&log_data)
+            .x(|point| point.0)
+            .y(|point| point.1)
+            .x_scale(chart_px::ScaleType::Log)
+            .stroke_width(2.0)
+            .show_points(true)
+            .label("low-pass")
+            .x_label("frequency (Hz)")
+            .y_label("gain")
+            .title("Line · log axis · legend · points · hover tooltip")
+            .build(cx)
+            .expect("log line demo data is valid");
 
         let channels: Vec<(String, f64)> = ["Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6", "Ch 7", "Ch 8"]
             .into_iter()
@@ -2193,19 +2220,167 @@ impl Charts {
             .show_colorbar(true)
             .x_label("x")
             .y_label("y")
-            .title("Heatmap · two-peak field")
+            .title("Heatmap · two-peak field · drag/wheel/hover")
             .build(cx)
             .expect("heatmap demo data is valid");
+
+        let box_data: Vec<(f64, f64)> = (0..320)
+            .map(|index| {
+                let bin = f64::from(index % 40) / 39.0;
+                let wave = f64::from((index * 7) % 23) / 23.0;
+                (bin, 0.35 + 0.4 * wave + 0.25 * (bin * 6.0).sin())
+            })
+            .collect();
+        let boxplot = chart_px::boxplot(&box_data)
+            .x(|point| point.0)
+            .y(|point| point.1)
+            .bins(8)
+            .title("Box · quartiles, whiskers and outliers")
+            .build(cx)
+            .expect("boxplot demo data is valid");
+
+        let pie_values = [32.0, 24.0, 18.0, 14.0, 12.0];
+        let pie_labels = ["Carrier", "Sideband", "Harmonic", "Noise", "Other"];
+        let pie = chart_px::donut(&pie_values)
+            .labels(&pie_labels)
+            .hole(0.45)
+            .pad_angle(0.03)
+            .title("Donut · share by component")
+            .build(cx)
+            .expect("pie demo data is valid");
+
+        const FIELD_W: usize = 24;
+        const FIELD_H: usize = 18;
+        let field_z: Vec<f64> = (0..FIELD_H)
+            .flat_map(|row| {
+                (0..FIELD_W).map(move |col| {
+                    let x = col as f64 / (FIELD_W - 1) as f64 * 2.6 - 1.3;
+                    let y = row as f64 / (FIELD_H - 1) as f64 * 2.6 - 1.3;
+                    (-((x + 0.45).powi(2) + (y + 0.2).powi(2)) / 0.28).exp()
+                        + 0.8 * (-((x - 0.5).powi(2) + (y - 0.4).powi(2)) / 0.42).exp()
+                })
+            })
+            .collect();
+        let contour = chart_px::contour(&field_z, FIELD_W, FIELD_H)
+            .thresholds(vec![0.05, 0.2, 0.4, 0.6, 0.8, 0.98])
+            .color_scale(chart_px::ColorScale::Inferno)
+            .show_colorbar(true)
+            .title("Contour · marching-squares bands")
+            .build(cx)
+            .expect("contour demo data is valid");
+        let isoline = chart_px::isoline(&field_z, FIELD_W, FIELD_H)
+            .levels(vec![0.1, 0.25, 0.45, 0.65, 0.85])
+            .color_scale(chart_px::ColorScale::Viridis)
+            .stroke_width(1.8)
+            .title("Isoline · level lines from d3 contour")
+            .build(cx)
+            .expect("isoline demo data is valid");
+
+        let treemap_root = chart_px::TreemapNode::new("Root", 0.0)
+            .add_child(chart_px::TreemapNode::new("Alpha", 38.0))
+            .add_child(chart_px::TreemapNode::new("Beta", 27.0))
+            .add_child(chart_px::TreemapNode::new("Gamma", 19.0))
+            .add_child(chart_px::TreemapNode::new("Delta", 16.0));
+        let treemap = chart_px::treemap(&treemap_root)
+            .title("Treemap · squarified hierarchy")
+            .padding(2.0)
+            .build(cx)
+            .expect("treemap demo data is valid");
+
+        let mesh = chart_px::mesh_plot(torus(18, 9))
+            .color_scale("height", chart_px::ColorScale::Viridis)
+            .wireframe(true)
+            .title("Mesh · torus from scene3d + SceneView (drag orbit · wheel zoom)")
+            .build(cx)
+            .expect("mesh demo data is valid");
+
+        const SURF_W: usize = 32;
+        const SURF_H: usize = 22;
+        let surf_z: Vec<f64> = (0..SURF_H)
+            .flat_map(|row| {
+                (0..SURF_W).map(move |col| {
+                    let x = col as f64 / (SURF_W - 1) as f64 * 4.0 - 2.0;
+                    let y = row as f64 / (SURF_H - 1) as f64 * 3.0 - 1.5;
+                    (x * 1.6).sin() * (y * 1.9).cos() * 0.55
+                        + (-((x * x + y * y) / 2.5)).exp() * 0.7
+                })
+            })
+            .collect();
+        let surface = chart_px::surface3d(&surf_z, SURF_W, SURF_H)
+            .color_scale(chart_px::ColorScale::Viridis)
+            .wireframe(true)
+            .title("Surface3D · height field mesh (drag orbit · wheel zoom)")
+            .build(cx)
+            .expect("surface3d demo data is valid");
+
+        let facet_data: Vec<(f64, f64)> = (0..18)
+            .map(|index| {
+                let x = f64::from(index) / 17.0;
+                (x, 0.2 + 0.6 * x + f64::from((index * 5) % 7) / 42.0)
+            })
+            .collect();
+        let facet_channels: Vec<(String, f64)> = ["A", "B", "C", "D", "E"]
+            .into_iter()
+            .zip([4.0, 7.0, 5.0, 9.0, 6.0])
+            .map(|(name, value)| (name.to_string(), value))
+            .collect();
+        let facet = chart_px::facet_grid(2, 2)
+            .title("Facet grid · small multiples (hover any cell)")
+            .gap(10.0)
+            .cell(
+                0,
+                0,
+                chart_px::scatter(&facet_data)
+                    .x(|point| point.0)
+                    .y(|point| point.1)
+                    .label("trend")
+                    .title("scatter"),
+            )
+            .cell(
+                0,
+                1,
+                chart_px::bar(&facet_channels)
+                    .x(|item| item.0.clone())
+                    .y(|item| item.1)
+                    .title("bars"),
+            )
+            .cell(
+                1,
+                0,
+                chart_px::area(&facet_data)
+                    .x(|point| point.0)
+                    .y(|point| point.1)
+                    .title("area"),
+            )
+            .cell(
+                1,
+                1,
+                chart_px::histogram(&hist_data)
+                    .x(|value| *value)
+                    .bins(10)
+                    .title("histogram"),
+            )
+            .build(cx)
+            .expect("facet demo data is valid");
 
         Self {
             focus: cx.focus_handle(),
             charts: vec![
                 ("Line · streaming LinePlot + viewport decimation".to_string(), line),
-                ("Scatter · numeric point colours and colour bar".to_string(), scatter),
-                ("Bar · grouped series".to_string(), bar),
+                ("Line · log x axis · legend · points · tooltip".to_string(), log_line),
+                ("Scatter · size + colour mapping · annotation · interactions".to_string(), scatter),
+                ("Bar · grouped series · drag/wheel/hover".to_string(), bar),
                 ("Area · stacked series".to_string(), area),
                 ("Histogram · probability bins".to_string(), histogram),
                 ("Heatmap · Viridis colour scale".to_string(), heatmap),
+                ("Box · quartiles, whiskers and outliers".to_string(), boxplot),
+                ("Donut · labels, callouts and legend".to_string(), pie),
+                ("Contour · filled marching-squares bands".to_string(), contour),
+                ("Isoline · level lines".to_string(), isoline),
+                ("Treemap · squarified hierarchy".to_string(), treemap),
+                ("Mesh · torus via scene3d/SceneView".to_string(), mesh),
+                ("Surface3D · height field via scene3d/SceneView".to_string(), surface),
+                ("Facet grid · small multiples".to_string(), facet),
             ],
         }
     }

@@ -29,8 +29,8 @@ behind its optional `wgpu` feature:
   crates copied: gpui-mesh, gpui-scene3d, gpui-d3rs, gpui-px, gpui-profiler
 
 Every copied file keeps its ISC header; the full notice, the licence text and
-the list of adjustments (including the wgpu 31 renderer port) are in
-`crates/lace-viz/NOTICE.md`.
+the list of adjustments (including the wgpu 31 renderer port and the px-style
+chart builders/express helpers) are in `crates/lace-viz/NOTICE.md`.
 
 This project is licensed under the Apache License, Version 2.0
 (http://www.apache.org/licenses/LICENSE-2.0). Lace itself is licensed under

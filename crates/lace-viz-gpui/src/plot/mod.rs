@@ -57,14 +57,15 @@ pub use style::PlotStyle;
 
 use std::sync::Arc;
 
+use gpui_kit::gpui::InteractiveElement as _;
 use gpui_kit::{
-    Context, Hsla, InteractiveElement as _, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString, Size, Styled, Window,
-    div,
+    Context, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point,
+    Render, ScrollEvent, SharedString, Size, Styled, Window, div,
 };
-use lace_viz::d3::decimate::{DECIMATION_BUDGET, lttb_line_points};
-use lace_viz::d3::scale::{LinearScale, Scale};
-use lace_viz::d3::decimate::LinePoint;
+use lace_viz::d3::decimate::{DECIMATION_BUDGET, LinePoint, lttb_line_points};
+use lace_viz::d3::scale::LinearScale;
+use lace_viz::px::layout::{PixelScale, ScaleType as PxScaleType};
+use lace_viz::px::{ChartInteraction, InteractionMode};
 
 /// Space reserved around the plot area for the axis labels, in CSS pixels.
 const MARGIN_LEFT: f64 = 48.0;
@@ -81,6 +82,7 @@ const MIN_DECIMATION_WIDTH: usize = 32;
 struct Series {
     name: SharedString,
     color: Option<Hsla>,
+    stroke_width: f32,
     points: Arc<Vec<LinePoint>>,
     /// Oldest samples dropped once the series grows past this length.
     capacity: Option<usize>,
@@ -94,6 +96,7 @@ impl Series {
         Self {
             name: name.into(),
             color: None,
+            stroke_width: 1.5,
             points: Arc::new(Vec::new()),
             capacity: None,
             revision: 0,
@@ -203,6 +206,8 @@ pub struct Tick {
 pub struct SeriesPath {
     /// Visible colour.
     pub color: Hsla,
+    /// Stroke width in CSS pixels.
+    pub stroke_width: f32,
     /// Samples inside the visible X range, before decimation.
     pub visible: usize,
     /// Polyline vertices, in drawing order.
@@ -210,12 +215,12 @@ pub struct SeriesPath {
 }
 
 /// The interaction state left behind by the last layout, in window pixels.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Layout {
     origin: Point<Pixels>,
     plot: [f32; 4],
-    x: LinearScale,
-    y: LinearScale,
+    x: PixelScale,
+    y: PixelScale,
     x_domain: [f64; 2],
     y_domain: [f64; 2],
 }
@@ -236,6 +241,14 @@ pub struct LinePlot {
     last_samples: usize,
     layout: Option<Layout>,
     drag: Option<Point<Pixels>>,
+    x_scale_type: PxScaleType,
+    y_scale_type: PxScaleType,
+    show_points: bool,
+    interactive: bool,
+    show_crosshair: bool,
+    show_tooltip: bool,
+    hover: Option<Point<Pixels>>,
+    interaction: ChartInteraction,
 }
 
 /// The visible data window: X is always explicit, Y follows the data until
@@ -270,7 +283,75 @@ impl LinePlot {
             last_samples: 0,
             layout: None,
             drag: None,
+            x_scale_type: PxScaleType::Linear,
+            y_scale_type: PxScaleType::Linear,
+            show_points: false,
+            interactive: true,
+            show_crosshair: true,
+            show_tooltip: true,
+            hover: None,
+            interaction: ChartInteraction::new(0.0, 1.0, 0.0, 1.0)
+                .with_mode(InteractionMode::Pan),
         }
+    }
+
+    /// Shared chart-interaction state machine used for pan/zoom history,
+    /// hover domains and keyboard navigation.
+    #[must_use]
+    pub fn interaction(&self) -> &ChartInteraction {
+        &self.interaction
+    }
+
+    /// Sets the X axis scale kind.
+    pub fn set_x_scale_type(&mut self, scale: PxScaleType) {
+        self.x_scale_type = scale;
+        self.invalidate();
+    }
+
+    /// Sets the Y axis scale kind.
+    pub fn set_y_scale_type(&mut self, scale: PxScaleType) {
+        self.y_scale_type = scale;
+        self.invalidate();
+    }
+
+    /// Sets a series' stroke width in CSS pixels.
+    pub fn set_series_stroke_width(&mut self, index: usize, width: f32) {
+        if let Some(series) = self.series.get_mut(index) {
+            series.stroke_width = width.max(0.1);
+        }
+    }
+
+    /// Shows or hides point markers on every series.
+    pub fn set_show_points(&mut self, show: bool) {
+        self.show_points = show;
+    }
+
+    /// Enables or disables built-in pan/zoom mouse handling.
+    ///
+    /// A host that drives the viewport itself (for example a `ChartView`
+    /// sharing a `ChartInteraction`) can turn this off while keeping hover
+    /// tooltips.
+    pub fn set_interactive(&mut self, interactive: bool) {
+        self.interactive = interactive;
+        if !interactive {
+            self.drag = None;
+        }
+    }
+
+    /// Whether built-in pan/zoom mouse handling is enabled.
+    #[must_use]
+    pub fn is_interactive(&self) -> bool {
+        self.interactive
+    }
+
+    /// Enables or disables the hover crosshair.
+    pub fn set_show_crosshair(&mut self, show: bool) {
+        self.show_crosshair = show;
+    }
+
+    /// Enables or disables the hover tooltip.
+    pub fn set_show_tooltip(&mut self, show: bool) {
+        self.show_tooltip = show;
     }
 
     /// The drawing style.
@@ -308,6 +389,12 @@ impl LinePlot {
         if let Some(series) = self.series.get_mut(index) {
             series.color = Some(color);
         }
+    }
+
+    /// Returns a series' effective colour when it has one.
+    #[must_use]
+    pub fn series_color(&self, index: usize) -> Option<Hsla> {
+        self.series.get(index).and_then(|series| series.color)
     }
 
     /// A series' label.
@@ -419,23 +506,32 @@ impl LinePlot {
 
     /// Pans both axes by a pixel delta, using the scales of the last paint.
     pub fn pan_pixels(&mut self, dx: f32, dy: f32) {
-        let Some(layout) = self.layout else {
+        let Some(layout) = self.layout.clone() else {
             return;
         };
-        let width = f64::from(layout.plot[2] - layout.plot[0]).max(1.0);
-        let height = f64::from(layout.plot[3] - layout.plot[1]).max(1.0);
-        let x_span = layout.x_domain[1] - layout.x_domain[0];
-        let y_span = layout.y_domain[1] - layout.y_domain[0];
-        let x_shift = -f64::from(dx) * x_span / width;
-        let y_shift = f64::from(dy) * y_span / height;
-        self.set_x_domain([layout.x_domain[0] + x_shift, layout.x_domain[1] + x_shift]);
-        self.set_y_domain(Some([layout.y_domain[0] + y_shift, layout.y_domain[1] + y_shift]));
+        let plot_w = (layout.plot[2] - layout.plot[0]).max(1.0);
+        let plot_h = (layout.plot[3] - layout.plot[1]).max(1.0);
+        self.interaction = self
+            .interaction
+            .clone()
+            .with_x_scale(self.x_scale_type)
+            .with_y_scale(self.y_scale_type)
+            .with_size(plot_w, plot_h);
+        self.interaction.set_viewport_without_history(
+            layout.x_domain[0],
+            layout.x_domain[1],
+            layout.y_domain[0],
+            layout.y_domain[1],
+        );
+        self.interaction.pan_by_pixels(dx, dy);
+        self.set_x_domain(self.interaction.x_domain_array());
+        self.set_y_domain(Some(self.interaction.y_domain_array()));
     }
 
     /// Zooms both axes by `factor` (`< 1` zooms in), anchored at `position`
     /// when it is inside the plot area and at the centre otherwise.
     pub fn zoom_at(&mut self, factor: f64, position: Option<Point<Pixels>>) {
-        let Some(layout) = self.layout else {
+        let Some(layout) = self.layout.clone() else {
             return;
         };
         let factor = if factor.is_finite() && factor > 0.0 {
@@ -443,41 +539,37 @@ impl LinePlot {
         } else {
             return;
         };
+        let plot_w = (layout.plot[2] - layout.plot[0]).max(1.0);
+        let plot_h = (layout.plot[3] - layout.plot[1]).max(1.0);
         let anchor = position.map(|position| {
             [
-                f64::from(position.x - layout.origin.x),
-                f64::from(position.y - layout.origin.y),
+                f32::from(position.x - layout.origin.x) - layout.plot[0],
+                f32::from(position.y - layout.origin.y) - layout.plot[1],
             ]
         });
         let inside = anchor.is_some_and(|[x, y]| {
-            x >= f64::from(layout.plot[0])
-                && x <= f64::from(layout.plot[2])
-                && y >= f64::from(layout.plot[1])
-                && y <= f64::from(layout.plot[3])
+            x >= 0.0 && x <= plot_w && y >= 0.0 && y <= plot_h
         });
-        let [ax, ay] = if inside {
-            let [x, y] = anchor.expect("anchor checked inside the plot area");
-            [
-                layout
-                    .x
-                    .invert(x)
-                    .unwrap_or(f64::midpoint(layout.x_domain[0], layout.x_domain[1])),
-                layout
-                    .y
-                    .invert(y)
-                    .unwrap_or(f64::midpoint(layout.y_domain[0], layout.y_domain[1])),
-            ]
+        let [px, py] = if inside {
+            anchor.expect("anchor checked inside the plot area")
         } else {
-            [
-                f64::midpoint(layout.x_domain[0], layout.x_domain[1]),
-                f64::midpoint(layout.y_domain[0], layout.y_domain[1]),
-            ]
+            [plot_w * 0.5, plot_h * 0.5]
         };
-        let zoom = |domain: [f64; 2], anchor: f64| {
-            [anchor + (domain[0] - anchor) * factor, anchor + (domain[1] - anchor) * factor]
-        };
-        self.set_x_domain(zoom(layout.x_domain, ax));
-        self.set_y_domain(Some(zoom(layout.y_domain, ay)));
+        self.interaction = self
+            .interaction
+            .clone()
+            .with_x_scale(self.x_scale_type)
+            .with_y_scale(self.y_scale_type)
+            .with_size(plot_w, plot_h);
+        self.interaction.set_viewport_without_history(
+            layout.x_domain[0],
+            layout.x_domain[1],
+            layout.y_domain[0],
+            layout.y_domain[1],
+        );
+        self.interaction.zoom_around_pixel(px, py, factor);
+        self.set_x_domain(self.interaction.x_domain_array());
+        self.set_y_domain(Some(self.interaction.y_domain_array()));
     }
 
     /// Points drawn by the last layout, across all series.
@@ -570,41 +662,69 @@ impl LinePlot {
             entry[0] = entry[0].min(extent[0]);
             entry[1] = entry[1].max(extent[1]);
         }
-        let y_domain = self
-            .viewport
-            .y
-            .or_else(|| y_extent.map(|extent| padded(extent, 0.08)))
-            .map_or([-1.0, 1.0], |domain| nice_domain(domain, self.y_ticks));
+        let y_domain = if self.y_scale_type.requires_positive() {
+            let domain = self.viewport.y.or_else(|| {
+                y_extent.map(|extent| {
+                    let lo = extent[0].max(f64::MIN_POSITIVE);
+                    let hi = extent[1].max(lo);
+                    [lo / 1.08, hi * 1.08]
+                })
+            });
+            domain
+                .map(|domain| {
+                    if domain[0].is_finite()
+                        && domain[1].is_finite()
+                        && domain[0] > 0.0
+                        && domain[1] > domain[0]
+                    {
+                        domain
+                    } else {
+                        [1.0, 10.0]
+                    }
+                })
+                .unwrap_or([1.0, 10.0])
+        } else {
+            self.viewport
+                .y
+                .or_else(|| y_extent.map(|extent| padded(extent, 0.08)))
+                .map_or([-1.0, 1.0], |domain| nice_domain(domain, self.y_ticks))
+        };
 
-        let x = LinearScale::new()
-            .domain(x_domain[0], x_domain[1])
-            .range(f64::from(plot[0]), f64::from(plot[2]));
-        let y = LinearScale::new()
-            .domain(y_domain[0], y_domain[1])
-            .range(f64::from(plot[3]), f64::from(plot[1]));
+        let x = PixelScale::new(self.x_scale_type, x_domain, [plot[0], plot[2]])
+            .or_else(|_| PixelScale::new(PxScaleType::Linear, x_domain, [plot[0], plot[2]]))
+            .expect("linear scale accepts any finite domain");
+        let y = PixelScale::new(self.y_scale_type, y_domain, [plot[3], plot[1]])
+            .or_else(|_| PixelScale::new(PxScaleType::Linear, y_domain, [plot[3], plot[1]]))
+            .expect("linear scale accepts any finite domain");
 
         let x_tick_count = ((plot_width / 80.0).floor() as usize).clamp(2, self.x_ticks.max(2));
         let y_tick_count = ((plot_height / 36.0).floor() as usize).clamp(2, self.y_ticks.max(2));
+        let x_log = self.x_scale_type.requires_positive();
+        let y_log = self.y_scale_type.requires_positive();
         let x_ticks = x
             .ticks(x_tick_count)
             .into_iter()
-            .filter(|value| value.is_finite())
-            .filter(|value| *value >= x_domain[0] && *value <= x_domain[1])
-            .map(|value| Tick {
-                value,
-                position: x.scale(value) as f32,
-                label: format_tick(value),
+            .map(|tick| Tick {
+                value: tick.value,
+                position: tick.position,
+                label: if x_log {
+                    SharedString::from(tick.label)
+                } else {
+                    format_tick(tick.value)
+                },
             })
             .collect();
         let y_ticks = y
             .ticks(y_tick_count)
             .into_iter()
-            .filter(|value| value.is_finite())
-            .filter(|value| *value >= y_domain[0] && *value <= y_domain[1])
-            .map(|value| Tick {
-                value,
-                position: y.scale(value) as f32,
-                label: format_tick(value),
+            .map(|tick| Tick {
+                value: tick.value,
+                position: tick.position,
+                label: if y_log {
+                    SharedString::from(tick.label)
+                } else {
+                    format_tick(tick.value)
+                },
             })
             .collect();
 
@@ -624,10 +744,11 @@ impl LinePlot {
                 .points
                 .iter()
                 .filter(|point| point.x.is_finite() && point.y.is_finite())
-                .map(|point| [x.scale(point.x) as f32, y.scale(point.y) as f32])
+                .map(|point| [x.map(point.x), y.map(point.y)])
                 .collect();
             series_paths.push(SeriesPath {
                 color,
+                stroke_width: series.stroke_width,
                 visible: cache.visible,
                 points,
             });
@@ -642,6 +763,17 @@ impl LinePlot {
             x_domain,
             y_domain,
         });
+        self.interaction = self
+            .interaction
+            .clone()
+            .with_x_scale(self.x_scale_type)
+            .with_y_scale(self.y_scale_type)
+            .with_size(
+                (plot[2] - plot[0]).max(1.0),
+                (plot[3] - plot[1]).max(1.0),
+            );
+        self.interaction
+            .set_viewport_without_history(x_domain[0], x_domain[1], y_domain[0], y_domain[1]);
         PlotGeometry {
             size: [width, height],
             plot,
@@ -682,17 +814,21 @@ impl Render for LinePlot {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, _| {
-                    this.drag = Some(event.position);
+                    if this.interactive {
+                        this.drag = Some(event.position);
+                    }
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                let Some(last) = this.drag else {
-                    return;
-                };
-                this.drag = Some(event.position);
-                let dx = f32::from(event.position.x - last.x);
-                let dy = f32::from(event.position.y - last.y);
-                this.pan_pixels(dx, dy);
+                this.hover = Some(event.position);
+                if this.interactive
+                    && let Some(last) = this.drag
+                {
+                    this.drag = Some(event.position);
+                    let dx = f32::from(event.position.x - last.x);
+                    let dy = f32::from(event.position.y - last.y);
+                    this.pan_pixels(dx, dy);
+                }
                 cx.notify();
             }))
             .on_mouse_up(
@@ -704,6 +840,9 @@ impl Render for LinePlot {
                 cx.listener(|this, _, _, _| this.drag = None),
             )
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                if !this.interactive {
+                    return;
+                }
                 // Convert to pixels (one line is 40 px on both backends) and
                 // back to wheel steps, so lines, pixels and paged deltas all
                 // zoom by the same amount per notch.
@@ -880,6 +1019,30 @@ mod tests {
         let points: Vec<_> = (0..10).map(|x| LinePoint::new(f64::from(x), 0.0)).collect();
         let (start, end) = visible_range(&points, [4.5, 6.5]);
         assert_eq!((start, end), (4, 8));
+    }
+
+    #[test]
+    fn log_axes_map_and_pan_multiplicatively() {
+        let mut plot = LinePlot::new(PlotStyle::default());
+        let series = plot.add_series("log");
+        for value in [1.0, 10.0, 100.0, 1_000.0] {
+            plot.push(series, value, value);
+        }
+        plot.set_x_scale_type(PxScaleType::Log);
+        plot.set_y_scale_type(PxScaleType::Log);
+        plot.set_x_domain([1.0, 1_000.0]);
+        plot.fit_all();
+        let geometry = plot.geometry(400, 220);
+        assert!(geometry.is_drawable());
+        assert!(!geometry.x_ticks.is_empty());
+        let before = plot.x_domain();
+        plot.pan_pixels(10.0, 0.0);
+        let after = plot.x_domain();
+        assert!(after[0] > 0.0 && after[1] > after[0]);
+        assert_ne!(after[0], before[0]);
+        plot.zoom_at(0.5, None);
+        let zoomed = plot.x_domain();
+        assert!(zoomed[0] > 0.0 && zoomed[0] < zoomed[1]);
     }
 
     #[test]

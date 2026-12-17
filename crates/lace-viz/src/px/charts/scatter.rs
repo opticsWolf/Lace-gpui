@@ -55,6 +55,10 @@ pub struct ScatterModel {
     pub y_domain: [f64; 2],
     /// Marker radius in CSS pixels.
     pub point_radius: f32,
+    /// Optional per-point size values for the primary series.
+    pub sizes: Option<Vec<f64>>,
+    /// Marker radius range used when `sizes` is set.
+    pub size_range: [f32; 2],
     /// Optional per-point colour values for the primary series.
     pub point_colors: Option<Vec<f64>>,
     /// Colour scale for `point_colors`.
@@ -99,11 +103,23 @@ impl ScatterModel {
         let (xt, yt) = tick_counts(plot.width, plot.height, self.options.tick_count);
         frame.x_ticks = x.ticks(xt);
         frame.y_ticks = y.ticks(yt);
+        crate::px::annotations::validate_annotations(&self.options.annotations)?;
+        crate::px::annotations::apply_annotations(
+            &mut frame,
+            &self.options.annotations,
+            &x,
+            &y,
+        );
 
         let color_range = self.point_colors.as_ref().and_then(|values| {
             let min = values.iter().copied().fold(f64::INFINITY, f64::min);
             let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             self.color_range.resolve(min, max).ok()
+        });
+        let size_extent = self.sizes.as_ref().and_then(|values| {
+            let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
         });
         let mut points = Vec::new();
         for (series_index, series) in self.series.iter().enumerate() {
@@ -111,6 +127,20 @@ impl ScatterModel {
                 if !dx.is_finite() || !dy.is_finite() {
                     continue;
                 }
+                let radius = if series_index == 0
+                    && let (Some(values), Some((lo, hi))) = (&self.sizes, size_extent)
+                    && let Some(value) = values.get(point_index)
+                {
+                    let span = hi - lo;
+                    let t = if span.abs() <= f64::EPSILON {
+                        0.5
+                    } else {
+                        ((value - lo) / span).clamp(0.0, 1.0)
+                    };
+                    self.size_range[0] + (self.size_range[1] - self.size_range[0]) * t as f32
+                } else {
+                    self.point_radius
+                };
                 let color = if series_index == 0
                     && let (Some(values), Some(range)) = (&self.point_colors, color_range)
                     && let Some(value) = values.get(point_index)
@@ -125,7 +155,7 @@ impl ScatterModel {
                     datum: [*dx, *dy],
                     series: series_index,
                     color,
-                    radius: self.point_radius,
+                    radius,
                 });
             }
         }
@@ -221,6 +251,8 @@ pub struct ScatterChart<T = (f64, f64)> {
     x_range: Option<[f64; 2]>,
     y_range: Option<[f64; 2]>,
     point_radius: f32,
+    sizes: Option<Vec<f64>>,
+    size_range: [f32; 2],
     point_colors: Option<Vec<f64>>,
     color_scale: ColorScale,
     color_range: ColorRange,
@@ -265,6 +297,20 @@ impl<T: 'static> ScatterChart<T> {
     /// Sets the marker radius.
     pub fn point_radius(mut self, radius: f32) -> Self {
         self.point_radius = radius.max(0.5);
+        self
+    }
+
+    /// Sizes the primary markers from numeric values.
+    pub fn sizes(mut self, values: &[f64]) -> Self {
+        self.sizes = Some(values.to_vec());
+        self
+    }
+
+    /// Sets the marker radius range used for `sizes`.
+    pub fn size_range(mut self, min: f32, max: f32) -> Self {
+        let min = min.max(0.5);
+        let max = max.max(min);
+        self.size_range = [min, max];
         self
     }
 
@@ -343,6 +389,19 @@ impl<T: 'static> ScatterChart<T> {
                 y_len: colors.len(),
             });
         }
+        if let Some(sizes) = &self.sizes {
+            if sizes.len() != points.len() {
+                return Err(ChartError::LengthMismatch {
+                    x_field: "data",
+                    y_field: "sizes",
+                    x_len: points.len(),
+                    y_len: sizes.len(),
+                });
+            }
+            if sizes.iter().any(|value| !value.is_finite() || *value < 0.0) {
+                return Err(ChartError::invalid("sizes", "sizes must be finite and non-negative"));
+            }
+        }
         let mut series = Vec::with_capacity(1 + self.extra.len());
         series.push(ScatterSeries {
             label: self.primary_label.clone(),
@@ -392,6 +451,8 @@ impl<T: 'static> ScatterChart<T> {
             x_domain,
             y_domain,
             point_radius: self.point_radius,
+            sizes: self.sizes.clone(),
+            size_range: self.size_range,
             point_colors: self.point_colors.clone(),
             color_scale: self.color_scale.clone(),
             color_range: self.color_range,
@@ -421,6 +482,8 @@ pub fn scatter<T: 'static + Clone>(data: &[T]) -> ScatterChart<T> {
         x_range: None,
         y_range: None,
         point_radius: 3.5,
+        sizes: None,
+        size_range: [2.0, 10.0],
         point_colors: None,
         color_scale: ColorScale::default(),
         color_range: ColorRange::Auto,
@@ -463,6 +526,29 @@ mod tests {
         assert!(layout.colorbar.is_some());
         assert!(layout.frame.colorbar.is_some());
         assert!(layout.points[0].color.is_some());
+    }
+
+    #[test]
+    fn scatter_sizes_map_to_marker_radius() {
+        let data = [1.0, 2.0, 3.0];
+        let layout = scatter(&data)
+            .x(|v| *v)
+            .y(|v| *v)
+            .sizes(&[0.0, 0.5, 1.0])
+            .size_range(2.0, 10.0)
+            .layout(300.0, 200.0)
+            .unwrap();
+        assert!((layout.points[0].radius - 2.0).abs() < 1e-4);
+        assert!((layout.points[2].radius - 10.0).abs() < 1e-4);
+        assert!(layout.points[1].radius > layout.points[0].radius);
+        assert!(
+            scatter(&data)
+                .x(|v| *v)
+                .y(|v| *v)
+                .sizes(&[1.0])
+                .resolve()
+                .is_err()
+        );
     }
 
     #[test]

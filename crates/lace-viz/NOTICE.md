@@ -41,8 +41,17 @@ crates/lace-viz/src/px/              <- crates/gpui-px/src/ (color_scale.rs,
                                         color_range.rs, error.rs, lib/validate.rs,
                                         lib/misc.rs, lib/types.rs, line/*,
                                         scatter/*, bar/*, area.rs,
-                                        heatmap/heatmap_chart.rs, and
-                                        express/distributions.rs histogram)
+                                        heatmap/heatmap_chart.rs,
+                                        express/distributions.rs histogram,
+                                        boxplot/{box_stats.rs,misc.rs,types.rs},
+                                        pie.rs, contour/contour_chart.rs,
+                                        isoline/isoline_chart.rs, treemap/*,
+                                        mesh_plot/*, express/three_d_facets.rs
+                                        surface/facet layout,
+                                        express/common.rs palette helpers,
+                                        lib/annotations.rs, and
+                                        interaction/{chart_interaction.rs,
+                                        types.rs,wheel_config.rs})
 crates/lace-viz/tests/               <- crates/gpui-mesh/tests/ and
                                         crates/gpui-scene3d/tests/   (CPU tests and the
                                                                       wgpu-feature renderer tests)
@@ -126,7 +135,19 @@ The copies include the following local adjustments.
   local pixel geometry and tooltip hit-testing in place of GPUI elements,
   Vello/gpu2d renderers and `DesignSystem` themes. The GPUI painting lives in
   `crates/lace-viz-gpui/src/px/` and uses `gpui_kit` paths, quads and shaped
-  text; line charts delegate to the existing streaming `LinePlot`.
+  text; line charts delegate to the existing streaming `LinePlot`;
+- the follow-up `px` modules add box plots, pie/donut arcs, filled contours
+  and isolines (reusing the vendored `d3::contour` marching-squares output
+  directly), treemaps (the five upstream tiling algorithms, ported into one
+  module), annotations (resolved to local pixel geometry), the interaction
+  state machine (pan/zoom/history/brush/hover/keyboard and nearest-point
+  lookup, reimplemented on the local `PixelScale` instead of `d3rs::zoom`/
+  `d3rs::brush`), facet-grid layout, and 3D builders (`mesh_plot` over
+  `DataSet` and `surface3d` over a height grid) that produce `scene3d::Scene`
+  plus `scene3d::Camera` for the existing `SceneView` presenters rather than
+  a separate renderer. Pie rounded corners and upstream's SVG/accessibility
+  exporters are not ported; upstream `express` families that need unvendored
+  `hexbin`/`delaunay`/hierarchy/flow helpers were left out.
 
 The copied algorithms retain their upstream behaviour and unit tests. The
 scale tests use upstream's test-only `approx` dependency.

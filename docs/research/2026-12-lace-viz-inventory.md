@@ -879,6 +879,7 @@ Still open / carried:
 | 4 | Vendor pure scales/contour/decimate; build real-time 2D plot on `gpui-base::plot` or direct paint | Medium | Done. CPU vendoring, direct-paint contour charts and the reusable streaming `LinePlot` (capacity-capped series, viewport LTTB decimation, pan/zoom, theme style, SVG export) are in; the Graphs pane uses it for the spectrum and a 25 Hz live series. |
 | 5 | Optional: offscreen wgpu 31 presenter (readback → `RenderImage`), px-style chart builders, SVG export | Later | Done for the presenter and SVG export. `lace-viz::scene3d::gpu` (wgpu 31 port of `gpu_render.rs`) and `lace-viz-gpui::gpu::WgpuPresenter` (CPU fallback) live behind the `wgpu` feature, vendored GPU tests pass on a real adapter, and the workbench 3D pane switches CPU/GPU. |
 | 6 | Port the px-style builder layer: pure builders/layouts in `lace-viz::px`, GPUI elements in `lace-viz-gpui::px` | Medium | Done (2026-12-17): line, scatter, bar, area, histogram and heatmap builders and pure layouts are in; the workbench **Charts** pane shows all six through the new API. See 4.1. |
+| 7 | Port the remaining px chart kinds (box, pie, contour, isoline, treemap, mesh/surface), express helpers (annotations, facets, colour/size mapping) and shared interaction state; finish line log/legend/LinePlot styling/tooltips | Medium–high | Done (2026-12-17): all listed kinds and helpers are in `lace-viz::px` / `lace-viz-gpui::px`, the workbench Charts pane shows 15 cards including mesh and surface via `SceneView`, and interaction state/crosshair/tooltips are wired through `ChartView` and `LinePlot`. See 4.1 for skipped express families. |
 
 ### 4.1 `gpui-px` builder survey and port status (2026-12-17)
 
@@ -914,61 +915,82 @@ must wire to mouse and keyboard events. Chart `.build()` methods
 return `Result<impl IntoElement, ChartError>`; data can be replaced through
 `Arc` `replace_primary_data_shared` / `prepare_primary_data` caches.
 
-**What was ported.**
+**What was ported**
 
 - `lace-viz::px` (pure, no GPUI): `ColorScale`/`ColorRange`/`Rgb` (same palette
   names and endpoints, mapped to a local 8-bit colour), `ChartError`,
   `ScaleType::{Linear, Log}` on the vendored `d3::scale` linear/log/band
   scales, shared `PixelScale` + `FrameLayout` (`layout_frame`) for title, axis
   labels, ticks, legend, colorbar and tooltip placement, and builders/models/
-  layouts with unit tests for `line`, `scatter`, `bar`, `area`, `histogram`
-  and `heatmap`. Histogram binning uses local Sturges/Scott/Freedman-Diaconis
-  and Count/Probability/Density/Cumulative rules; heatmap cells reuse the
-  vendored contour grid conventions and map through `ColorScale`; bar uses
-  `d3::scale::BandScale`; each layout exposes pure `tooltip_at` hit-testing.
+  layouts with unit tests for `line`, `scatter`, `bar`, `area`, `histogram`,
+  `heatmap`, `boxplot`, `pie`/`donut`, `contour`, `isoline`, `treemap`,
+  `mesh_plot`, `surface3d` and `facet` layout. Histogram binning uses local
+  Sturges/Scott/Freedman-Diaconis and Count/Probability/Density/Cumulative
+  rules; heatmap cells reuse the vendored contour grid conventions and map
+  through `ColorScale`; bar uses `d3::scale::BandScale`; box plots compute
+  quartiles/IQR/whiskers/outliers; contour and isoline call the vendored
+  `d3::contour::ContourGenerator` directly; treemap ports the five upstream
+  tiling algorithms; mesh/surface builders produce `scene3d::Scene` plus
+  `scene3d::Camera` (and validate via `Scene::prepare`/`Camera::validate`);
+  each 2D layout exposes pure `tooltip_at` hit-testing. Follow-up modules add
+  `annotations` (text, vline/hline, bands, arrows resolved to pixels),
+  `interaction` (`ChartInteraction` with pan/zoom/history/brush/hover/keyboard
+  and nearest-point lookup), scatter `.sizes`/`.size_range` mapping, and
+  box/pie/contour/isoline/treemap/facet/mesh/surface GPUI models.
 - `lace-viz-gpui::px`: `BuildChart::build(cx)` resolves a builder into a
   `ChartView` entity; `ChartView` paints with `gpui_kit` paths (area fills,
-  axes, grids), quads (bars, histogram bars, scatter markers, heatmap cells,
-  colorbar, legend, rounded tooltips) and shaped text (title, labels, ticks,
-  legend, colorbar, tooltip). Colours come from `PxStyle::from_theme` (the
+  contour/treemap polygons, axes, grids), quads (bars, histogram bars,
+  scatter markers, box plots, heatmap cells, colorbar, legend, rounded
+  tooltips, brush overlay) and shaped text (title, labels, ticks, legend,
+  colorbar, callouts, tooltip). Colours come from `PxStyle::from_theme` (the
   active gpui-kit theme's chart/grid/border/popover tokens); an explicit
-  `.color(0xRRGGBB)` overrides the series palette. Scatter, bar, area,
-  histogram and heatmap show hover tooltips; scatter supports point colours
-  and a colorbar; heatmap supports a colorbar, log axes and explicit x/y
-  coordinates. Line charts delegate to the existing streaming `LinePlot`
-  (viewport LTTB decimation, pan and wheel zoom) with a title strip and a
-  fixed domain from the resolved model; the line model still supports the
-  pure API's multi-series/log-scale/x-y range options, but the GPUI line view
-  paints linear axes through `LinePlot`.
-- Workbench: a new **Charts** pane (third tab beside 3D View and 2D Graphs)
-  renders one card per ported kind through
-  `lace_viz_gpui::px::{line,scatter,bar,area,histogram,heatmap}` builder calls.
+  `.color(0xRRGGBB)` overrides the series palette. Grid charts share
+  `ChartView`'s `ChartInteraction` (drag pan, wheel zoom, brush mode,
+  double-click reset, keyboard + - arrows/0 reset, crosshair, hover
+  tooltips); annotations render on every gridded 2D layout. Scatter supports
+  point colours, point sizes and a colorbar; heatmap and contour/isoline
+  support colorbars, log axes, annotations and tooltips; pie supports labels,
+  callouts and legend; treemap supports labels and tooltips; facet grids
+  layout and paint child models with per-cell hover. Mesh and surface charts
+  embed the existing `SceneView` (CPU/wgpu/shared-texture presenters) with
+  drag orbit, wheel dolly and a title strip.
+- **Line follow-up:** `LinePlot` gained log x/y axes (via `PixelScale`),
+  custom series stroke widths, point markers, crosshair + nearest-point
+  tooltip, configurable interactivity/tooltip/crosshair flags, and uses the
+  shared `ChartInteraction` state internally for pan/zoom; `ChartView` paints
+  the line title strip and legend from the model's series labels/colours.
+- Workbench: the **Charts** pane now shows 15 cards — line, log line with
+  legend/points, scatter with size+colour mapping and annotation, bar, area,
+  histogram, heatmap, box, donut, contour, isoline, treemap, mesh torus,
+  3D surface and a 2x2 facet grid — all built with the new API and with
+  interaction hints in their titles.
 
-**Not ported / skipped.** Box plot, pie/donut, contour, isoline, treemap,
-`mesh_plot`, `surface3d`, the extra `express` families, SVG export,
-accessibility/annotation/capability manifests and the `ChartInteraction`
-zoom/brush/selection state machine are left out for now: they depend on
-upstream's Vello/gpu2d/GPU renderers or add large scene/export surfaces not
-needed for Lace's six core 2D chart kinds. Bar error bars, scatter
-sizes/symbols/error bars, secondary Y axes, tick formatters and non-linear
-(Natural) curves are also skipped; `Curve::{Linear, StepAfter}` is the only
-curve set ported. `LinePlot` supplies pan/zoom only for line charts; the other
-five are static theme-aware elements with hover tooltips.
+**Not ported / skipped.** The extra upstream `express` families that need
+unvendored `hexbin`/`delaunay`/hierarchy/flow/geo helpers (hexbin,
+density_contour, voronoi, sankey, chord, network, sunburst, icicle, pack,
+tree/dendrogram, polar/radar, choropleth/scatter_geo, violin/ridgeline,
+line3d/scatter3d/surface_isometric), upstream `mesh_plot` GPU picking/field
+reduction/contour export, pie rounded-corner geometry, SVG/static export,
+accessibility/capability/visual-regression manifests, bar error bars,
+secondary Y axes, tick formatters and non-linear (Natural) curves are left
+out. `Curve::{Linear, StepAfter}` is the only curve set ported. Line charts
+keep their native `LinePlot` viewport decimation; facet cells paint 2D child
+models statically (their hover tooltips work, but they do not receive
+per-cell pan/zoom).
 
 Verified on Windows with Rust 1.100 (`rustc 1.100.1`):
 
 | Command | Result |
 |---|---|
 | `cargo build --workspace --features gpui-fast --examples` | Passed |
-| `cargo test --workspace --features gpui-fast` | Passed: 549 passed, 12 ignored, 0 failed |
+| `cargo test --workspace --features "gpui-fast,shared-texture"` | Passed: 586 passed, 12 ignored, 0 failed |
 | `cargo check -p lace-viz-gpui --no-default-features --features gpui-pre` | Passed |
 | `cargo clippy --workspace --all-targets --features "gpui-fast,shared-texture"` | Passed, 0 warnings |
 | `cargo run --features gpui-fast --example lace_workbench` (~20 s) | Opened, no panic, closed normally |
 
-Still open: pixel-level golden frames for the workbench; log-scale and
-multi-series legend painting for the GPUI line view; optional stroke/point
-styling on `LinePlot` from the px builder; and `LinePlot` hover tooltip reuse
-if the line builder should gain one.
+Still open: pixel-level golden frames for the workbench; SVG export and
+accessibility summaries for the new kinds; optional per-cell interaction in
+facet grids; and porting the remaining dependency-heavy `express` families.
 
 ## 5. Licensing
 
