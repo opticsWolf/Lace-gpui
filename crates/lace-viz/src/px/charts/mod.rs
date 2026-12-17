@@ -12,8 +12,11 @@ mod histogram;
 mod line;
 mod mesh3d;
 mod pie;
+mod polar;
+mod ridgeline;
 mod scatter;
 mod treemap;
+mod violin;
 
 pub use area::{
     AreaChart, AreaLayout, AreaLayer, AreaMode, AreaModel, Curve, area,
@@ -47,9 +50,17 @@ pub use mesh3d::{
 pub use pie::{
     PieChart, PieLayout, PieModel, PieSliceLayout, donut, pie,
 };
+pub use polar::{
+    PolarAxisLabel, PolarChart, PolarLayout, PolarModel, PolarPointLayout, PolarRingLayout,
+    PolarSeries, PolarSeriesLayout, polar, radar,
+};
+pub use ridgeline::{
+    RidgelineChart, RidgelineEntry, RidgelineLayout, RidgelineModel, ridgeline,
+};
 pub use scatter::{
     ScatterChart, ScatterLayout, ScatterModel, ScatterPoint, ScatterSeries, scatter,
 };
 pub use treemap::{
     TilingMethod, Treemap, TreemapCell, TreemapLayout, TreemapModel, TreemapNode, treemap,
 };
+pub use violin::{ViolinChart, ViolinLayout, ViolinLayoutEntry, ViolinModel, ViolinSide, violin};

@@ -959,6 +959,14 @@ return `Result<impl IntoElement, ChartError>`; data can be replaced through
   tooltip, configurable interactivity/tooltip/crosshair flags, and uses the
   shared `ChartInteraction` state internally for pan/zoom; `ChartView` paints
   the line title strip and legend from the model's series labels/colours.
+- **Express distributions & polar (2026-12-17):** `violin` and `ridgeline`
+  (shared 1D Gaussian KDE helpers using the vendored `d3::contour` kernel,
+  Silverman bandwidth, quartile boxes, deterministic jittered points, overlap
+  layout) and `polar`/`radar` (angular/radial projection, rings, spokes, axis
+  labels, multi-series, filled/closed/point options) with unit tests, GPUI
+  painting, hover tooltips and workbench cards. Violin and ridgeline join the
+  shared pan/zoom interaction via their domains; polar/radar are static with
+  point tooltips.
 - Workbench: the **Charts** pane now shows 15 cards — line, log line with
   legend/points, scatter with size+colour mapping and annotation, bar, area,
   histogram, heatmap, box, donut, contour, isoline, treemap, mesh torus,
@@ -968,9 +976,9 @@ return `Result<impl IntoElement, ChartError>`; data can be replaced through
 **Not ported / skipped.** The extra upstream `express` families that need
 unvendored `hexbin`/`delaunay`/hierarchy/flow/geo helpers (hexbin,
 density_contour, voronoi, sankey, chord, network, sunburst, icicle, pack,
-tree/dendrogram, polar/radar, choropleth/scatter_geo, violin/ridgeline,
-line3d/scatter3d/surface_isometric), upstream `mesh_plot` GPU picking/field
-reduction/contour export, pie rounded-corner geometry, SVG/static export,
+tree/dendrogram, choropleth/scatter_geo, line3d/scatter3d/surface_isometric),
+upstream `mesh_plot` GPU picking/field reduction/contour export, pie
+rounded-corner geometry, SVG/static export,
 accessibility/capability/visual-regression manifests, bar error bars,
 secondary Y axes, tick formatters and non-linear (Natural) curves are left
 out. `Curve::{Linear, StepAfter}` is the only curve set ported. Line charts

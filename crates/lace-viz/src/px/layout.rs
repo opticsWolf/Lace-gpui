@@ -710,6 +710,66 @@ pub fn layout_frame(request: FrameRequest<'_>) -> FrameLayout {
     }
 }
 
+/// Whether `(x, y)` lies inside a simple polygon (even-odd rule).
+#[must_use]
+pub fn point_in_polygon(x: f64, y: f64, polygon: &[[f32; 2]]) -> bool {
+    if polygon.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut previous = polygon[polygon.len() - 1];
+    for current in polygon {
+        let (xi, yi) = (f64::from(current[0]), f64::from(current[1]));
+        let (xj, yj) = (f64::from(previous[0]), f64::from(previous[1]));
+        let intersects = ((yi > y) != (yj > y))
+            && (x < (xj - xi) * (y - yi) / (yj - yi) + xi);
+        if intersects {
+            inside = !inside;
+        }
+        previous = *current;
+    }
+    inside
+}
+
+/// Builds a closed annular-sector polygon (arc from `start` to `end`, 0 = 12 o'clock, clockwise).
+pub fn arc_points(
+    center: [f32; 2],
+    inner_radius: f32,
+    outer_radius: f32,
+    start: f64,
+    end: f64,
+) -> Vec<[f32; 2]> {
+    let sweep = (end - start).abs();
+    let segments = ((sweep * 24.0).ceil() as usize).clamp(2, 160);
+    let mut points = Vec::with_capacity(segments * 2 + 2);
+    for outer in [true, false] {
+        if outer {
+            for step in 0..=segments {
+                let t = start + (end - start) * step as f64 / segments as f64;
+                let radius = outer_radius;
+                let angle = t - std::f64::consts::FRAC_PI_2;
+                points.push([
+                    center[0] + radius * angle.cos() as f32,
+                    center[1] + radius * angle.sin() as f32,
+                ]);
+            }
+        } else if inner_radius > 0.0 {
+            for step in (0..=segments).rev() {
+                let t = start + (end - start) * step as f64 / segments as f64;
+                let radius = inner_radius;
+                let angle = t - std::f64::consts::FRAC_PI_2;
+                points.push([
+                    center[0] + radius * angle.cos() as f32,
+                    center[1] + radius * angle.sin() as f32,
+                ]);
+            }
+        } else {
+            points.push(center);
+        }
+    }
+    points
+}
+
 /// Tooltip geometry and text anchored in local chart pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tooltip {

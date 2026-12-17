@@ -2376,6 +2376,58 @@ impl Charts {
             .build(cx)
             .expect("facet demo data is valid");
 
+        let violin_categories = ["Low", "Mid", "High", "Peak"];
+        let violin_groups: Vec<Vec<f64>> = (0..4)
+            .map(|group| {
+                (0..28)
+                    .map(|index| {
+                        let t = f64::from(index) / 27.0;
+                        let phase = group as f64 * 0.7;
+                        group as f64 * 2.0
+                            + 0.9 * (t * 8.0 + phase).sin()
+                            + f64::from((index * 7 + group * 3) % 11) / 11.0 * 0.6
+                    })
+                    .collect()
+            })
+            .collect();
+        let violin_chart = chart_px::violin(&violin_categories, &violin_groups)
+            .show_points(true)
+            .color_scale(chart_px::ColorScale::Viridis)
+            .title("Violin · KDE silhouettes and quartile boxes")
+            .build(cx)
+            .expect("violin demo data is valid");
+
+        let ridge_labels = ["row A", "row B", "row C", "row D", "row E"];
+        let ridge_series: Vec<Vec<f64>> = (0..5)
+            .map(|row| {
+                (0..32)
+                    .map(|index| {
+                        let t = f64::from(index) / 31.0;
+                        row as f64 * 0.35
+                            + 0.25
+                            + 0.18 * (t * 8.0 + row as f64 * 0.55).sin()
+                            + f64::from((index * 5 + row * 2) % 7) / 7.0 * 0.12
+                    })
+                    .collect()
+            })
+            .collect();
+        let ridgeline_chart = chart_px::ridgeline(&ridge_labels, &ridge_series)
+            .overlap(0.7)
+            .color_scale(chart_px::ColorScale::Plasma)
+            .title("Ridgeline · overlapping KDE rows")
+            .build(cx)
+            .expect("ridgeline demo data is valid");
+
+        let radar_chart = chart_px::radar(
+            &["Bass", "Low mid", "Mid", "High mid", "Treble"],
+            &[0.9, 0.75, 0.6, 0.72, 0.85],
+        )
+        .label("measured")
+        .add_series("target", &[0.8, 0.8, 0.7, 0.65, 0.9], 0xf58518)
+        .title("Radar · multi-axis response")
+        .build(cx)
+        .expect("radar demo data is valid");
+
         Self {
             focus: cx.focus_handle(),
             charts: vec![
@@ -2394,6 +2446,9 @@ impl Charts {
                 ("Mesh · torus via scene3d/SceneView".to_string(), mesh),
                 ("Surface3D · height field via scene3d/SceneView".to_string(), surface),
                 ("Facet grid · small multiples".to_string(), facet),
+                ("Violin · KDE silhouettes + quartile boxes".to_string(), violin_chart),
+                ("Ridgeline · overlapping density rows".to_string(), ridgeline_chart),
+                ("Radar · multi-axis polar chart".to_string(), radar_chart),
             ],
         }
     }
@@ -2406,7 +2461,7 @@ fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
         ChartModel::Mesh(_) | ChartModel::Surface3D(_) => {
             "drag to orbit · Ctrl+wheel to zoom · pinch to zoom"
         }
-        ChartModel::Pie(_) | ChartModel::Treemap(_) => "hover for details",
+        ChartModel::Pie(_) | ChartModel::Treemap(_) | ChartModel::Polar(_) => "hover for details",
         ChartModel::Line(_) => "drag to pan · Ctrl+wheel to zoom · hover tooltip",
         _ => "drag to pan · Ctrl+wheel to zoom · hover tooltip · click + arrows/0",
     }

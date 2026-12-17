@@ -12,8 +12,8 @@ use gpui_kit::{
 use super::{
     AnnotationKind, AreaModel, BarModel, BoxModel, ChartModel, ChartView, ColorbarLayout,
     ContourModel, FacetModel, FrameLayout, HeatmapModel, HistogramModel, IsolineModel, LineLayout,
-    LineModel, PieModel, PxStyle, Rect, ScatterModel, Tooltip, TreemapModel, apply_viewport,
-    hex_hsla,
+    LineModel, PieModel, PolarModel, PxStyle, Rect, RidgelineModel, ScatterModel, Tooltip,
+    TreemapModel, ViolinModel, apply_viewport, hex_hsla,
 };
 use lace_viz::px::{Rgb, layout_facets};
 
@@ -277,6 +277,70 @@ impl Painter<'_> {
             self.window,
             self.cx,
         );
+    }
+
+    /// Draws title, axis labels, legend and annotations without axes or ticks.
+    fn chrome_plain(
+        &mut self,
+        frame: &FrameLayout,
+        series_colors: &[Hsla],
+        title: Option<&str>,
+        x_label: Option<&str>,
+        y_label: Option<&str>,
+    ) {
+        let font_size = self.style.plot.font_size;
+        let label_color = self.style.plot.label;
+        if let (Some(rect), Some(text)) = (frame.title, title) {
+            let title_size = px(12.0);
+            let label = self.shape(text, title_size, self.style.foreground);
+            let x = rect.x + (rect.width - f32::from(label.width())) * 0.5;
+            let y = rect.y + 3.0;
+            let _ = label.paint(
+                point(px(self.origin[0] + x), px(self.origin[1] + y)),
+                title_size,
+                TextAlign::Left,
+                None,
+                self.window,
+                self.cx,
+            );
+        }
+        if let (Some(rect), Some(text)) = (frame.x_label, x_label) {
+            let label = self.shape(text, font_size, label_color);
+            let x = rect.x + (rect.width - f32::from(label.width())) * 0.5;
+            let y = rect.y + 1.0;
+            let _ = label.paint(
+                point(px(self.origin[0] + x), px(self.origin[1] + y)),
+                font_size,
+                TextAlign::Left,
+                None,
+                self.window,
+                self.cx,
+            );
+        }
+        if let (Some(rect), Some(text)) = (frame.y_label, y_label) {
+            self.text(text, rect.x, rect.y, font_size, label_color);
+        }
+        if let Some(legend) = &frame.legend {
+            for slot in &legend.items {
+                let color = series_colors
+                    .get(slot.series)
+                    .copied()
+                    .unwrap_or_else(|| self.style.plot.palette(slot.series));
+                self.rect(slot.marker, 2.0, color);
+                let label = self.shape(&slot.label, font_size, label_color);
+                let x = slot.label_rect.x;
+                let y = slot.label_rect.y + 3.0;
+                let _ = label.paint(
+                    point(px(self.origin[0] + x), px(self.origin[1] + y)),
+                    font_size,
+                    TextAlign::Left,
+                    None,
+                    self.window,
+                    self.cx,
+                );
+            }
+        }
+        self.annotations(frame);
     }
 
     fn grid(&mut self, frame: &FrameLayout, show_grid: bool) {
@@ -695,8 +759,185 @@ fn paint_model(
         ChartModel::Isoline(model) => paint_isoline(model, painter, canvas, hover),
         ChartModel::Treemap(model) => paint_treemap(model, painter, canvas, hover),
         ChartModel::Facet(model) => paint_facet(model, painter, canvas, hover),
+        ChartModel::Violin(model) => paint_violin(model, painter, canvas, hover),
+        ChartModel::Ridgeline(model) => paint_ridgeline(model, painter, canvas, hover),
+        ChartModel::Polar(model) => paint_polar(model, painter, canvas, hover),
         ChartModel::Mesh(_) | ChartModel::Surface3D(_) => None,
     }
+}
+
+fn paint_violin(
+    model: &ViolinModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    painter.grid(&layout.frame, model.options.show_grid);
+    for (index, entry) in layout.entries.iter().enumerate() {
+        let color = resolve_color(entry.color, index, painter.style, model.options.opacity);
+        painter.fill_polygon(&entry.polygon, color);
+        let mut stroke_color = resolve_color(entry.color, index, painter.style, 0.95);
+        stroke_color.a *= 0.95;
+        painter.polyline(&entry.polygon, stroke_color, 1.5, true);
+        let dark = resolve_color(Some(0x1e293b), index, painter.style, 0.9);
+        painter.line_segment(entry.whisker[0], entry.whisker[1], dark, 1.4);
+        painter.rect(entry.box_rect, 1.5, dark);
+        painter.circle(entry.median_point, entry.median_radius, painter.style.plot.background);
+        for point in &entry.points {
+            let mut jitter = resolve_color(entry.color, index, painter.style, 0.78);
+            jitter.a *= 0.78;
+            painter.circle(*point, 2.0, jitter);
+        }
+    }
+    let colors: Vec<_> = layout
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| resolve_color(entry.color, index, painter.style, 1.0))
+        .collect();
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    painter.chrome(
+        &layout.frame,
+        None,
+        &colors,
+        model.options.title.as_deref(),
+        model.options.x_label.as_deref(),
+        model.options.y_label.as_deref(),
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_ridgeline(
+    model: &RidgelineModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    painter.grid(&layout.frame, model.options.show_grid);
+    for (index, entry) in layout.entries.iter().enumerate() {
+        let color = resolve_color(entry.color, index, painter.style, model.options.opacity);
+        painter.fill_polygon(&entry.polygon, color);
+        let mut stroke_color = resolve_color(entry.color, index, painter.style, 1.0);
+        stroke_color.a *= 0.75;
+        painter.polyline(&entry.crest, stroke_color, 1.6, false);
+        let mut baseline = painter.style.plot.axis;
+        baseline.a = 0.6;
+        painter.line_segment(entry.baseline[0], entry.baseline[1], baseline, 1.0);
+        let label = painter.shape(&entry.label, px(10.0), painter.style.plot.label);
+        let width = f32::from(label.width());
+        let origin = painter.origin;
+        let x = (layout.frame.plot.x - 6.0 - width).max(2.0);
+        let y = entry.base_y - 11.0;
+        let _ = label.paint(
+            point(px(origin[0] + x), px(origin[1] + y)),
+            px(10.0),
+            TextAlign::Left,
+            None,
+            painter.window,
+            painter.cx,
+        );
+    }
+    let colors: Vec<_> = layout
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| resolve_color(entry.color, index, painter.style, 1.0))
+        .collect();
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    painter.chrome(
+        &layout.frame,
+        None,
+        &colors,
+        model.options.title.as_deref(),
+        model.options.x_label.as_deref(),
+        model.options.y_label.as_deref(),
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_polar(
+    model: &PolarModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    let grid_color = painter.style.plot.grid;
+    for ring in &layout.rings {
+        let steps = 64usize;
+        let points: Vec<[f32; 2]> = (0..steps)
+            .map(|step| {
+                let angle = std::f64::consts::TAU * step as f64 / steps as f64;
+                [
+                    layout.center[0] + ring.radius * angle.cos() as f32,
+                    layout.center[1] + ring.radius * angle.sin() as f32,
+                ]
+            })
+            .collect();
+        painter.polyline(&points, grid_color, 1.0, true);
+        painter.text(
+            &ring.label,
+            layout.center[0] + 4.0,
+            layout.center[1] - ring.radius - 6.0,
+            px(9.0),
+            painter.style.plot.label,
+        );
+    }
+    for spoke in &layout.spokes {
+        painter.line_segment(spoke[0], spoke[1], grid_color, 1.0);
+    }
+    for axis in &layout.axis_labels {
+        let label = painter.shape(&axis.label, px(10.0), painter.style.plot.label);
+        let width = f32::from(label.width());
+        let x = axis.position[0] - width * 0.5;
+        let y = axis.position[1] - 5.0;
+        let origin = painter.origin;
+        let _ = label.paint(
+            point(px(origin[0] + x), px(origin[1] + y)),
+            px(10.0),
+            TextAlign::Left,
+            None,
+            painter.window,
+            painter.cx,
+        );
+    }
+    for (index, series) in layout.series.iter().enumerate() {
+        let points: Vec<[f32; 2]> = series.points.iter().map(|point| point.position).collect();
+        let fill = resolve_color(series.color, index, painter.style, model.options.opacity);
+        if model.filled && points.len() >= 3 {
+            painter.fill_polygon(&points, fill);
+        }
+        let stroke = resolve_color(series.color, index, painter.style, 1.0);
+        painter.polyline(&points, stroke, 2.0, series.closed);
+        if model.show_points {
+            for point in &points {
+                painter.circle(*point, 2.8, stroke);
+            }
+        }
+    }
+    let colors: Vec<_> = layout
+        .series
+        .iter()
+        .enumerate()
+        .map(|(index, series)| resolve_color(series.color, index, painter.style, 1.0))
+        .collect();
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    painter.chrome_plain(
+        &layout.frame,
+        &colors,
+        model.options.title.as_deref(),
+        model.options.x_label.as_deref(),
+        model.options.y_label.as_deref(),
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y, 22.0));
+    Some((tooltip, layout.frame.plot))
 }
 
 fn paint_scatter(

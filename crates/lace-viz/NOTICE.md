@@ -48,6 +48,9 @@ crates/lace-viz/src/px/              <- crates/gpui-px/src/ (color_scale.rs,
                                         isoline/isoline_chart.rs, treemap/*,
                                         mesh_plot/*, express/three_d_facets.rs
                                         surface/facet layout,
+                                        express/distributions.rs violin and
+                                        ridgeline, express/polar_geo.rs
+                                        polar/radar,
                                         express/common.rs palette helpers,
                                         lib/annotations.rs, and
                                         interaction/{chart_interaction.rs,

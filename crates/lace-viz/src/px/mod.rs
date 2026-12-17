@@ -52,13 +52,16 @@ pub use charts::{
     HeatmapModel, HistMode, HistNorm, HistogramBar, HistogramChart, HistogramLayout,
     HistogramModel, IsolineChart, IsolineLayout, IsolineModel, IsolinePathLayout, LineChart,
     LineLayout, LineModel, LineSeriesData, LineSeriesLayout, MeshLayout, MeshModel, MeshPlotChart,
-    PieChart, PieLayout, PieModel, PieSliceLayout, ScatterChart, ScatterLayout, ScatterModel,
-    ScatterPoint, ScatterSeries, Surface3DChart, Surface3DLayout, Surface3DModel, ThresholdMethod,
-    TilingMethod, Treemap, TreemapCell, TreemapLayout, TreemapModel, TreemapNode,
+    PieChart, PieLayout, PieModel, PieSliceLayout, PolarAxisLabel, PolarChart, PolarLayout,
+    PolarModel, PolarPointLayout, PolarRingLayout, PolarSeries, PolarSeriesLayout,
+    RidgelineChart, RidgelineEntry, RidgelineLayout, RidgelineModel, ScatterChart, ScatterLayout,
+    ScatterModel, ScatterPoint, ScatterSeries, Surface3DChart, Surface3DLayout, Surface3DModel,
+    ThresholdMethod, TilingMethod, Treemap, TreemapCell, TreemapLayout, TreemapModel,
+    TreemapNode, ViolinChart, ViolinLayout, ViolinLayoutEntry, ViolinModel, ViolinSide,
 };
 pub use charts::{
     area, bar, boxplot, contour, donut, heatmap, histogram, isoline, layout_facets, line, line_xy,
-    mesh_plot, pie, scatter, surface3d, treemap,
+    mesh_plot, pie, polar, radar, ridgeline, scatter, surface3d, treemap, violin,
 };
 pub use annotations::{
     AnnotationKind, AnnotationLayout, ChartAnnotation, ChartAnnotationShape, ChartAnnotationTarget,

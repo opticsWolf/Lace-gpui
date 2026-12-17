@@ -134,6 +134,12 @@ pub enum ChartModel {
     Surface3D(Box<Surface3DModel>),
     /// Facet grid (small multiples).
     Facet(Box<FacetModel>),
+    /// Violin plot.
+    Violin(ViolinModel),
+    /// Ridgeline plot.
+    Ridgeline(RidgelineModel),
+    /// Polar or radar chart.
+    Polar(PolarModel),
 }
 
 impl ChartModel {
@@ -153,6 +159,9 @@ impl ChartModel {
             Self::Mesh(model) => model.options.size,
             Self::Surface3D(model) => model.options.size,
             Self::Facet(model) => model.size,
+            Self::Violin(model) => model.options.size,
+            Self::Ridgeline(model) => model.options.size,
+            Self::Polar(model) => model.options.size,
         }
     }
 
@@ -172,6 +181,9 @@ impl ChartModel {
             Self::Mesh(model) => Some(&model.options),
             Self::Surface3D(model) => Some(&model.options),
             Self::Facet(_) => None,
+            Self::Violin(model) => Some(&model.options),
+            Self::Ridgeline(model) => Some(&model.options),
+            Self::Polar(model) => Some(&model.options),
         }
     }
 }
@@ -262,7 +274,20 @@ fn model_domains(model: &ChartModel) -> Option<DomainInfo> {
         | ChartModel::Treemap(_)
         | ChartModel::Mesh(_)
         | ChartModel::Surface3D(_)
-        | ChartModel::Facet(_) => None,
+        | ChartModel::Facet(_)
+        | ChartModel::Polar(_) => None,
+        ChartModel::Violin(m) => Some(DomainInfo {
+            x: m.x_domain,
+            y: m.y_domain,
+            x_scale: ScaleType::Linear,
+            y_scale: ScaleType::Linear,
+        }),
+        ChartModel::Ridgeline(m) => Some(DomainInfo {
+            x: m.x_domain,
+            y: m.y_domain,
+            x_scale: ScaleType::Linear,
+            y_scale: ScaleType::Linear,
+        }),
     }
 }
 
@@ -316,6 +341,8 @@ pub(crate) fn apply_viewport(model: &ChartModel, x: [f64; 2], y: [f64; 2]) -> Ch
         }
         ChartModel::Contour(m) => ChartModel::Contour(m.with_viewport(x, y)),
         ChartModel::Isoline(m) => ChartModel::Isoline(m.with_viewport(x, y)),
+        ChartModel::Violin(m) => ChartModel::Violin(m.with_viewport(x, y)),
+        ChartModel::Ridgeline(m) => ChartModel::Ridgeline(m.with_viewport(x, y)),
         other => other.clone(),
     }
 }
@@ -413,6 +440,24 @@ impl BuildChart for MeshPlotChart {
 impl BuildChart for Surface3DChart {
     fn into_chart_model(self) -> Result<ChartModel, ChartError> {
         Ok(ChartModel::Surface3D(Box::new(self.resolve()?)))
+    }
+}
+
+impl BuildChart for ViolinChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Violin(self.resolve()?))
+    }
+}
+
+impl BuildChart for RidgelineChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Ridgeline(self.resolve()?))
+    }
+}
+
+impl BuildChart for PolarChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Polar(self.resolve()?))
     }
 }
 

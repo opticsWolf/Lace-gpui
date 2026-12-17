@@ -17,9 +17,10 @@ use std::path::{Path, PathBuf};
 use image::{ImageFormat, RgbaImage};
 use lace_viz::px::{
     AreaModel, BarModel, BoxModel, ChartAnnotation, ColorScale, ContourModel, FrameLayout,
-    HeatmapModel, HistogramModel, IsolineModel, LineModel, PieModel, Rect, ScaleType,
-    ScatterModel, TreemapModel, TreemapNode, area, bar, boxplot, contour, histogram, heatmap,
-    isoline, layout_facets, line, mesh_plot, pie, scatter, surface3d, treemap,
+    HeatmapModel, HistogramModel, IsolineModel, LineModel, PieModel, PolarModel, Rect,
+    RidgelineModel, ScaleType, ScatterModel, TreemapModel, TreemapNode, ViolinModel, area, bar,
+    boxplot, contour, histogram, heatmap, isoline, layout_facets, line, mesh_plot, pie, radar,
+    ridgeline, scatter, surface3d, treemap, violin,
 };
 use lace_viz::scene3d::render as render_scene;
 
@@ -36,6 +37,9 @@ enum GoldenChart {
     Isoline(IsolineModel),
     Treemap(TreemapModel),
     Facet(Box<GoldenFacet>),
+    Violin(ViolinModel),
+    Ridgeline(RidgelineModel),
+    Polar(PolarModel),
 }
 
 struct GoldenFacet {
@@ -236,6 +240,20 @@ impl Canvas {
                 }
             }
         }
+    }
+
+    fn circle_outline(&mut self, center: [f32; 2], radius: f32, color: [u8; 4], width: f32) {
+        let steps = 72usize;
+        let points: Vec<[f32; 2]> = (0..steps)
+            .map(|step| {
+                let angle = std::f64::consts::TAU * step as f64 / steps as f64;
+                [
+                    center[0] + radius * angle.cos() as f32,
+                    center[1] + radius * angle.sin() as f32,
+                ]
+            })
+            .collect();
+        self.polyline(&points, color, width, true);
     }
 
     fn blit(&mut self, child: &Canvas, offset: [f32; 2]) {
@@ -482,6 +500,64 @@ fn render_chart_model(model: &GoldenChart) -> Vec<u8> {
                     1.0,
                     true,
                 );
+            }
+        }
+        GoldenChart::Violin(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            draw_frame(&mut canvas, &layout.frame, m.options.show_grid);
+            for (index, entry) in layout.entries.iter().enumerate() {
+                let color = series_color(entry.color, index, m.options.opacity);
+                canvas.fill_polygon(&entry.polygon, color);
+                canvas.polyline(&entry.polygon, series_color(entry.color, index, 1.0), 1.5, true);
+                canvas.line(entry.whisker[0], entry.whisker[1], [30, 36, 48, 255], 1.4);
+                canvas.rect(entry.box_rect, [30, 36, 48, 255]);
+                canvas.circle(entry.median_point, entry.median_radius, [245, 245, 245, 255]);
+                for point in &entry.points {
+                    canvas.circle(*point, 2.0, series_color(entry.color, index, 0.78));
+                }
+            }
+        }
+        GoldenChart::Ridgeline(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            draw_frame(&mut canvas, &layout.frame, m.options.show_grid);
+            for (index, entry) in layout.entries.iter().enumerate() {
+                let color = series_color(entry.color, index, m.options.opacity);
+                canvas.fill_polygon(&entry.polygon, color);
+                canvas.polyline(&entry.crest, series_color(entry.color, index, 1.0), 1.6, false);
+                canvas.line(entry.baseline[0], entry.baseline[1], [110, 118, 132, 255], 1.0);
+            }
+        }
+        GoldenChart::Polar(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            for ring in &layout.rings {
+                canvas.circle_outline(layout.center, ring.radius, GRID, 1.0);
+            }
+            for spoke in &layout.spokes {
+                canvas.line(spoke[0], spoke[1], GRID, 1.0);
+            }
+            for (index, series) in layout.series.iter().enumerate() {
+                let points: Vec<[f32; 2]> = series
+                    .points
+                    .iter()
+                    .map(|point| point.position)
+                    .collect();
+                if m.filled && points.len() >= 3 {
+                    canvas.fill_polygon(
+                        &points,
+                        series_color(series.color, index, m.options.opacity),
+                    );
+                }
+                canvas.polyline(
+                    &points,
+                    series_color(series.color, index, 1.0),
+                    2.0,
+                    series.closed,
+                );
+                if m.show_points {
+                    for point in points {
+                        canvas.circle(point, 2.8, series_color(series.color, index, 1.0));
+                    }
+                }
             }
         }
     }
@@ -846,6 +922,66 @@ fn golden_facet() {
         ],
     };
     assert_golden("facet", render_chart_model(&GoldenChart::Facet(Box::new(model))));
+}
+
+#[test]
+fn golden_violin() {
+    let categories = ["A", "B", "C", "D"];
+    let groups: Vec<Vec<f64>> = (0..4)
+        .map(|group| {
+            (0..26)
+                .map(|index| {
+                    let t = f64::from(index) / 25.0;
+                    group as f64 * 0.8
+                        + 0.7 * (t * 7.0 + group as f64 * 0.6).sin()
+                        + f64::from((index * 5 + group * 3) % 9) / 9.0 * 0.5
+                })
+                .collect()
+        })
+        .collect();
+    let model = violin(&categories, &groups)
+        .show_points(true)
+        .color_scale(ColorScale::Viridis)
+        .resolve()
+        .unwrap();
+    assert_golden("violin", render_chart_model(&GoldenChart::Violin(model)));
+}
+
+#[test]
+fn golden_ridgeline() {
+    let labels = ["row A", "row B", "row C", "row D"];
+    let series: Vec<Vec<f64>> = (0..4)
+        .map(|row| {
+            (0..30)
+                .map(|index| {
+                    let t = f64::from(index) / 29.0;
+                    row as f64 * 0.35
+                        + 0.22
+                        + 0.18 * (t * 8.0 + row as f64 * 0.5).sin()
+                        + f64::from((index * 5 + row * 2) % 7) / 7.0 * 0.10
+                })
+                .collect()
+        })
+        .collect();
+    let model = ridgeline(&labels, &series)
+        .overlap(0.7)
+        .color_scale(ColorScale::Plasma)
+        .resolve()
+        .unwrap();
+    assert_golden("ridgeline", render_chart_model(&GoldenChart::Ridgeline(model)));
+}
+
+#[test]
+fn golden_polar_radar() {
+    let model = radar(
+        &["Bass", "Low mid", "Mid", "High mid", "Treble"],
+        &[0.9, 0.75, 0.6, 0.72, 0.85],
+    )
+    .label("measured")
+    .add_series("target", &[0.8, 0.8, 0.7, 0.65, 0.9], 0xf58518)
+    .resolve()
+    .unwrap();
+    assert_golden("polar_radar", render_chart_model(&GoldenChart::Polar(model)));
 }
 
 #[test]
