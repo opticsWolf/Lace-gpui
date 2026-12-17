@@ -257,7 +257,7 @@ impl Render for ChartView {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .child(self.line_plot.clone().expect("line plot exists")),
+                        .child(plot),
                 )
                 .into_any_element();
         }
