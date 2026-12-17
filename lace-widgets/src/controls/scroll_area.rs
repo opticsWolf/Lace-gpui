@@ -145,7 +145,7 @@ impl RenderOnce for ScrollArea {
         let reserve = vertical && self.visibility == ScrollbarVisibility::Always;
         let mut content = self
             .content
-            .when(reserve, |d| d.pr(px(extent + 8.0)))
+            .when(reserve, |d| d.pr(px(extent)))
             .id(child_id(&self.id, "content"))
             .size_full()
             .track_scroll(&handle);
