@@ -33,16 +33,19 @@ its own with `E_INVALIDARG`. `remove_shared_texture` drops the registration
 and its shared-fence state.
 
 Shared-fence synchronization is part of the same module:
-`attach_shared_fence` opens a D3D12 shared fence NT handle on D3D11 with
-`ID3D11Device5::OpenSharedFence` and casts the immediate context to
-`ID3D11DeviceContext4`. The producer publishes each completed write with
-`publish_shared_frame`; the renderer's atlas lookup calls `before_sampling`,
-which queues `ID3D11DeviceContext4::Wait(fence, value)` before the sampling
-draw. A `FrameGuard` created in `D3D11Renderer::render` and
-`fast::partial::draw` queues `Signal(fence, value + 1)` after the frame's draw
-commands, and `last_released` lets the D3D12 producer wait for that read to
-finish before rewriting the texture. `clear_sync` drops fence state when the
-D3D11 device is released or lost.
+`attach_shared_fences` opens the producer's write and read D3D12 shared fence
+NT handles on D3D11 with `ID3D11Device5::OpenSharedFence` and casts the
+immediate context to `ID3D11DeviceContext4`. The producer publishes each
+completed write with `publish_shared_frame`; the renderer's atlas lookup calls
+`before_sampling`, which queues `ID3D11DeviceContext4::Wait(write_fence, value)`
+only before the first sampling of a new published write value. Every frame
+that samples a registered shared texture is recorded once (deduplicated per
+frame per slot), and a `FrameGuard` created in `D3D11Renderer::render` and
+`fast::partial::draw` queues `Signal(read_fence, ++read_counter)` after the
+frame's draw commands, even when the published write was already waited on in
+an earlier frame. `last_released` returns the latest queued read counter so
+the D3D12 producer can wait on the read fence before rewriting the texture.
+`clear_sync` drops fence state when the D3D11 device is released or lost.
 
 **Why:** gpui-fast's dynamic texture backend allocates textures internally
 without a share flag, so a texture written by another API (wgpu DX12 for

@@ -792,22 +792,26 @@ Still open: pixel-level golden-frame assertions for the workbench.
   `ID3D12CommandQueue::Wait/Signal`, while `ID3D11DeviceContext4::Wait/Signal`
   queues the same kind of non-blocking GPU wait on D3D11; a keyed mutex would
   need CPU-blocking `AcquireSync/ReleaseSync` calls around both command
-  streams and is not exposed by wgpu-hal. Each ring slot owns one
-  `ID3D12Fence` created with `D3D12_FENCE_FLAG_SHARED` (initial value 0) and
-  its NT handle is opened on D3D11 through
-  `ID3D11Device5::OpenSharedFence` (`attach_shared_fence`). Per frame, D3D12
-  stages `Signal(fence, write_value)` (even values 2, 4, 6, …) on the wgpu
-  queue after `ExecuteCommandLists`; the D3D11 renderer's atlas lookup
-  (`before_sampling`) queues `Wait(fence, write_value)` on the immediate
-  context before the draw samples the texture; the patch's `FrameGuard`
-  (installed in `D3D11Renderer::render` and `fast::partial::draw`) queues
-  `Signal(fence, write_value + 1)` after the frame's draw commands. Before
-  D3D12 rewrites a slot it reads `last_released`: if D3D11 queued the read-done
-  signal for the slot's previous write, D3D12 stages `Wait(fence, previous +
-  1)` before its next `ExecuteCommandLists`; if the slot was never sampled,
-  no D3D11 read exists and no wait is needed. No CPU `device.poll(wait)` is in
-  the steady-state path. A CPU-wait fallback is kept only when the fence
-  cannot be created or opened, and `describe()` names
+  streams and is not exposed by wgpu-hal. Each ring slot owns two
+  `ID3D12Fence`s created with `D3D12_FENCE_FLAG_SHARED` (initial value 0): a
+  write fence and a separate read fence, whose NT handles are opened on D3D11
+  through `ID3D11Device5::OpenSharedFence` (`attach_shared_fences`). Per
+  frame, D3D12 stages `Signal(write_fence, write_value)` (1, 2, 3, …) on the
+  wgpu queue after `ExecuteCommandLists`; the D3D11 renderer's atlas lookup
+  (`before_sampling`) queues `Wait(write_fence, write_value)` on the immediate
+  context only before the first sampling of a new published write value;
+  later reads of the same value skip that wait. Every GPUI frame that samples
+  a registered shared texture is deduplicated per frame per slot and the
+  patch's `FrameGuard` (installed in `D3D11Renderer::render` and
+  `fast::partial::draw`) queues `Signal(read_fence, ++read_counter)` after the
+  frame's draw commands, so repainting the same `DynamicTexture` without a new
+  present still produces a fresh read-done signal. Before D3D12 rewrites a
+  slot it reads `last_released`: if non-zero, D3D12 stages
+  `Wait(read_fence, last_released)` before its next `ExecuteCommandLists`;
+  if the slot was never sampled, no D3D11 read exists and no wait is needed.
+  Write and read values never share a fence or value space. No CPU
+  `device.poll(wait)` is in the steady-state path. A CPU-wait fallback is kept
+  only when the fences cannot be created or opened, and `describe()` names
   `shared fence sync (two-texture ring)` or
   `CPU wait fallback (shared fence unavailable: …)`.
 - **Resource state.** Before D3D11 samples a slot, its D3D12 resource is back

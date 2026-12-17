@@ -10,16 +10,20 @@
 //!
 //! Presentation uses a two-texture ring: each frame renders into the back
 //! texture (never the one the last frame handed to GPUI), then hands that
-//! texture to GPUI and swaps. Synchronization is a shared GPU fence per ring
-//! slot (`ID3D12Fence` created with `D3D12_FENCE_FLAG_SHARED`, opened on the
-//! D3D11 side through `ID3D11Device5::OpenSharedFence`): D3D12 signals an even
-//! value after its frame's `ExecuteCommandLists`; D3D11 queues
-//! `ID3D11DeviceContext4::Wait(fence, value)` before sampling and signals
-//! `value + 1` after the frame's draw commands; before D3D12 rewrites a slot
-//! it waits on that slot's read-done value. No CPU `device.poll(wait)` sits in
-//! the steady-state path. A CPU-wait single-buffer fallback is kept only when
-//! the shared fence or D3D11 fence interfaces cannot be created; `describe()`
-//! reports which path is live.
+//! texture to GPUI and swaps. Synchronization uses two shared GPU fences per
+//! ring slot (each an `ID3D12Fence` created with `D3D12_FENCE_FLAG_SHARED`,
+//! opened on the D3D11 side through `ID3D11Device5::OpenSharedFence`): a write
+//! fence and a separate read fence. D3D12 signals a new write value on the
+//! write fence after its frame's `ExecuteCommandLists`; D3D11 queues
+//! `ID3D11DeviceContext4::Wait(write_fence, value)` only before the first
+//! sampling of that write value. Every GPUI frame that samples the texture
+//! queues `ID3D11DeviceContext4::Signal(read_fence, ++read_counter)` after its
+//! draw commands, so repainting the same `DynamicTexture` in later frames still
+//! produces a fresh read-done value; before D3D12 rewrites a slot it waits on
+//! that slot's read fence for the latest queued read counter. No CPU
+//! `device.poll(wait)` sits in the steady-state path. A CPU-wait single-buffer
+//! fallback is kept only when the shared fences or D3D11 fence interfaces
+//! cannot be created; `describe()` reports which path is live.
 //!
 //! Resource state relies on the documented simultaneous-access rule for
 //! D3D11-created shared resources: the D3D11 driver treats all shared
@@ -220,10 +224,14 @@ struct Ring {
 struct RingSlot {
     dynamic: DynamicTexture,
     target: GpuTarget,
-    /// Shared fence signalled by D3D12 after rendering (`write_value`, even)
-    /// and by D3D11 after sampling (`write_value + 1`, odd).
-    fence: ID3D12Fence,
-    /// Last even fence value published for this slot; 0 before the first frame.
+    /// Shared fence D3D12 signals after rendering and D3D11 waits on before
+    /// first sampling a new published write value.
+    write_fence: ID3D12Fence,
+    /// Shared fence D3D11 signals once per sampling frame and D3D12 waits on
+    /// before rewriting the slot.
+    read_fence: ID3D12Fence,
+    /// Last write-fence value published for this slot; 0 before the first
+    /// frame.
     write_value: u64,
 }
 
@@ -361,13 +369,11 @@ impl SharedState {
                 let slot = &ring.slots[back];
                 let slot_id = slot.dynamic.id();
                 let previous_write = slot.write_value;
-                // If D3D11 queued the read-done signal for the previous write
-                // of this slot, wait for it before overwriting; if the slot
-                // was never sampled, no D3D11 GPU read of it exists.
-                let wait_for = (previous_write != 0
-                    && shared_textures::last_released(slot_id) > previous_write)
-                    .then_some(previous_write + 1);
-                let new_write = previous_write + 2;
+                // Every D3D11 frame that samples this slot queues a fresh
+                // read-fence counter; wait for the latest one before
+                // overwriting (0 means the slot has never been sampled).
+                let wait_for = read_wait_value(shared_textures::last_released(slot_id));
+                let new_write = previous_write + 1;
                 let mut encoder =
                     self.device
                         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -390,9 +396,9 @@ impl SharedState {
                         )));
                     };
                     if let Some(value) = wait_for {
-                        hal_queue.add_wait_fence(slot.fence.clone(), value);
+                        hal_queue.add_wait_fence(slot.read_fence.clone(), value);
                     }
-                    hal_queue.add_signal_fence(slot.fence.clone(), new_write);
+                    hal_queue.add_signal_fence(slot.write_fence.clone(), new_write);
                 }
                 self.queue.submit([encoder.finish()]);
                 let slot = &mut ring.slots[back];
@@ -547,7 +553,7 @@ impl SharedState {
                 self.adapter_luid[0]
             )));
         }
-        let (fence, fence_handle) = match create_shared_fence(&raw_device) {
+        let (write_fence, write_fence_handle) = match create_shared_fence(&raw_device) {
             Ok(fence) => fence,
             Err(reason) => {
                 close_handle(shared.handle);
@@ -556,14 +562,29 @@ impl SharedState {
                 return Err(RingError::Fence(reason));
             }
         };
-        let attach = shared_textures::attach_shared_fence(dynamic.id(), fence_handle);
-        close_handle(fence_handle);
+        let (read_fence, read_fence_handle) = match create_shared_fence(&raw_device) {
+            Ok(fence) => fence,
+            Err(reason) => {
+                close_handle(write_fence_handle);
+                close_handle(shared.handle);
+                shared_textures::remove_shared_texture(dynamic.id());
+                dynamic.remove();
+                return Err(RingError::Fence(reason));
+            }
+        };
+        let attach = shared_textures::attach_shared_fences(
+            dynamic.id(),
+            write_fence_handle,
+            read_fence_handle,
+        );
+        close_handle(write_fence_handle);
+        close_handle(read_fence_handle);
         if let Err(error) = attach {
             close_handle(shared.handle);
             shared_textures::remove_shared_texture(dynamic.id());
             dynamic.remove();
             return Err(RingError::Fence(format!(
-                "opening shared fence on D3D11 failed: {error:#}"
+                "opening shared fences on D3D11 failed: {error:#}"
             )));
         }
         let texture = match self.import_texture(shared.handle, width, height) {
@@ -587,7 +608,8 @@ impl SharedState {
         Ok(RingSlot {
             dynamic,
             target,
-            fence,
+            write_fence,
+            read_fence,
             write_value: 0,
         })
     }
@@ -742,6 +764,11 @@ fn create_shared_fence(raw_device: &ID3D12Device) -> Result<(ID3D12Fence, isize)
     Ok((fence, handle.0 as isize))
 }
 
+/// The read-fence value to wait for before rewriting a slot, if any.
+fn read_wait_value(released: u64) -> Option<u64> {
+    (released != 0).then_some(released)
+}
+
 /// Closes an NT handle owned by this module.
 fn close_handle(handle: isize) {
     // SAFETY: every caller passes a live NT handle exported by
@@ -797,6 +824,14 @@ mod tests {
             }
         }
         assert!(!presenter.describe().is_empty());
+    }
+
+    #[test]
+    fn read_wait_uses_the_latest_released_counter() {
+        assert_eq!(read_wait_value(0), None);
+        assert_eq!(read_wait_value(1), Some(1));
+        assert_eq!(read_wait_value(2), Some(2));
+        assert_eq!(read_wait_value(7), Some(7));
     }
 
     #[test]
