@@ -90,6 +90,7 @@ impl DirectXAtlas {
         // Dynamic textures never live in the atlas: their ids only name a
         // texture the core's dynamic texture backend allocated.
         if let Some(view) = crate::fast::dynamic_textures::view(id) {
+            crate::fast::shared_textures::before_sampling(id);
             return Some(view);
         }
         let lock = self.state.lock();

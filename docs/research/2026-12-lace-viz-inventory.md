@@ -774,31 +774,95 @@ Still open: pixel-level golden-frame assertions for the workbench.
 - `lace-viz-gpui::SharedTexturePresenter` (feature `shared-texture`, Windows +
   gpui-fast): DX12-only wgpu instance, adapter picked by LUID, handle opened
   with `OpenSharedHandle`, wrapped via `texture_from_raw` /
-  `create_texture_from_hal`, rendered by the vendored `GpuRenderer`, CPU wait
-  (`poll(wait)`) before the frame is handed to GPUI. All unsafe code is in
-  `crates/lace-viz-gpui/src/shared.rs`. Any transport failure falls back to
-  `WgpuPresenter` (readback), then the CPU rasterizer.
-- Workbench: `--view3d-shared` (or the toolbar toggle) selects it. Verified on
-  an RTX 3090: log shows `GPU shared texture · zero-copy D3D11/D3D12 · wgpu 31
-  DX12 · NVIDIA GeForce RTX 3090`, window ran without panic.
-- Checks: `cargo test -p lace-viz-gpui --features shared-texture` (27 passed),
-  clippy 0 warnings with `gpui-fast,lace-viz-gpui/shared-texture`,
-  `lace-viz-gpui` gpui-pre check passes.
+  `create_texture_from_hal`. All unsafe code is in
+  `crates/lace-viz-gpui/src/shared.rs` and the patch's `shared_textures.rs`.
+  Any transport failure falls back to `WgpuPresenter` (readback), then the CPU
+  rasterizer.
+- **Two-texture front/back ring.** Each frame renders into the ring slot that
+  was not last handed to GPUI (rendering into the back slot, then handing its
+  `DynamicTexture` to GPUI and swapping `front`), so GPUI never samples a
+  texture D3D12 is writing. Both textures, their D3D11 registrations, fence
+  state and wgpu targets are released and reallocated on resize; drop and
+  fallback release both slots. On the first target of a resize the ring is
+  built (`RingSlot` × 2); if fence setup fails the presenter degrades to the
+  single-texture CPU-wait path and reports it in `describe()`.
+- **Synchronization: shared fence, not keyed mutex.** Chosen over a keyed
+  mutex because wgpu-hal 31's DX12 queue already has GPU-side
+  `add_wait_fence`/`add_signal_fence` hooks that map directly onto
+  `ID3D12CommandQueue::Wait/Signal`, while `ID3D11DeviceContext4::Wait/Signal`
+  queues the same kind of non-blocking GPU wait on D3D11; a keyed mutex would
+  need CPU-blocking `AcquireSync/ReleaseSync` calls around both command
+  streams and is not exposed by wgpu-hal. Each ring slot owns one
+  `ID3D12Fence` created with `D3D12_FENCE_FLAG_SHARED` (initial value 0) and
+  its NT handle is opened on D3D11 through
+  `ID3D11Device5::OpenSharedFence` (`attach_shared_fence`). Per frame, D3D12
+  stages `Signal(fence, write_value)` (even values 2, 4, 6, …) on the wgpu
+  queue after `ExecuteCommandLists`; the D3D11 renderer's atlas lookup
+  (`before_sampling`) queues `Wait(fence, write_value)` on the immediate
+  context before the draw samples the texture; the patch's `FrameGuard`
+  (installed in `D3D11Renderer::render` and `fast::partial::draw`) queues
+  `Signal(fence, write_value + 1)` after the frame's draw commands. Before
+  D3D12 rewrites a slot it reads `last_released`: if D3D11 queued the read-done
+  signal for the slot's previous write, D3D12 stages `Wait(fence, previous +
+  1)` before its next `ExecuteCommandLists`; if the slot was never sampled,
+  no D3D11 read exists and no wait is needed. No CPU `device.poll(wait)` is in
+  the steady-state path. A CPU-wait fallback is kept only when the fence
+  cannot be created or opened, and `describe()` names
+  `shared fence sync (two-texture ring)` or
+  `CPU wait fallback (shared fence unavailable: …)`.
+- **Resource state.** Before D3D11 samples a slot, its D3D12 resource is back
+  in `COMMON`. This relies on documented implicit decay for simultaneous-access
+  resources, not an extra explicit barrier: DirectX-Specs, "D3D12 Resource
+  Heaps", states "The D3D11 driver must treat all shared resources as D3D12
+  simultaneous_access. These resources can be opened and used within D3D12,
+  using all the rules associated with D3D12 simultaneous_access"; and
+  "Using Resource Barriers to Synchronize Resource States in Direct3D 12"
+  ("State decay to common") states that textures with
+  `D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS` decay to `COMMON` when an
+  `ExecuteCommandLists` operation completes on the GPU. wgpu-hal submits each
+  frame as its own `ExecuteCommandLists` and signals the frame fence after it,
+  so once the D3D12 signal completes the resource is in `COMMON` for D3D11.
+  The opened resource reports flags `0x21`
+  (`ALLOW_RENDER_TARGET | ALLOW_SIMULTANEOUS_ACCESS`) on the tested RTX 3090.
+  wgpu's tracker is kept consistent with this rule: the imported texture is
+  wrapped as `TextureUses::UNINITIALIZED` (mapped to `COMMON`) so wgpu emits
+  the first `COMMON -> RENDER_TARGET` barrier; after decay, the next frame's
+  render-attachment use implicitly promotes `COMMON -> RENDER_TARGET` under
+  the same simultaneous-access rule while the tracker's recorded state stays
+  `COLOR_TARGET`, which is the state that render pass requests.
+- **Patch hooks.** `shared_textures.rs` holds the fence registry and unsafe
+  calls (`OpenSharedFence`, `Wait`, `Signal`, texture/fence creation);
+  `dynamic_textures.rs` clears fence state on device release/loss;
+  `directx_atlas.rs` calls `before_sampling` when resolving a dynamic texture
+  view; `directx_renderer.rs` and `fast/partial.rs` create the `FrameGuard`
+  that signals read completion after the frame's draws. The diff is relative
+  (`a/src/...`, `b/src/...`) and has no user paths.
+- Workbench: `--view3d-shared` (or the toolbar toggle) selects it.
+  `LACE_VIZ_SHARED_DEBUG=1` enables wgpu `DEBUG | VALIDATION` (D3D12 debug
+  layer) for the shared DX12 instance.
 
-Open for transport 3:
+Verified on Windows with Rust 1.100 (`rustc 1.100.1`) on an RTX 3090:
 
-1. **Single buffer.** One shared texture is rewritten every frame, so D3D11
-   can sample while D3D12 writes the next frame (possible tearing during
-   orbit). A two-texture ring swapped after the wait would fix it.
-2. **Resource state.** After a frame the D3D12 resource is left in
-   render-target state; D3D11 reads it without an explicit transition to
-   `COMMON`. It works on the tested NVIDIA driver; strict drivers or the D3D12
-   debug layer may object. A shared `ID3D12Fence`/`ID3D11Fence` plus an
-   explicit barrier would remove both this and the CPU wait.
-3. **Frame timing** of readback vs zero-copy was not measured.
-4. The `gpui-fast-d3d11` patch has to be carried until upstream exposes a
+| Command / run | Result |
+|---|---|
+| `cargo build --workspace --features gpui-fast --examples` | Passed |
+| `cargo test --workspace --features "gpui-fast,shared-texture"` | Passed: 529 passed, 12 ignored, 0 failed (incl. doctests) |
+| `cargo check -p lace-viz-gpui --no-default-features --features gpui-pre` | Passed |
+| `cargo clippy --workspace --all-targets --features "gpui-fast,shared-texture"` | Passed, 0 warnings |
+| `lace_workbench.exe --view3d-shared` (built with `gpui-fast,shared-texture`) for 20 s | Log: `3D view transport: GPU shared texture · zero-copy D3D11/D3D12 · shared fence sync (two-texture ring) · wgpu 31 DX12 · NVIDIA GeForce RTX 3090 · LUID 0:55856`; no panic |
+| `LACE_VIZ_SHARED_DEBUG=1` orbit stress (temporary stress hook, removed after the run), ~285 rendered frames (~140 per ring slot) | No D3D12/wgpu validation messages, no deadlock; opened resource flags `0x21` confirmed |
+| Presenter wall time, debug build, 346×635 pane, orbit stress | Shared zero-copy: ~3.7 ms avg over 120 frames (warm-up 6.3 ms first 60); offscreen readback: ~2.7 ms avg over 180 frames (that run selected Vulkan for `WgpuPresenter`). Not a like-for-like backend comparison; at this small size zero-copy showed no wall-clock win, though it skips the CPU readback/upload path. |
+
+Still open / carried:
+
+1. The `gpui-fast-d3d11` patch has to be carried until upstream exposes a
    shared-texture registration API.
-
+2. Frame timing should be re-measured in release on a larger viewport and with
+   both presenters on the same backend; the debug-build small-pane measurement
+   above is inconclusive.
+3. The D3D12 debug-layer check used a temporary orbit stress hook; no
+   validation messages were observed, but a permanent 3D animation/selfcheck
+   stress would make that repeatable without touching the example.
 
 ## 4. Order of work and effort
 

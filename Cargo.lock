@@ -3776,6 +3776,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "lace-viz",
+ "log",
  "pollster 0.4.0",
  "wgpu",
  "wgpu-hal",

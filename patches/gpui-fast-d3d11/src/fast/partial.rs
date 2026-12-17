@@ -1237,6 +1237,7 @@ pub(crate) fn draw(
     scene: &Scene,
     background: gpui::WindowBackgroundAppearance,
 ) -> Result<bool> {
+    let _shared_frame = crate::fast::shared_textures::FrameGuard::begin();
     // As `render` clears.
     let clear = match background {
         gpui::WindowBackgroundAppearance::Opaque => [1.0f32; 4],

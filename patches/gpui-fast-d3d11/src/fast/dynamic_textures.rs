@@ -100,6 +100,7 @@ pub(crate) fn release_device() {
     for entry in platform.textures.lock().values_mut() {
         entry.gpu = None;
     }
+    super::shared_textures::clear_sync();
 }
 
 /// Points the backend at the recreated device after a device-lost recovery.
@@ -114,6 +115,7 @@ pub(crate) fn handle_device_lost(device: &ID3D11Device, device_context: &ID3D11D
     for entry in platform.textures.lock().values_mut() {
         entry.gpu = None;
     }
+    super::shared_textures::clear_sync();
 }
 
 /// The view a sprite of this texture binds, if the id names a live one.

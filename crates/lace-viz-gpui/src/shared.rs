@@ -1,23 +1,51 @@
 //! Transport 3: zero-copy shared D3D11/D3D12 texture presentation.
 //!
 //! The D3D11 renderer behind gpui-fast (through the patched
-//! `gpui-fast-d3d11` crate) allocates a `D3D11_RESOURCE_MISC_SHARED_NTHANDLE`
-//! texture for a [`gpui_kit::DynamicTexture`] and exports an NT handle. A
-//! headless wgpu 31 DX12 device on the same adapter opens that handle, wraps
-//! the `ID3D12Resource` as a wgpu texture, and the [`GpuRenderer`] draws the
-//! scene straight into it. GPUI's D3D11 renderer samples the same texture
-//! through its shader resource view, so no RGBA frame crosses the CPU.
+//! `gpui-fast-d3d11` crate) allocates `D3D11_RESOURCE_MISC_SHARED_NTHANDLE`
+//! textures for [`gpui_kit::DynamicTexture`]s and exports NT handles. A
+//! headless wgpu 31 DX12 device on the same adapter opens those handles, wraps
+//! the `ID3D12Resource`s as wgpu textures, and the [`GpuRenderer`] draws the
+//! scene straight into them. GPUI's D3D11 renderer samples the same textures
+//! through their shader resource views, so no RGBA frame crosses the CPU.
 //!
-//! All `unsafe` interop for transport 3 lives in this module. Every transport
-//! failure (no DX12 adapter for the D3D11 LUID, a failed shared-texture
-//! allocation, import or wait, or a lost device) falls back to the offscreen
-//! [`WgpuPresenter`] readback path, and that presenter in turn falls back to
+//! Presentation uses a two-texture ring: each frame renders into the back
+//! texture (never the one the last frame handed to GPUI), then hands that
+//! texture to GPUI and swaps. Synchronization is a shared GPU fence per ring
+//! slot (`ID3D12Fence` created with `D3D12_FENCE_FLAG_SHARED`, opened on the
+//! D3D11 side through `ID3D11Device5::OpenSharedFence`): D3D12 signals an even
+//! value after its frame's `ExecuteCommandLists`; D3D11 queues
+//! `ID3D11DeviceContext4::Wait(fence, value)` before sampling and signals
+//! `value + 1` after the frame's draw commands; before D3D12 rewrites a slot
+//! it waits on that slot's read-done value. No CPU `device.poll(wait)` sits in
+//! the steady-state path. A CPU-wait single-buffer fallback is kept only when
+//! the shared fence or D3D11 fence interfaces cannot be created; `describe()`
+//! reports which path is live.
+//!
+//! Resource state relies on the documented simultaneous-access rule for
+//! D3D11-created shared resources: the D3D11 driver treats all shared
+//! resources as D3D12 simultaneous access (DirectX-Specs, "D3D12 Resource
+//! Heaps": "The D3D11 driver must treat all shared resources as D3D12
+//! simultaneous_access. These resources can be opened and used within D3D12,
+//! using all the rules associated with D3D12 simultaneous_access."), and
+//! simultaneous-access textures decay to `COMMON` when an
+//! `ExecuteCommandLists` operation completes ("Using Resource Barriers to
+//! Synchronize Resource States in Direct3D 12", "State decay to common").
+//! Each wgpu frame is submitted as its own `ExecuteCommandLists` call, so once
+//! the slot's fence value is signalled the D3D12 resource is back in `COMMON`
+//! for D3D11 to read; on the next wgpu frame the simultaneous-access rule
+//! implicitly promotes `COMMON` to `RENDER_TARGET` for the render pass even
+//! though wgpu's tracker still records the texture as `COLOR_TARGET`. The
+//! imported texture is wrapped with initial state `UNINITIALIZED` (mapped to
+//! `COMMON`) so wgpu emits the first `COMMON` -> `RENDER_TARGET` barrier
+//! itself; every later use is a render attachment, matching the tracker.
+//!
+//! All `unsafe` interop for transport 3 lives in this module and the patched
+//! crate's `fast::shared_textures`. Every transport failure (no DX12 adapter
+//! for the D3D11 LUID, a failed shared-texture allocation, import or fence
+//! setup, or a lost device) falls back to the offscreen [`WgpuPresenter`]
+//! readback path, and that presenter in turn falls back to
 //! [`CpuRaster`](crate::CpuRaster); presentation never panics because sharing
 //! is unavailable.
-//!
-//! Synchronization uses a GPU-completion wait after each render
-//! (`Device::poll(PollType::Wait)`) before the frame is marked ready on the
-//! D3D11 side. A shared fence is a possible future optimization.
 
 use std::sync::{Arc, Mutex};
 
@@ -26,8 +54,11 @@ use gpui_renderer_d3d11::fast::shared_textures;
 use lace_viz::scene3d::gpu::{GpuRenderError, GpuRenderer, GpuTarget};
 use lace_viz::scene3d::raster::Frame;
 use lace_viz::scene3d::{Camera, Scene, SceneError};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_FENCE_FLAG_SHARED, ID3D12Device, ID3D12Fence, ID3D12Resource,
+};
+use windows::core::PCWSTR;
 
 use crate::gpu::{UploadCache, WgpuPresenter};
 use crate::presenter::{PresentTarget, Presented, ScenePresenter};
@@ -35,8 +66,9 @@ use crate::presenter::{PresentTarget, Presented, ScenePresenter};
 /// Format shared by the D3D11 dynamic texture and the wgpu DX12 target.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
-/// Presents through a zero-copy shared D3D11/D3D12 texture, with two fallback
-/// stages: the wgpu offscreen readback presenter, then the CPU rasterizer.
+/// Presents through a zero-copy shared D3D11/D3D12 texture ring, with two
+/// fallback stages: the wgpu offscreen readback presenter, then the CPU
+/// rasterizer.
 #[derive(Default)]
 pub struct SharedTexturePresenter {
     shared: Option<Box<SharedState>>,
@@ -68,7 +100,8 @@ impl SharedTexturePresenter {
     }
 
     fn abandon(&mut self, reason: String) {
-        // Dropping the state releases the D3D11 registration and wgpu target.
+        // Dropping the state releases the D3D11 registrations, fences and wgpu
+        // targets.
         self.shared = None;
         self.fallback_reason = Some(reason);
     }
@@ -114,7 +147,15 @@ impl ScenePresenter for SharedTexturePresenter {
 
     fn describe(&self) -> String {
         if let Some(shared) = &self.shared {
-            return format!("GPU shared texture · zero-copy D3D11/D3D12 · {}", shared.adapter);
+            let sync = if let Some(reason) = &shared.cpu_wait_reason {
+                format!("CPU wait fallback (shared fence unavailable: {reason})")
+            } else {
+                String::from("shared fence sync (two-texture ring)")
+            };
+            return format!(
+                "GPU shared texture · zero-copy D3D11/D3D12 · {sync} · {}",
+                shared.adapter
+            );
         }
         if let Some(reason) = &self.fallback_reason {
             return match &self.fallback {
@@ -122,7 +163,9 @@ impl ScenePresenter for SharedTexturePresenter {
                 None => format!("GPU offscreen / CPU fallback · shared unavailable: {reason}"),
             };
         }
-        String::from("GPU shared texture · zero-copy D3D11/D3D12 · ready")
+        String::from(
+            "GPU shared texture · zero-copy D3D11/D3D12 · shared fence sync (two-texture ring) · ready",
+        )
     }
 
     fn target(&self) -> PresentTarget {
@@ -139,12 +182,23 @@ enum PresentError {
     Transport(String),
 }
 
-/// The DX12 device and shared target owned by the active zero-copy transport.
+fn render_error(error: GpuRenderError) -> PresentError {
+    match error {
+        GpuRenderError::Scene(error) => PresentError::Scene(error),
+        error => PresentError::Transport(format!("shared render failed: {error}")),
+    }
+}
+
+/// The DX12 device and shared targets owned by the active zero-copy transport.
 struct SharedState {
     renderer: GpuRenderer,
     device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     uploaded: UploadCache,
-    target: Option<SharedTarget>,
+    targets: Option<Targets>,
+    /// Set when the shared fence path could not be created; thereafter the
+    /// single-texture CPU-wait fallback is used and `describe()` reports it.
+    cpu_wait_reason: Option<String>,
     /// The LUID both devices must share, as `[LowPart, HighPart]`.
     adapter_luid: [u32; 2],
     adapter: String,
@@ -152,6 +206,39 @@ struct SharedState {
     lost_slot: Arc<Mutex<Option<String>>>,
 }
 
+enum Targets {
+    Ring(Ring),
+    CpuWait(SharedTarget),
+}
+
+struct Ring {
+    slots: [RingSlot; 2],
+    /// Slot last handed to GPUI; the next frame renders into the other slot.
+    front: Option<usize>,
+}
+
+struct RingSlot {
+    dynamic: DynamicTexture,
+    target: GpuTarget,
+    /// Shared fence signalled by D3D12 after rendering (`write_value`, even)
+    /// and by D3D11 after sampling (`write_value + 1`, odd).
+    fence: ID3D12Fence,
+    /// Last even fence value published for this slot; 0 before the first frame.
+    write_value: u64,
+}
+
+impl Drop for RingSlot {
+    fn drop(&mut self) {
+        // Remove the D3D11 registration and its fence state first, then retire
+        // the dynamic texture metadata. The wgpu target and D3D12 fence drop
+        // with this struct.
+        shared_textures::remove_shared_texture(self.dynamic.id());
+        self.dynamic.remove();
+    }
+}
+
+/// The single-texture fallback used only when the shared fence path cannot be
+/// created; its frames are CPU-waited with `Device::poll`.
 struct SharedTarget {
     dynamic: DynamicTexture,
     target: GpuTarget,
@@ -159,22 +246,32 @@ struct SharedTarget {
 
 impl Drop for SharedTarget {
     fn drop(&mut self) {
-        // Remove the D3D11 sprite registration first, then retire the
-        // dynamic texture metadata. The D3D12 resource is owned by `target`
-        // and drops with this struct.
         shared_textures::remove_shared_texture(self.dynamic.id());
         self.dynamic.remove();
     }
+}
+
+enum RingError {
+    /// Creating or opening the shared fence failed; the caller may fall back
+    /// to the CPU-wait path.
+    Fence(String),
+    /// Allocating or importing the shared texture failed; use the readback
+    /// fallback.
+    Transport(String),
 }
 
 impl SharedState {
     fn open() -> Result<Self, String> {
         let adapter_luid = shared_textures::adapter_luid()
             .map_err(|error| format!("D3D11 adapter LUID unavailable: {error:#}"))?;
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        let mut descriptor = wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        };
+        if std::env::var_os("LACE_VIZ_SHARED_DEBUG").is_some() {
+            descriptor.flags |= wgpu::InstanceFlags::DEBUG | wgpu::InstanceFlags::VALIDATION;
+        }
+        let instance = wgpu::Instance::new(descriptor);
         let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
         let adapter = adapters
             .into_iter()
@@ -192,6 +289,7 @@ impl SharedState {
         }))
         .map_err(|error| format!("DX12 device request failed: {error}"))?;
         let device = Arc::new(device);
+        let queue = Arc::new(queue);
 
         let error_slot = Arc::new(Mutex::new(None));
         let captured = Arc::clone(&error_slot);
@@ -208,18 +306,20 @@ impl SharedState {
             }
         });
 
-        let renderer = GpuRenderer::from_shared_device(
-            Arc::clone(&device),
-            Arc::new(queue),
-            FORMAT,
-        )
-        .map_err(|error| format!("DX12 renderer failed: {error}"))?;
-        let adapter = format!("wgpu 31 DX12 · {} · LUID {}:{}", info.name, adapter_luid[1], adapter_luid[0]);
+        let renderer =
+            GpuRenderer::from_shared_device(Arc::clone(&device), Arc::clone(&queue), FORMAT)
+                .map_err(|error| format!("DX12 renderer failed: {error}"))?;
+        let adapter = format!(
+            "wgpu 31 DX12 · {} · LUID {}:{}",
+            info.name, adapter_luid[1], adapter_luid[0]
+        );
         Ok(Self {
             renderer,
             device,
+            queue,
             uploaded: UploadCache::new(),
-            target: None,
+            targets: None,
+            cpu_wait_reason: None,
             adapter_luid,
             adapter,
             error_slot,
@@ -255,59 +355,249 @@ impl SharedState {
                 )));
             }
         };
-        let target = &self
-            .target
-            .as_ref()
-            .expect("target ensured above")
-            .target;
-        let dynamic = self
-            .target
-            .as_ref()
-            .expect("target ensured above")
-            .dynamic;
-        self.renderer
-            .render(uploaded, camera, target)
-            .map_err(|error| PresentError::Transport(format!("shared render failed: {error}")))?;
-        // GPUI's D3D11 renderer samples this texture on its own command
-        // stream. Wait for the DX12 submission before marking the frame ready.
-        match self.renderer.device().poll(wgpu::PollType::wait_indefinitely()) {
-            Ok(status) if status.wait_finished() => {}
-            Ok(status) => {
-                return Err(PresentError::Transport(format!(
-                    "GPU did not finish before present: {status:?}"
-                )));
+        let dynamic = match self.targets.as_mut().expect("target ensured above") {
+            Targets::Ring(ring) => {
+                let back = ring.front.map_or(0, |front| 1 - front);
+                let slot = &ring.slots[back];
+                let slot_id = slot.dynamic.id();
+                let previous_write = slot.write_value;
+                // If D3D11 queued the read-done signal for the previous write
+                // of this slot, wait for it before overwriting; if the slot
+                // was never sampled, no D3D11 GPU read of it exists.
+                let wait_for = (previous_write != 0
+                    && shared_textures::last_released(slot_id) > previous_write)
+                    .then_some(previous_write + 1);
+                let new_write = previous_write + 2;
+                let mut encoder =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("lace-viz shared frame"),
+                        });
+                self.renderer
+                    .encode(&mut encoder, uploaded, camera, &slot.target)
+                    .map_err(render_error)?;
+                {
+                    // SAFETY: `self.queue` belongs to this DX12 wgpu device, so
+                    // `as_hal` returns the live hal queue for the lifetime of
+                    // the guard. Staging the wait and signal on it makes the
+                    // submit block on D3D11's previous read completion before
+                    // executing the draw, and signal this frame's completion
+                    // after `ExecuteCommandLists`.
+                    let Some(hal_queue) = (unsafe { self.queue.as_hal::<wgpu_hal::dx12::Api>() })
+                    else {
+                        return Err(PresentError::Transport(String::from(
+                            "wgpu queue is not a DX12 queue",
+                        )));
+                    };
+                    if let Some(value) = wait_for {
+                        hal_queue.add_wait_fence(slot.fence.clone(), value);
+                    }
+                    hal_queue.add_signal_fence(slot.fence.clone(), new_write);
+                }
+                self.queue.submit([encoder.finish()]);
+                let slot = &mut ring.slots[back];
+                slot.write_value = new_write;
+                let dynamic = slot.dynamic;
+                ring.front = Some(back);
+                shared_textures::publish_shared_frame(slot_id, new_write);
+                dynamic
             }
-            Err(error) => {
-                return Err(PresentError::Transport(format!(
-                    "GPU wait before present failed: {error}"
-                )));
+            Targets::CpuWait(target) => {
+                let dynamic = target.dynamic;
+                let mut encoder =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("lace-viz shared frame (cpu wait)"),
+                        });
+                self.renderer
+                    .encode(&mut encoder, uploaded, camera, &target.target)
+                    .map_err(render_error)?;
+                self.queue.submit([encoder.finish()]);
+                match self.device.poll(wgpu::PollType::wait_indefinitely()) {
+                    Ok(status) if status.wait_finished() => {}
+                    Ok(status) => {
+                        return Err(PresentError::Transport(format!(
+                            "GPU did not finish before present: {status:?}"
+                        )));
+                    }
+                    Err(error) => {
+                        return Err(PresentError::Transport(format!(
+                            "GPU wait before present failed: {error}"
+                        )));
+                    }
+                }
+                dynamic
             }
-        }
+        };
         if let Some(error) = self.recorded_error() {
             return Err(PresentError::Transport(error));
         }
         Ok(dynamic)
     }
 
+    fn target_size(&self) -> Option<(u32, u32)> {
+        match self.targets.as_ref()? {
+            Targets::Ring(ring) => Some((ring.slots[0].target.width, ring.slots[0].target.height)),
+            Targets::CpuWait(target) => Some((target.target.width, target.target.height)),
+        }
+    }
+
     fn ensure_target(&mut self, width: u32, height: u32) -> Result<(), String> {
-        if self
-            .target
-            .as_ref()
-            .is_some_and(|target| target.target.width == width && target.target.height == height)
-        {
+        if self.target_size() == Some((width, height)) {
             return Ok(());
         }
-        // Release the old registration and wgpu target before replacing it.
-        self.target = None;
-        let (Ok(width_px), Ok(height_px)) =
-            (i32::try_from(width), i32::try_from(height))
-        else {
-            return Err(format!("shared texture size {width}x{height} is out of range"));
+        // Release both old registrations and wgpu targets (or the fallback
+        // target) before replacing them.
+        self.targets = None;
+        let (Ok(width_px), Ok(height_px)) = (i32::try_from(width), i32::try_from(height)) else {
+            return Err(format!(
+                "shared texture size {width}x{height} is out of range"
+            ));
         };
         if width == 0 || height == 0 {
             return Err(format!("shared texture size {width}x{height} is empty"));
         }
         let size = Size::new(DevicePixels(width_px), DevicePixels(height_px));
+        if self.cpu_wait_reason.is_none() {
+            match self.create_ring(size, width, height) {
+                Ok(ring) => {
+                    self.targets = Some(Targets::Ring(ring));
+                    if let Some(error) = self.recorded_error() {
+                        self.targets = None;
+                        return Err(error);
+                    }
+                    return Ok(());
+                }
+                Err(RingError::Fence(reason)) => {
+                    log::warn!(
+                        "shared fence synchronization unavailable; using CPU-wait fallback: {reason}"
+                    );
+                    self.cpu_wait_reason = Some(reason);
+                }
+                Err(RingError::Transport(reason)) => return Err(reason),
+            }
+        }
+        let target = self.create_single(size, width, height)?;
+        self.targets = Some(Targets::CpuWait(target));
+        if let Some(error) = self.recorded_error() {
+            self.targets = None;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn create_ring(
+        &self,
+        size: Size<DevicePixels>,
+        width: u32,
+        height: u32,
+    ) -> Result<Ring, RingError> {
+        let first = self.create_ring_slot(size, width, height)?;
+        let second = match self.create_ring_slot(size, width, height) {
+            Ok(slot) => slot,
+            Err(error) => {
+                drop(first);
+                return Err(error);
+            }
+        };
+        Ok(Ring {
+            slots: [first, second],
+            front: None,
+        })
+    }
+
+    fn raw_device(&self) -> Result<ID3D12Device, String> {
+        // SAFETY: `self.device` is a live wgpu device on the DX12 backend, so
+        // its hal device is a live DX12 device for the guard's lifetime; the
+        // cloned COM reference stays valid after the guard drops.
+        let Some(hal_device) = (unsafe { self.device.as_hal::<wgpu_hal::dx12::Api>() }) else {
+            return Err(String::from("wgpu device is not a DX12 device"));
+        };
+        Ok(hal_device.raw_device().clone())
+    }
+
+    fn create_ring_slot(
+        &self,
+        size: Size<DevicePixels>,
+        width: u32,
+        height: u32,
+    ) -> Result<RingSlot, RingError> {
+        let raw_device = self.raw_device().map_err(RingError::Transport)?;
+        let dynamic = DynamicTexture::new_gpu(size).map_err(|error| {
+            RingError::Transport(format!("dynamic texture allocation failed: {error:#}"))
+        })?;
+        let shared = match shared_textures::create_shared_texture(dynamic.id(), size) {
+            Ok(shared) => shared,
+            Err(error) => {
+                dynamic.remove();
+                return Err(RingError::Transport(format!(
+                    "D3D11 shared texture creation failed: {error:#}"
+                )));
+            }
+        };
+        if shared.adapter_luid != self.adapter_luid {
+            close_handle(shared.handle);
+            shared_textures::remove_shared_texture(dynamic.id());
+            dynamic.remove();
+            return Err(RingError::Transport(format!(
+                "D3D11 LUID {}:{} no longer matches DX12 LUID {}:{}",
+                shared.adapter_luid[1],
+                shared.adapter_luid[0],
+                self.adapter_luid[1],
+                self.adapter_luid[0]
+            )));
+        }
+        let (fence, fence_handle) = match create_shared_fence(&raw_device) {
+            Ok(fence) => fence,
+            Err(reason) => {
+                close_handle(shared.handle);
+                shared_textures::remove_shared_texture(dynamic.id());
+                dynamic.remove();
+                return Err(RingError::Fence(reason));
+            }
+        };
+        let attach = shared_textures::attach_shared_fence(dynamic.id(), fence_handle);
+        close_handle(fence_handle);
+        if let Err(error) = attach {
+            close_handle(shared.handle);
+            shared_textures::remove_shared_texture(dynamic.id());
+            dynamic.remove();
+            return Err(RingError::Fence(format!(
+                "opening shared fence on D3D11 failed: {error:#}"
+            )));
+        }
+        let texture = match self.import_texture(shared.handle, width, height) {
+            Ok(texture) => texture,
+            Err(error) => {
+                shared_textures::remove_shared_texture(dynamic.id());
+                dynamic.remove();
+                return Err(RingError::Transport(error));
+            }
+        };
+        let target = match self.renderer.wrap_target(texture, width, height) {
+            Ok(target) => target,
+            Err(error) => {
+                shared_textures::remove_shared_texture(dynamic.id());
+                dynamic.remove();
+                return Err(RingError::Transport(format!(
+                    "wrapping shared texture as target failed: {error}"
+                )));
+            }
+        };
+        Ok(RingSlot {
+            dynamic,
+            target,
+            fence,
+            write_value: 0,
+        })
+    }
+
+    fn create_single(
+        &self,
+        size: Size<DevicePixels>,
+        width: u32,
+        height: u32,
+    ) -> Result<SharedTarget, String> {
         let dynamic = DynamicTexture::new_gpu(size)
             .map_err(|error| format!("dynamic texture allocation failed: {error:#}"))?;
         let shared = match shared_textures::create_shared_texture(dynamic.id(), size) {
@@ -318,10 +608,7 @@ impl SharedState {
             }
         };
         if shared.adapter_luid != self.adapter_luid {
-            // SAFETY: `shared.handle` is the live NT handle exported by
-            // `create_shared_texture` and has not been transferred; close it
-            // before dropping the registration and metadata.
-            let _ = unsafe { CloseHandle(HANDLE(shared.handle as *mut core::ffi::c_void)) };
+            close_handle(shared.handle);
             shared_textures::remove_shared_texture(dynamic.id());
             dynamic.remove();
             return Err(format!(
@@ -348,12 +635,7 @@ impl SharedState {
                 return Err(format!("wrapping shared texture as target failed: {error}"));
             }
         };
-        self.target = Some(SharedTarget { dynamic, target });
-        if let Some(error) = self.recorded_error() {
-            self.target = None;
-            return Err(error);
-        }
-        Ok(())
+        Ok(SharedTarget { dynamic, target })
     }
 
     /// Opens `handle` on the DX12 device, wraps the resource as a wgpu
@@ -391,9 +673,8 @@ impl SharedState {
         // whether or not opening succeeded.
         let _ = unsafe { CloseHandle(raw_handle) };
         open_result.map_err(|error| format!("opening shared NT handle failed: {error}"))?;
-        let resource = resource.ok_or_else(|| {
-            String::from("opening shared NT handle returned no D3D12 resource")
-        })?;
+        let resource = resource
+            .ok_or_else(|| String::from("opening shared NT handle returned no D3D12 resource"))?;
         let extent = wgpu::Extent3d {
             width,
             height,
@@ -443,6 +724,31 @@ impl SharedState {
     }
 }
 
+/// Creates a shared `ID3D12Fence` and exports its NT handle for D3D11.
+fn create_shared_fence(raw_device: &ID3D12Device) -> Result<(ID3D12Fence, isize), String> {
+    // SAFETY: `raw_device` is the live DX12 device backing this presenter; a
+    // shared fence with initial value 0 and `D3D12_FENCE_FLAG_SHARED` is valid
+    // for this adapter.
+    let fence: ID3D12Fence =
+        unsafe { raw_device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_SHARED) }
+            .map_err(|error| format!("creating shared D3D12 fence failed: {error}"))?;
+    // SAFETY: `fence` is a live ID3D12Fence (an ID3D12DeviceChild) on the
+    // same device; the only access value D3D12 accepts is GENERIC_ALL, the
+    // attributes pointer is null and the name is null for an unnamed handle.
+    // The returned handle is owned by this call and closed by the caller.
+    let handle =
+        unsafe { raw_device.CreateSharedHandle(&fence, None, GENERIC_ALL.0, PCWSTR::null()) }
+            .map_err(|error| format!("exporting shared D3D12 fence handle failed: {error}"))?;
+    Ok((fence, handle.0 as isize))
+}
+
+/// Closes an NT handle owned by this module.
+fn close_handle(handle: isize) {
+    // SAFETY: every caller passes a live NT handle exported by
+    // `CreateSharedHandle` (texture or fence) that has not been transferred.
+    let _ = unsafe { CloseHandle(HANDLE(handle as *mut core::ffi::c_void)) };
+}
+
 /// Reads the LUID of a wgpu adapter through the DX12 hal.
 fn adapter_luid_of(adapter: &wgpu::Adapter) -> Option<[u32; 2]> {
     // SAFETY: `adapter` is a live wgpu adapter; `as_hal` is a borrowed guard
@@ -484,7 +790,10 @@ mod tests {
                 assert_eq!(frame.rgba.len(), 48 * 32 * 4);
             }
             Presented::DynamicTexture(texture) => {
-                assert_eq!(texture.id().atlas_texture_id().kind, gpui_kit::AtlasTextureKind::Polychrome);
+                assert_eq!(
+                    texture.id().atlas_texture_id().kind,
+                    gpui_kit::AtlasTextureKind::Polychrome
+                );
             }
         }
         assert!(!presenter.describe().is_empty());
@@ -497,7 +806,7 @@ mod tests {
         assert_eq!(presenter.target(), PresentTarget::DynamicTexture);
         assert_eq!(
             presenter.describe(),
-            "GPU shared texture · zero-copy D3D11/D3D12 · ready"
+            "GPU shared texture · zero-copy D3D11/D3D12 · shared fence sync (two-texture ring) · ready"
         );
     }
 

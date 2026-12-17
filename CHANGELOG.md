@@ -9,10 +9,19 @@ All notable changes to lace-gpui are recorded here. The format follows
 ### Added
 
 - **Zero-copy 3D presentation** (`shared-texture` feature, Windows + gpui-fast):
-  the wgpu DX12 renderer draws into a texture shared with gpui-fast's D3D11
-  renderer, so frames skip the CPU readback. Falls back to readback, then CPU.
-  Needs the new `patches/gpui-fast-d3d11` `[patch.crates-io]` entry. The
-  workbench selects it with `--view3d-shared` or the 3D toolbar.
+  the wgpu DX12 renderer draws into a two-texture front/back ring of textures
+  shared with gpui-fast's D3D11 renderer, so frames skip the CPU readback and
+  GPUI never samples a texture D3D12 is writing. A shared `ID3D12Fence` (opened
+  on D3D11 as an `ID3D11Fence`; D3D11 queues a GPU `Wait` before sampling and a
+  `Signal` after the frame's draws) replaces the per-frame CPU `device.poll`
+  wait; the D3D12 side waits for D3D11's read-done signal before reusing a ring
+  slot. The D3D12 resource relies on documented simultaneous-access decay to
+  `COMMON` before D3D11 samples it. A CPU-wait single-buffer fallback is kept
+  only when the shared fence cannot be created, and `describe()` names the live
+  sync method. Falls back to readback, then CPU. Needs the updated
+  `patches/gpui-fast-d3d11` `[patch.crates-io]` entry. The workbench selects it
+  with `--view3d-shared` or the 3D toolbar; `LACE_VIZ_SHARED_DEBUG=1` enables
+  wgpu/D3D12 debug and validation flags.
 - **`crates/lace-viz`**, the pure visualization core, vendored from
   gpui-toolkit's ISC-licensed `gpui-mesh` and `gpui-scene3d` (see
   `crates/lace-viz/NOTICE.md`): mesh data model, orbit camera, transfer

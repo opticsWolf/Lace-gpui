@@ -513,6 +513,7 @@ impl D3D11Renderer {
     /// [`render_to_image`](Self::render_to_image) (which reads the target back
     /// instead), so the two cannot drift.
     pub(crate) fn render(&mut self, scene: &Scene, clear_color: [f32; 4]) -> Result<()> {
+        let _shared_frame = crate::fast::shared_textures::FrameGuard::begin();
         crate::fast::layers::raster::rasterize_tiles(self, scene)?;
         let depth_scale = quad_depth_scale(scene.quads.len());
         self.pre_draw(&clear_color, depth_scale)?;

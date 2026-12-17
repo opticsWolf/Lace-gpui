@@ -21,6 +21,7 @@ wgpu = ["dep:wgpu", "dep:pollster", "lace-viz/wgpu"]
 # `wgpu` and falls back to readback then CPU when sharing is unavailable.
 shared-texture = [
     "wgpu",
+    "dep:log",
     "dep:wgpu-hal",
     "dep:windows",
     "dep:gpui_renderer_d3d11",
@@ -35,6 +36,7 @@ image = { version = "0.25", default-features = false }
 # generation GPUI itself resolves (31.0.1), and a blocking executor to open it.
 wgpu = { version = "31", optional = true }
 pollster = { version = "0.4", optional = true }
+log = { version = "0.4", optional = true }
 
 # Transport 3 (Windows + gpui-fast only): raw DX12 entry points for importing
 # the shared NT handle, Win32 interop calls, and the patched D3D11 renderer
@@ -45,6 +47,7 @@ windows = { version = "0.62", default-features = false, optional = true, feature
     "Win32_Foundation",
     "Win32_Graphics_Direct3D12",
     "Win32_Graphics_Dxgi",
+    "Win32_Security",
 ] }
 gpui_renderer_d3d11 = { package = "gpui-fast-d3d11", version = "0.1.23", optional = true }
 
