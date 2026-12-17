@@ -170,9 +170,13 @@ fn scroll_pane(id: &'static str, style: &LaceStyle) -> Stateful<Div> {
 }
 
 /// Like [`scroll_pane`], plus a LaceStyle scrollbar overlaid on the right
-/// edge (always shown while the content overflows).
-fn scroll_pane_bar(id: &'static str, style: &LaceStyle) -> lw::ScrollArea {
-    lw::ScrollArea::with(id, pane(style)).scrollbars(lw::ScrollbarVisibility::Always)
+/// edge; `bar` sets when it shows (always, on hover, only while scrolling).
+fn scroll_pane_bar(
+    id: &'static str,
+    style: &LaceStyle,
+    bar: lw::ScrollbarVisibility,
+) -> lw::ScrollArea {
+    lw::ScrollArea::with(id, pane(style)).scrollbars(bar)
 }
 
 /// A pane's body that fills its panel without scrolling.
@@ -1980,7 +1984,7 @@ impl Render for Graphs {
                 .child(title)
                 .child(div().flex_1().min_h_0().child(chart))
         };
-        scroll_pane_bar("graphs-scroll", &style)
+        scroll_pane_bar("graphs-scroll", &style, lw::ScrollbarVisibility::Scrolling)
             .child(
                 row()
                     .child(
@@ -2710,7 +2714,7 @@ impl Render for Charts {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = cx.lace().clone();
         let hint_color = muted(&style);
-        let mut pane = scroll_pane_bar("charts-scroll", &style);
+        let mut pane = scroll_pane_bar("charts-scroll", &style, lw::ScrollbarVisibility::Always);
         for (title, view) in &self.charts {
             let hint = chart_hint(view.read(cx).model());
             pane = pane.child(

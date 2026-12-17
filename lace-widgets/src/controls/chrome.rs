@@ -347,7 +347,7 @@ impl BarUi {
 }
 
 /// Track thickness of a scrollbar, px (constant; the handle grows inside it).
-const TRACK_THICKNESS: f32 = 6.0;
+const TRACK_THICKNESS: f32 = 8.0;
 
 type Scroll = Rc<dyn Fn(f64, &mut Window, &mut App)>;
 

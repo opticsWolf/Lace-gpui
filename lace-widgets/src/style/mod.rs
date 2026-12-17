@@ -138,7 +138,7 @@ pub struct StatusColors {
 pub enum ScrollbarMode {
     /// 8 px, no step buttons.
     Thin,
-    /// 12 px reserved; a 4 px handle at rest that grows, with step arrows, on hover.
+    /// 14 px reserved; an 8 px track with a 4 px handle at rest that grows to 6 px on hover.
     #[default]
     Expanding,
 }
@@ -148,7 +148,7 @@ impl ScrollbarMode {
     pub fn extent(self) -> f32 {
         match self {
             Self::Thin => 8.0,
-            Self::Expanding => 12.0,
+            Self::Expanding => 14.0,
         }
     }
 }

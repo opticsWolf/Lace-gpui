@@ -23,13 +23,23 @@ pub enum ScrollbarVisibility {
     Always,
     /// Only while the pointer is over the area (or a bar is dragged).
     Hover,
+    /// Only while scrolling, fading out [`SCROLLING_LINGER_MS`] after the
+    /// last movement (or while the pointer is on the bar).
+    Scrolling,
     /// Never: the area still scrolls with the wheel.
     Never,
 }
 
+/// How long a [`ScrollbarVisibility::Scrolling`] bar stays after the last
+/// scroll movement, ms.
+pub const SCROLLING_LINGER_MS: u64 = 900;
+
 #[derive(Clone, Copy, Default)]
 struct AreaUi {
     hovered: bool,
+    on_bar: bool,
+    last_offset: (f32, f32),
+    last_move: Option<std::time::Instant>,
 }
 
 /// A scroll container with overlaid LaceStyle scrollbars.
@@ -99,12 +109,45 @@ impl RenderOnce for ScrollArea {
         let show = match self.visibility {
             ScrollbarVisibility::Always => true,
             ScrollbarVisibility::Hover => ui.read(cx).hovered,
+            ScrollbarVisibility::Scrolling => {
+                let now = std::time::Instant::now();
+                let cur = (f32::from(offset.x), f32::from(offset.y));
+                let u = *ui.read(cx);
+                let moved = u.last_offset != cur;
+                if moved {
+                    ui.update(cx, |u, _| {
+                        u.last_offset = cur;
+                        u.last_move = Some(now);
+                    });
+                }
+                let recent = moved
+                    || u.last_move.is_some_and(|t| now.duration_since(t).as_millis() < u128::from(SCROLLING_LINGER_MS));
+                if moved {
+                    // Re-render once the linger time is up so the bar hides.
+                    let entity = window.current_view();
+                    let delay = std::time::Duration::from_millis(SCROLLING_LINGER_MS + 20);
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(delay).await;
+                        cx.update(|cx| cx.notify(entity));
+                    })
+                    .detach();
+                }
+                recent || u.on_bar
+            }
             ScrollbarVisibility::Never => false,
         };
         let show_v = show && vertical && f32::from(max.y) > 0.5;
         let show_h = show && horizontal && f32::from(max.x) > 0.5;
 
-        let mut content = self.content.id(child_id(&self.id, "content")).size_full().track_scroll(&handle);
+        // Keep the content clear of the vertical bar's lane (whether or not
+        // it is showing right now, so nothing reflows when it appears).
+        let reserve = vertical && self.visibility != ScrollbarVisibility::Never;
+        let mut content = self
+            .content
+            .when(reserve, |d| d.pr(px(extent + 4.0)))
+            .id(child_id(&self.id, "content"))
+            .size_full()
+            .track_scroll(&handle);
         content = match (vertical, horizontal) {
             (true, true) => content.overflow_scroll(),
             (true, false) => content.overflow_y_scroll(),
@@ -115,6 +158,14 @@ impl RenderOnce for ScrollArea {
         let vbar = show_v.then(|| {
             let h = handle.clone();
             div()
+                .id(child_id(&self.id, "vlane"))
+                .on_hover({
+                    let ui = ui.clone();
+                    move |over, window, cx| {
+                        ui.update(cx, |u, _| u.on_bar = *over);
+                        window.refresh();
+                    }
+                })
                 .absolute()
                 .top_0()
                 .right_0()
@@ -137,6 +188,14 @@ impl RenderOnce for ScrollArea {
         let hbar = show_h.then(|| {
             let h = handle.clone();
             div()
+                .id(child_id(&self.id, "hlane"))
+                .on_hover({
+                    let ui = ui.clone();
+                    move |over, window, cx| {
+                        ui.update(cx, |u, _| u.on_bar = *over);
+                        window.refresh();
+                    }
+                })
                 .absolute()
                 .left_0()
                 .bottom_0()
