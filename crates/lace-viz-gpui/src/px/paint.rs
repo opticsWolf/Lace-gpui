@@ -11,9 +11,9 @@ use gpui_kit::{
 
 use super::{
     AnnotationKind, AreaModel, BarModel, BoxModel, ChartModel, ChartView, ColorbarLayout,
-    ContourModel, FacetModel, FrameLayout, HeatmapModel, HistogramModel, IsolineModel, LineLayout,
-    LineModel, PieModel, PolarModel, PxStyle, Rect, RidgelineModel, ScatterModel, Tooltip,
-    TreemapModel, ViolinModel, apply_viewport, hex_hsla,
+    ContourModel, DensityContourModel, FacetModel, FrameLayout, HeatmapModel, HexbinModel,
+    HistogramModel, IsolineModel, LineLayout, LineModel, PieModel, PolarModel, PxStyle, Rect,
+    RidgelineModel, ScatterModel, Tooltip, TreemapModel, ViolinModel, apply_viewport, hex_hsla,
 };
 use lace_viz::px::{Rgb, layout_facets};
 
@@ -762,8 +762,84 @@ fn paint_model(
         ChartModel::Violin(model) => paint_violin(model, painter, canvas, hover),
         ChartModel::Ridgeline(model) => paint_ridgeline(model, painter, canvas, hover),
         ChartModel::Polar(model) => paint_polar(model, painter, canvas, hover),
+        ChartModel::Hexbin(model) => paint_hexbin(model, painter, canvas, hover),
+        ChartModel::DensityContour(model) => {
+            paint_density_contour(model, painter, canvas, hover)
+        }
         ChartModel::Mesh(_) | ChartModel::Surface3D(_) => None,
     }
+}
+
+fn paint_hexbin(
+    model: &HexbinModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    painter.grid(&layout.frame, model.options.show_grid);
+    let border = resolve_color(Some(0xffffff), 0, painter.style, 0.85);
+    for cell in &layout.cells {
+        painter.fill_polygon(&cell.polygon, rgb_hsla(cell.color, model.options.opacity));
+        painter.polyline(&cell.polygon, border, 0.8, true);
+    }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    painter.chrome(
+        &layout.frame,
+        layout.colorbar.as_ref(),
+        &[],
+        model.options.title.as_deref(),
+        model.options.x_label.as_deref(),
+        model.options.y_label.as_deref(),
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
+}
+
+fn paint_density_contour(
+    model: &DensityContourModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    painter.clip = layout.frame.plot;
+    painter.grid(&layout.frame, model.options.show_grid);
+    for band in &layout.bands {
+        let color = rgb_hsla(band.color, model.options.opacity);
+        for ring in &band.rings {
+            painter.fill_polygon(ring, color);
+        }
+        let mut edge = rgb_hsla(band.color, 0.55);
+        edge.a *= 0.55;
+        for ring in &band.rings {
+            painter.polyline(ring, edge, 0.75, true);
+        }
+    }
+    for path in &layout.paths {
+        let color = rgb_hsla(path.color, model.options.opacity.max(0.85));
+        for ring in &path.rings {
+            painter.polyline(ring, color, 1.6, path.closed);
+        }
+    }
+    if model.show_points {
+        let color = hex_hsla(layout.point_color, 0.75);
+        for point in &layout.points {
+            painter.circle(*point, layout.point_radius, color);
+        }
+    }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+    painter.chrome(
+        &layout.frame,
+        layout.colorbar.as_ref(),
+        &[],
+        model.options.title.as_deref(),
+        model.options.x_label.as_deref(),
+        model.options.y_label.as_deref(),
+    );
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y));
+    Some((tooltip, layout.frame.plot))
 }
 
 fn paint_violin(

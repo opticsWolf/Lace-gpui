@@ -16,11 +16,12 @@ use std::path::{Path, PathBuf};
 
 use image::{ImageFormat, RgbaImage};
 use lace_viz::px::{
-    AreaModel, BarModel, BoxModel, ChartAnnotation, ColorScale, ContourModel, FrameLayout,
-    HeatmapModel, HistogramModel, IsolineModel, LineModel, PieModel, PolarModel, Rect,
-    RidgelineModel, ScaleType, ScatterModel, TreemapModel, TreemapNode, ViolinModel, area, bar,
-    boxplot, contour, histogram, heatmap, isoline, layout_facets, line, mesh_plot, pie, radar,
-    ridgeline, scatter, surface3d, treemap, violin,
+    AreaModel, BarModel, BoxModel, ChartAnnotation, ColorScale, ContourModel,
+    DensityContourModel, FrameLayout, HeatmapModel, HexbinModel, HistogramModel, IsolineModel,
+    LineModel, PieModel, PolarModel, Rect, RidgelineModel, ScaleType, ScatterModel, TreemapModel,
+    TreemapNode, ViolinModel, area, bar, boxplot, contour, density_contour, hexbin, histogram,
+    heatmap, isoline, layout_facets, line, mesh_plot, pie, radar, ridgeline, scatter, surface3d,
+    treemap, violin,
 };
 use lace_viz::scene3d::render as render_scene;
 
@@ -40,6 +41,8 @@ enum GoldenChart {
     Violin(ViolinModel),
     Ridgeline(RidgelineModel),
     Polar(PolarModel),
+    Hexbin(HexbinModel),
+    DensityContour(DensityContourModel),
 }
 
 struct GoldenFacet {
@@ -560,6 +563,45 @@ fn render_chart_model(model: &GoldenChart) -> Vec<u8> {
                 }
             }
         }
+        GoldenChart::Hexbin(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            draw_frame(&mut canvas, &layout.frame, m.options.show_grid);
+            for cell in &layout.cells {
+                let color = rgb_color(cell.color, m.options.opacity);
+                canvas.fill_polygon(&cell.polygon, color);
+                canvas.polyline(
+                    &cell.polygon,
+                    [245, 245, 245, 210],
+                    0.9,
+                    true,
+                );
+            }
+            draw_colorbar(&mut canvas, layout.colorbar.as_ref());
+        }
+        GoldenChart::DensityContour(m) => {
+            let layout = m.layout(WIDTH as f32, HEIGHT as f32).unwrap();
+            draw_frame(&mut canvas, &layout.frame, m.options.show_grid);
+            for band in &layout.bands {
+                let color = rgb_color(band.color, m.options.opacity);
+                for ring in &band.rings {
+                    canvas.fill_polygon(ring, color);
+                    canvas.polyline(ring, [40, 44, 52, 140], 0.75, true);
+                }
+            }
+            for path in &layout.paths {
+                let color = rgb_color(path.color, m.options.opacity.max(0.85));
+                for ring in &path.rings {
+                    canvas.polyline(ring, color, 1.6, path.closed);
+                }
+            }
+            if m.show_points {
+                let color = theme_color(layout.point_color, 0.75);
+                for point in &layout.points {
+                    canvas.circle(*point, layout.point_radius, color);
+                }
+            }
+            draw_colorbar(&mut canvas, layout.colorbar.as_ref());
+        }
     }
     canvas.rgba()
 }
@@ -982,6 +1024,51 @@ fn golden_polar_radar() {
     .resolve()
     .unwrap();
     assert_golden("polar_radar", render_chart_model(&GoldenChart::Polar(model)));
+}
+
+#[test]
+fn golden_hexbin() {
+    let data: Vec<(f64, f64)> = (0..160)
+        .map(|index| {
+            let t = f64::from(index) / 159.0;
+            (
+                t * 4.0 + 0.4 * (t * 13.0).sin(),
+                (t * 9.0).cos() + 0.35 * (t * 17.0).sin(),
+            )
+        })
+        .collect();
+    let x: Vec<f64> = data.iter().map(|point| point.0).collect();
+    let y: Vec<f64> = data.iter().map(|point| point.1).collect();
+    let model = hexbin(&x, &y)
+        .radius(17.0)
+        .color_scale(ColorScale::Viridis)
+        .resolve()
+        .unwrap();
+    assert_golden("hexbin", render_chart_model(&GoldenChart::Hexbin(model)));
+}
+
+#[test]
+fn golden_density_contour() {
+    let mut x = Vec::new();
+    let mut y = Vec::new();
+    for index in 0..130 {
+        let t = f64::from(index) / 129.0;
+        let angle = t * 7.0;
+        let radius = 0.4 + 0.5 * t;
+        x.push(radius * angle.cos() + 0.1 * (t * 19.0).sin());
+        y.push(radius * angle.sin() + 0.1 * (t * 13.0).cos());
+    }
+    let model = density_contour(&x, &y)
+        .grid_size(40, 40)
+        .thresholds(7)
+        .show_points(true)
+        .color_scale(ColorScale::Inferno)
+        .resolve()
+        .unwrap();
+    assert_golden(
+        "density_contour",
+        render_chart_model(&GoldenChart::DensityContour(model)),
+    );
 }
 
 #[test]

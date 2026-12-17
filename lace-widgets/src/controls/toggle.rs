@@ -29,10 +29,9 @@ pub fn nth_id(id: &ElementId, part: &str, i: usize) -> ElementId {
 pub const SWITCH_W: f32 = 36.0;
 /// Track height of a switch, px.
 pub const SWITCH_H: f32 = 20.0;
-/// Knob diameter, px. Track, knob, inset and travel are all multiples of
-/// 4px, so they stay whole device pixels at 100%, 125% and 150% scale and
-/// the knob cannot snap to one side.
-const KNOB: f32 = 12.0;
+/// Knob diameter, px. Track and knob differ by an even amount, so the inset
+/// is the same on every side and the knob stays centred in the track.
+const KNOB: f32 = 14.0;
 /// Gap between the knob and the track's outer edge, px (border included).
 const KNOB_INSET: f32 = (SWITCH_H - KNOB) / 2.0;
 /// Time the knob takes to slide across, ms.

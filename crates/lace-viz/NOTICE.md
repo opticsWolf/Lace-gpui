@@ -33,6 +33,7 @@ crates/lace-viz/src/d3/scale/        <- crates/gpui-d3rs/src/scale/  (linear, lo
                                                                        ticks and Scale trait)
 crates/lace-viz/src/d3/time/         <- crates/gpui-d3rs/src/time/
 crates/lace-viz/src/d3/contour/      <- crates/gpui-d3rs/src/contour/
+crates/lace-viz/src/d3/hexbin.rs     <- crates/gpui-d3rs/src/hexbin/mod.rs
 crates/lace-viz/src/d3/contour/point.rs
                                     <- crates/gpui-d3rs/src/shape/path/point.rs (Point)
 crates/lace-viz/src/d3/decimate/     <- crates/gpui-px/src/lib/decimation.rs and
@@ -50,7 +51,8 @@ crates/lace-viz/src/px/              <- crates/gpui-px/src/ (color_scale.rs,
                                         surface/facet layout,
                                         express/distributions.rs violin and
                                         ridgeline, express/polar_geo.rs
-                                        polar/radar,
+                                        polar/radar, express/spatial2d.rs
+                                        hexbin/density_contour,
                                         express/common.rs palette helpers,
                                         lib/annotations.rs, and
                                         interaction/{chart_interaction.rs,

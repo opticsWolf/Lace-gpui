@@ -48,8 +48,10 @@ pub use charts::{
     AreaChart, AreaLayout, AreaLayer, AreaMode, AreaModel, BarChart, BarLayout, BarMode, BarModel,
     BarOrientation, BarRect, BarSeries, BoxLayout, BoxLayoutData, BoxModel, BoxPlotChart,
     BoxPlotOrientation, BoxStats, CommonOptions, ContourBandLayout, ContourChart, ContourLayout,
-    ContourModel, Curve, FacetCellLayout, FacetLayout, HeatmapCell, HeatmapChart, HeatmapLayout,
-    HeatmapModel, HistMode, HistNorm, HistogramBar, HistogramChart, HistogramLayout,
+    ContourModel, Curve, DensityContourBandLayout, DensityContourChart, DensityContourLayout,
+    DensityContourModel, DensityContourPathLayout, FacetCellLayout, FacetLayout, HeatmapCell,
+    HeatmapChart, HeatmapLayout, HeatmapModel, HexbinAggregation, HexbinCellLayout, HexbinChart,
+    HexbinLayout, HexbinModel, HistMode, HistNorm, HistogramBar, HistogramChart, HistogramLayout,
     HistogramModel, IsolineChart, IsolineLayout, IsolineModel, IsolinePathLayout, LineChart,
     LineLayout, LineModel, LineSeriesData, LineSeriesLayout, MeshLayout, MeshModel, MeshPlotChart,
     PieChart, PieLayout, PieModel, PieSliceLayout, PolarAxisLabel, PolarChart, PolarLayout,
@@ -60,9 +62,11 @@ pub use charts::{
     TreemapNode, ViolinChart, ViolinLayout, ViolinLayoutEntry, ViolinModel, ViolinSide,
 };
 pub use charts::{
-    area, bar, boxplot, contour, donut, heatmap, histogram, isoline, layout_facets, line, line_xy,
-    mesh_plot, pie, polar, radar, ridgeline, scatter, surface3d, treemap, violin,
+    area, bar, boxplot, contour, density_contour, donut, heatmap, hexbin, histogram, isoline,
+    layout_facets, line, line_xy, mesh_plot, pie, polar, radar, ridgeline, scatter, surface3d,
+    treemap, violin,
 };
+pub use crate::d3::contour::KernelType;
 pub use annotations::{
     AnnotationKind, AnnotationLayout, ChartAnnotation, ChartAnnotationShape, ChartAnnotationTarget,
 };

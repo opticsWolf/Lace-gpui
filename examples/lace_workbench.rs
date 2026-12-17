@@ -2418,6 +2418,46 @@ impl Charts {
             .build(cx)
             .expect("ridgeline demo data is valid");
 
+        let hexbin_data: Vec<(f64, f64)> = (0..180)
+            .map(|index| {
+                let t = f64::from(index) / 179.0;
+                (
+                    t * 4.0 + 0.4 * (t * 13.0).sin(),
+                    (t * 9.0).cos() + 0.35 * (t * 17.0).sin(),
+                )
+            })
+            .collect();
+        let hexbin_x: Vec<f64> = hexbin_data.iter().map(|point| point.0).collect();
+        let hexbin_y: Vec<f64> = hexbin_data.iter().map(|point| point.1).collect();
+        let hexbin_chart = chart_px::hexbin(&hexbin_x, &hexbin_y)
+            .radius(17.0)
+            .color_scale(chart_px::ColorScale::Viridis)
+            .title("Hexbin · 2D hexagonal density")
+            .build(cx)
+            .expect("hexbin demo data is valid");
+
+        let density_data: Vec<(f64, f64)> = (0..140)
+            .map(|index| {
+                let t = f64::from(index) / 139.0;
+                let angle = t * 7.0;
+                let radius = 0.4 + 0.5 * t;
+                (
+                    radius * angle.cos() + 0.1 * (t * 19.0).sin(),
+                    radius * angle.sin() + 0.1 * (t * 13.0).cos(),
+                )
+            })
+            .collect();
+        let density_x: Vec<f64> = density_data.iter().map(|point| point.0).collect();
+        let density_y: Vec<f64> = density_data.iter().map(|point| point.1).collect();
+        let density_chart = chart_px::density_contour(&density_x, &density_y)
+            .grid_size(40, 40)
+            .thresholds(7)
+            .show_points(true)
+            .color_scale(chart_px::ColorScale::Inferno)
+            .title("Density contour · 2D KDE")
+            .build(cx)
+            .expect("density contour demo data is valid");
+
         let radar_chart = chart_px::radar(
             &["Bass", "Low mid", "Mid", "High mid", "Treble"],
             &[0.9, 0.75, 0.6, 0.72, 0.85],
@@ -2449,6 +2489,8 @@ impl Charts {
                 ("Violin · KDE silhouettes + quartile boxes".to_string(), violin_chart),
                 ("Ridgeline · overlapping density rows".to_string(), ridgeline_chart),
                 ("Radar · multi-axis polar chart".to_string(), radar_chart),
+                ("Hexbin · hexagonal 2D density".to_string(), hexbin_chart),
+                ("Density contour · 2D KDE bands".to_string(), density_chart),
             ],
         }
     }

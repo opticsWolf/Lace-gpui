@@ -967,6 +967,14 @@ return `Result<impl IntoElement, ChartError>`; data can be replaced through
   painting, hover tooltips and workbench cards. Violin and ridgeline join the
   shared pan/zoom interaction via their domains; polar/radar are static with
   point tooltips.
+- **Express spatial 2D (2026-12-17):** vendored `d3::hexbin` (upstream D3
+  hexbin algorithm and checked API, 11 unit tests); `hexbin` builder/layout
+  supports radius, count/sum/mean aggregation, weights, Viridis-style colour
+  scale, colorbar, hover hit-testing and shared pan/zoom. `density_contour`
+  reuses the vendored `d3::contour::DensityEstimator` and
+  `ContourGenerator`, with filled bands or stroked levels, optional points,
+  colorbar, tooltips and pan/zoom. Both have GPUI painting, workbench cards
+  and golden images.
 - Workbench: the **Charts** pane now shows 15 cards — line, log line with
   legend/points, scatter with size+colour mapping and annotation, bar, area,
   histogram, heatmap, box, donut, contour, isoline, treemap, mesh torus,
@@ -974,9 +982,9 @@ return `Result<impl IntoElement, ChartError>`; data can be replaced through
   interaction hints in their titles.
 
 **Not ported / skipped.** The extra upstream `express` families that need
-unvendored `hexbin`/`delaunay`/hierarchy/flow/geo helpers (hexbin,
-density_contour, voronoi, sankey, chord, network, sunburst, icicle, pack,
-tree/dendrogram, choropleth/scatter_geo, line3d/scatter3d/surface_isometric),
+unvendored `delaunay`/hierarchy/flow/geo helpers (voronoi, sankey, chord,
+network, sunburst, icicle, pack, tree/dendrogram, choropleth/scatter_geo,
+line3d/scatter3d/surface_isometric),
 upstream `mesh_plot` GPU picking/field reduction/contour export, pie
 rounded-corner geometry, SVG/static export,
 accessibility/capability/visual-regression manifests, bar error bars,

@@ -6,8 +6,10 @@ mod bar;
 mod boxplot;
 mod common;
 mod contour;
+mod density_contour;
 mod facet;
 mod heatmap;
+mod hexbin;
 mod histogram;
 mod line;
 mod mesh3d;
@@ -32,9 +34,16 @@ pub use contour::{
     ContourBandLayout, ContourChart, ContourLayout, ContourModel, IsolineChart, IsolineLayout,
     IsolineModel, IsolinePathLayout, contour, isoline,
 };
+pub use density_contour::{
+    DensityContourBandLayout, DensityContourChart, DensityContourLayout,
+    DensityContourModel, DensityContourPathLayout, density_contour,
+};
 pub use facet::{FacetCellLayout, FacetLayout, layout_facets};
 pub use heatmap::{
     HeatmapCell, HeatmapChart, HeatmapLayout, HeatmapModel, heatmap,
+};
+pub use hexbin::{
+    HexbinAggregation, HexbinCellLayout, HexbinChart, HexbinLayout, HexbinModel, hexbin,
 };
 pub use histogram::{
     HistMode, HistNorm, HistogramBar, HistogramChart, HistogramLayout, HistogramModel,

@@ -140,6 +140,10 @@ pub enum ChartModel {
     Ridgeline(RidgelineModel),
     /// Polar or radar chart.
     Polar(PolarModel),
+    /// Hexagonal binning chart.
+    Hexbin(HexbinModel),
+    /// 2D KDE density contour chart.
+    DensityContour(DensityContourModel),
 }
 
 impl ChartModel {
@@ -162,6 +166,8 @@ impl ChartModel {
             Self::Violin(model) => model.options.size,
             Self::Ridgeline(model) => model.options.size,
             Self::Polar(model) => model.options.size,
+            Self::Hexbin(model) => model.options.size,
+            Self::DensityContour(model) => model.options.size,
         }
     }
 
@@ -184,6 +190,8 @@ impl ChartModel {
             Self::Violin(model) => Some(&model.options),
             Self::Ridgeline(model) => Some(&model.options),
             Self::Polar(model) => Some(&model.options),
+            Self::Hexbin(model) => Some(&model.options),
+            Self::DensityContour(model) => Some(&model.options),
         }
     }
 }
@@ -288,6 +296,18 @@ fn model_domains(model: &ChartModel) -> Option<DomainInfo> {
             x_scale: ScaleType::Linear,
             y_scale: ScaleType::Linear,
         }),
+        ChartModel::Hexbin(m) => Some(DomainInfo {
+            x: m.x_domain,
+            y: m.y_domain,
+            x_scale: ScaleType::Linear,
+            y_scale: ScaleType::Linear,
+        }),
+        ChartModel::DensityContour(m) => Some(DomainInfo {
+            x: m.x_domain,
+            y: m.y_domain,
+            x_scale: ScaleType::Linear,
+            y_scale: ScaleType::Linear,
+        }),
     }
 }
 
@@ -343,6 +363,8 @@ pub(crate) fn apply_viewport(model: &ChartModel, x: [f64; 2], y: [f64; 2]) -> Ch
         ChartModel::Isoline(m) => ChartModel::Isoline(m.with_viewport(x, y)),
         ChartModel::Violin(m) => ChartModel::Violin(m.with_viewport(x, y)),
         ChartModel::Ridgeline(m) => ChartModel::Ridgeline(m.with_viewport(x, y)),
+        ChartModel::Hexbin(m) => ChartModel::Hexbin(m.with_viewport(x, y)),
+        ChartModel::DensityContour(m) => ChartModel::DensityContour(m.with_viewport(x, y)),
         other => other.clone(),
     }
 }
@@ -458,6 +480,18 @@ impl BuildChart for RidgelineChart {
 impl BuildChart for PolarChart {
     fn into_chart_model(self) -> Result<ChartModel, ChartError> {
         Ok(ChartModel::Polar(self.resolve()?))
+    }
+}
+
+impl BuildChart for HexbinChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::Hexbin(self.resolve()?))
+    }
+}
+
+impl BuildChart for DensityContourChart {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::DensityContour(self.resolve()?))
     }
 }
 
