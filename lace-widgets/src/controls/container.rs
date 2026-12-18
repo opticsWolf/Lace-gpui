@@ -518,12 +518,14 @@ pub fn item_row_div(style: &LaceStyle, s: State) -> Div {
 }
 
 pub(super) fn popup_shadow(style: &LaceStyle) -> Vec<BoxShadow> {
-    // Both looks share the overlay shadow; the modern look lifts popups a
-    // touch more (10% stronger).
-    let k = if style.modern_look { 1.1 } else { 1.0 };
+    if style.modern_look {
+        return style.shadows(lace_gpui::modern::Elevation::Overlay);
+    }
+    // The classic look takes the modern overlay shadow as its baseline,
+    // 10% fainter: a popup lifts off without a broad dark halo.
     lace_gpui::modern::box_shadows(lace_gpui::modern::Elevation::Overlay, style.is_light)
         .into_iter()
-        .map(|s| BoxShadow { color: gpui_kit::gpui::Hsla { a: (s.color.a * k).min(1.0), ..s.color }, ..s })
+        .map(|s| BoxShadow { color: s.color.opacity(0.9), ..s })
         .collect()
 }
 
