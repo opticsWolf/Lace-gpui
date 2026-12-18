@@ -99,11 +99,14 @@ pub fn tab_div(style: &LaceStyle, s: State, pos: TabPosition) -> Div {
 }
 
 /// A pill tab: all four corners rounded, a filled active pill, transparent
-/// inactive pills until hovered, and a raised modern shadow when enabled.
+/// inactive pills until hovered, an outline in the theme's tab-line colour
+/// (the active accent line when selected), and a raised modern shadow when
+/// enabled.
 fn pill_tab_div(style: &LaceStyle, s: State, pos: TabPosition) -> Div {
     let t = rules::tab_pill(style, s);
     let height = px(style.control_height + 4.0);
     let r = pill_corner(style.pill_radius.unwrap_or(style.control_radius), height);
+    let line = t.underline.unwrap_or_else(|| rules::frame_line(style, s));
     let active_shadow = if style.modern_look && s.selected {
         style.shadows(lace_gpui::modern::Elevation::Raised)
     } else {
@@ -125,6 +128,8 @@ fn pill_tab_div(style: &LaceStyle, s: State, pos: TabPosition) -> Div {
         .text_size(px(style.font_size))
         .text_color(hsla(t.text))
         .rounded(r)
+        .border(px(TAB_UNDERLINE))
+        .border_color(hsla(line))
         .when_some(t.fill, |d, f| d.bg(hsla(f)))
         .when(!active_shadow.is_empty(), |d| d.shadow(active_shadow.clone()))
         .when(!hover_shadow.is_empty(), |d| d.shadow(hover_shadow.clone()));

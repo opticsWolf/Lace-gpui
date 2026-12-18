@@ -62,8 +62,6 @@ const GRIP: Pixels = px(8.);
 const INSET: Pixels = px(2.);
 /// The space a centred tab leaves between itself and its rail's edge.
 const RAIL_SLACK: Pixels = px(1.);
-/// How far a pill rail tab is inset from both edges of its rail.
-const PILL_RAIL_INSET: Pixels = px(4.);
 /// Gap between pill rail tabs.
 const PILL_GAP: Pixels = px(4.);
 /// Opacity share of the raised shadow a hovered pill rail tab casts.
@@ -347,7 +345,7 @@ pub struct SidebarStyle {
     pub title_text: Hsla,
     /// The title bar's height. Lace's `SIDEPANEL.height`.
     pub title_height: Pixels,
-    /// Draw each rail tab as a separate rounded pill inset from the rail.
+    /// Draw each rail tab as a separate rounded pill at the regular tab size.
     pub pill: bool,
     /// Pill corner radius override. `None` follows [`Self::tab_radius`]; a
     /// value at least half the pill's cross-axis size gives fully round ends.
@@ -388,10 +386,53 @@ impl Default for SidebarStyle {
 
 impl Global for SidebarStyle {}
 
+/// A pill rail tab's outline, sourced from the rail and dock tab tokens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PillOutline {
+    width: Pixels,
+    normal: Hsla,
+    hover: Hsla,
+    active: Hsla,
+}
+
 impl SidebarStyle {
     /// The style the running app installed, or the default.
     pub fn current(cx: &App) -> Self {
         cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+
+    /// The outline of a pill rail tab: the rail's tab-line width and colours,
+    /// falling back to the dock tab line tokens where the rail leaves its
+    /// resting outline transparent. The width uses the indicator thickness
+    /// for classic rails without an outline.
+    fn pill_outline(&self, edges: &crate::edge_tabs::TabEdgeStyle) -> PillOutline {
+        let width = if self.outline > px(0.) {
+            self.outline
+        } else {
+            self.indicator_width.max(px(0.))
+        };
+        let normal = if self.outline_normal.a > 0. {
+            self.outline_normal
+        } else if edges.outline_color.a > 0. {
+            edges.outline_color
+        } else {
+            gpui_kit::gpui::transparent_black()
+        };
+        let hover = if self.outline_hover.a > 0. {
+            self.outline_hover
+        } else if edges.outline_color.a > 0. {
+            edges.outline_color
+        } else {
+            normal
+        };
+        let active = if self.outline_active.a > 0. {
+            self.outline_active
+        } else if edges.outline_active.a > 0. {
+            edges.outline_active
+        } else {
+            self.indicator
+        };
+        PillOutline { width, normal, hover, active }
     }
 
     /// Install `style` for every sidebar in the app.
@@ -1482,6 +1523,17 @@ impl Sidebars {
             Vec::new()
         };
         let hover_shadows_for_style = hover_shadows.clone();
+        let pill_line = style.pill.then(|| style.pill_outline(&crate::edge_tabs::TabEdgeStyle::current(cx)));
+        let border_width = pill_line.map_or(style.outline, |line| line.width);
+        let border_color = if let Some(line) = pill_line {
+            if active { line.active } else { line.normal }
+        } else {
+            outline.unwrap_or(gpui_kit::gpui::transparent_black())
+        };
+        let hover_border = match pill_line {
+            Some(line) => Some(line.hover),
+            None => hover_outline.filter(|_| style.outline > px(0.)),
+        };
         let mut tab = div()
             .id(SharedString::from(format!("lace-sidebar-tab:{}", id.as_u64())))
             .relative()
@@ -1492,14 +1544,12 @@ impl Sidebars {
             .gap(px(8.))
             .when(active, |this| this.bg(style.tab_bg_active))
             .when(active && !active_shadows.is_empty(), |this| this.shadow(active_shadows.clone()))
-            .when(style.outline > px(0.), |this| {
-                this.border(style.outline)
-                    .border_color(outline.unwrap_or(gpui_kit::gpui::transparent_black()))
+            .when(border_width > px(0.), |this| {
+                this.border(border_width).border_color(border_color)
             })
             // GPUI allows a single hover style per element, so the hover fill,
             // outline and pill shadow are set in one call.
             .when(!active, |this| {
-                let hover_border = hover_outline.filter(|_| style.outline > px(0.));
                 let hover_shadow = hover_shadows_for_style.clone();
                 this.hover(move |s| {
                     let s = s.bg(linear_gradient(
@@ -1939,6 +1989,7 @@ impl Sidebars {
         } else {
             Vec::new()
         };
+        let pill_line = style.pill.then(|| style.pill_outline(&crate::edge_tabs::TabEdgeStyle::current(cx)));
         let mut tab = div()
             .id(SharedString::from(format!("lace-sidebar-missing:{index}")))
             .relative()
@@ -1949,6 +2000,12 @@ impl Sidebars {
             .gap(px(8.))
             .when(active, |this| this.bg(style.tab_bg_active))
             .when(active && !active_shadows.is_empty(), |this| this.shadow(active_shadows.clone()))
+            .when_some(pill_line, |this, line| {
+                let color = if active { line.active } else { line.normal };
+                this.when(line.width > px(0.), |this| {
+                    this.border(line.width).border_color(color)
+                })
+            })
             .child(label);
         tab = if edge.vertical() {
             tab.w(thickness).flex_col().py(px(11.))
@@ -2334,13 +2391,11 @@ fn indicator(edge: SideEdge, style: SidebarStyle) -> impl IntoElement {
     }
 }
 
-/// A sidebar tab's cross-axis size: the rail thickness minus its inset.
+/// A sidebar tab's cross-axis size: the rail thickness minus its inset. Pills
+/// keep the regular tab's thickness and padding; only their shape and styling
+/// change.
 fn rail_tab_thickness(style: SidebarStyle) -> Pixels {
-    if style.pill {
-        (style.rail - PILL_RAIL_INSET * 2.).max(px(0.))
-    } else {
-        style.rail - INSET
-    }
+    (style.rail - INSET).max(px(0.))
 }
 
 /// A pill sidebar tab's radius: the override if set, else the theme tab
@@ -2585,10 +2640,46 @@ mod tests {
         assert_eq!(pill_tab_radius(style, thickness), px(6.));
         style.pill = true;
         let thickness = rail_tab_thickness(style);
-        assert!(thickness < style.rail - INSET);
+        assert_eq!(thickness, style.rail - INSET);
         assert_eq!(pill_tab_radius(style, thickness), px(6.));
         style.pill_radius = Some(px(100.));
         assert_eq!(pill_tab_radius(style, thickness), thickness / 2.);
+    }
+
+    #[test]
+    fn pill_outline_uses_rail_and_tab_line_tokens() {
+        use crate::edge_tabs::TabEdgeStyle;
+        let mut style = SidebarStyle {
+            outline: px(2.),
+            outline_normal: gpui_kit::gpui::hsla(0.1, 0.2, 0.3, 1.),
+            outline_hover: gpui_kit::gpui::hsla(0.2, 0.3, 0.4, 0.5),
+            outline_active: gpui_kit::gpui::hsla(0.3, 0.4, 0.5, 1.),
+            ..SidebarStyle::default()
+        };
+        let edges = TabEdgeStyle {
+            outline: px(3.),
+            outline_color: gpui_kit::gpui::hsla(0.4, 0.1, 0.2, 1.),
+            outline_active: gpui_kit::gpui::hsla(0.5, 0.2, 0.3, 1.),
+            ..TabEdgeStyle::default()
+        };
+        let line = style.pill_outline(&edges);
+        assert_eq!(line.width, px(2.));
+        assert_eq!(line.normal, style.outline_normal);
+        assert_eq!(line.hover, style.outline_hover);
+        assert_eq!(line.active, style.outline_active);
+
+        // A transparent rail outline falls back to the dock tab line, and a
+        // classic rail with no outline takes the indicator thickness.
+        style.outline = px(0.);
+        style.indicator_width = px(1.5);
+        style.outline_normal = gpui_kit::gpui::transparent_black();
+        style.outline_hover = gpui_kit::gpui::transparent_black();
+        style.outline_active = gpui_kit::gpui::transparent_black();
+        let line = style.pill_outline(&edges);
+        assert_eq!(line.width, px(1.5));
+        assert_eq!(line.normal, edges.outline_color);
+        assert_eq!(line.active, edges.outline_active);
+        assert_eq!(line.hover, edges.outline_color);
     }
 
     #[test]

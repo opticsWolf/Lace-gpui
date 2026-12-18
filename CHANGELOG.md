@@ -17,11 +17,17 @@ All notable changes to lace-gpui are recorded here. The format follows
   `SidebarStyle::pill_radius`, `LaceStyle::pill_radius`), with values at
   least half the pill's height clamped to fully round ends. The toggle and
   radius live on the app appearance in `skin` (`set_pill_tabs`,
-  `set_pill_radius`) and on `LaceStyle` (`pill_tabs`, `pill_radius`). With
-  pill mode and the modern look both on, active pills cast a raised soft
-  shadow and hovered pills a lighter one, scaled by the global
-  `shadow_strength` / `shadow_blur` settings; the dock strip adds vertical
-  padding so the scroll row does not clip the shadow.
+  `set_pill_radius`) and on `LaceStyle` (`pill_tabs`, `pill_radius`). Pills
+  keep the theme's regular dock tab-bar height and sidebar rail tab
+  thickness and padding; only their shape and styling change. Each pill is
+  outlined in the theme's tab-line colour and thickness, with the active
+  pill using the theme's active-tab outline or indicator colour and regular
+  hover colours applying on hover, across dock tabs, edge tabs, sidebar
+  rail buttons and lace-widgets tabs. With pill mode and the modern look
+  both on, active pills cast a raised soft shadow and hovered pills a
+  lighter one, scaled by the global `shadow_strength` / `shadow_blur`
+  settings; the scroll row extends vertically so the dock pill shadow is
+  not clipped while the strip itself keeps its height.
 - The workbench gained a "Pill tabs" switch beside "Modern look" and a pill
   radius control in the Appearance panel.
 - Theme Studio gained `app.pill_tabs` and optional `app.pill_radius` (null

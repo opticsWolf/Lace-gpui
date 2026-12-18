@@ -182,7 +182,7 @@ settings! {
     AppModernLook => "app.modern_look",
         "Toggle Lace's optional modern look: slightly stronger text and border contrast, a touch more vibrant accents, a light sheen on raised controls and soft shadows and focus glows.";
     AppPillTabs => "app.pill_tabs",
-        "Draw dock tab bars, sidebar rail buttons and LaceStyle tab bars as separate rounded pills: inset with a small gap, the active tab filled and inactive tabs transparent until hovered. Independent of the modern look.";
+        "Draw dock tab bars, sidebar rail buttons and LaceStyle tab bars as separate rounded pills: the same tab-bar height and rail-tab size as normal, a small gap, the active tab filled and outlined in the active-tab colour, inactive pills outlined in the tab-line colour until hovered. Independent of the modern look.";
     AppPillRadius => "app.pill_radius",
         "Optional pill corner radius in px, 0–24; untick to follow the theme's own tab/control radius. Values at least half the pill height give fully round ends.";
     AppWidgetStyle => "app.widget_style",

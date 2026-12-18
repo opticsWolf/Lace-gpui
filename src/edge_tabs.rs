@@ -151,13 +151,39 @@ impl TabEdgeStyle {
         self.rule > px(0.)
     }
 
-    /// The strip's rendered height: the theme's tab-strip height, plus the
-    /// vertical padding pill mode adds for shadow room.
+    /// The strip's rendered height: the theme's tab-strip height. Pill mode
+    /// fits its pills inside the same height as the regular strip.
     pub fn bar_height(&self) -> Pixels {
-        if self.pill {
-            self.height + PILL_BAR_PAD * 2.
+        self.height
+    }
+
+    /// The outline thickness of a pill tab: the theme's tab-line width, or
+    /// the active-indicator thickness for themes without a tab outline.
+    pub(crate) fn pill_line_width(&self) -> Pixels {
+        if self.outline > px(0.) {
+            self.outline
         } else {
-            self.height
+            self.indicator_width.max(px(0.))
+        }
+    }
+
+    /// A pill tab's outline colour: the theme's tab-line colour at rest, and
+    /// its active-tab outline or indicator colour when selected.
+    pub(crate) fn pill_line_color(&self, selected: bool, focused: bool, tab_bg: Hsla) -> Hsla {
+        if selected {
+            if self.outline > px(0.) {
+                self.active_outline(focused, tab_bg).unwrap_or(transparent_black())
+            } else if self.indicator != TabIndicator::None {
+                self.indicator_for(focused, tab_bg)
+            } else if self.outline_active.a > 0. {
+                self.outline_active
+            } else {
+                self.indicator_for(focused, tab_bg)
+            }
+        } else if self.outline_color.a > 0. {
+            self.outline_color
+        } else {
+            transparent_black()
         }
     }
 
@@ -233,12 +259,9 @@ const TAB_TAIL: Pixels = px(5.);
 const TAB_SPACING: Pixels = px(3.);
 /// Gap between pill tabs.
 const PILL_GAP: Pixels = px(4.);
-/// Extra height the pill strip adds above and below the theme's title height,
-/// leaving room for the active pill's modern shadow inside the scroll row
-/// (which clips its children vertically).
-const PILL_BAR_PAD: Pixels = px(6.);
-/// How much shorter a pill is than the strip's title height.
-const PILL_HEIGHT_TRIM: Pixels = px(6.);
+/// How much shorter a pill is than the strip's title height, leaving room
+/// above and below for its outline and the top of its modern shadow.
+const PILL_HEIGHT_TRIM: Pixels = px(8.);
 /// Opacity share of the raised shadow a hovered pill casts.
 const PILL_HOVER_SHADOW: f32 = 0.45;
 
@@ -709,11 +732,13 @@ impl EdgeTabBar {
         let bar = edges.indicator_width.max(px(1.));
         let corner = opts.corner.max(px(0.));
         let pill = edges.pill;
-        // Pills are inset from the strip and need vertical room for a modern
-        // shadow; the scroll row clips its children, so the bar grows by
-        // `PILL_BAR_PAD` on each side around the shorter pill.
+        // Pills fit inside the theme's title height. The horizontal scroll
+        // row grows beyond the strip vertically (with a matching negative
+        // margin, so the pills stay centred) to leave the pill's modern
+        // shadow room without clipping it at the row's content mask.
         let bar_height = edges.bar_height();
         let pill_height = (edges.height - PILL_HEIGHT_TRIM).max(px(0.));
+        let pill_line = edges.pill_line_width();
         let pill_radius = pill_corner(edges.pill_radius.unwrap_or(edges.radius), pill_height);
         let controls_h = bar_height - rule;
         let is_light = !cx.theme().mode.is_dark();
@@ -727,6 +752,20 @@ impl EdgeTabBar {
             crate::skin::elevation_shadows(level, is_light, PILL_HOVER_SHADOW, cx)
         } else {
             Vec::new()
+        };
+        let shadow_room = if pill {
+            px(pill_shadows
+                .iter()
+                .chain(pill_hover_shadows.iter())
+                .map(|shadow| {
+                    f32::from(shadow.offset.y).abs()
+                        + f32::from(shadow.blur_radius)
+                        + f32::from(shadow.spread_radius).max(0.)
+                })
+                .fold(0.0f32, f32::max)
+                .max(0.0))
+        } else {
+            px(0.)
         };
         // A tab sitting in the frame's top-left corner follows its curve.
         let flush_left = !pill
@@ -744,7 +783,13 @@ impl EdgeTabBar {
         // title, then spacing, the 24px close box and 4/3·spacing after it
         // (spacing = a quarter of the font height). The close box here is
         // 18px, so its 3px a side go into the margins around it.
-        let border = if outlined && !pill { outline } else { px(0.) };
+        let border = if pill {
+            pill_line
+        } else if outlined {
+            outline
+        } else {
+            px(0.)
+        };
         let lead = TAB_LEAD - border;
         let close_box_pad = (px(24.) - TAB_CLOSE_BUTTON) / 2.;
         let tail = TAB_TAIL - border;
@@ -807,8 +852,12 @@ impl EdgeTabBar {
             let tab = if pill {
                 let hover_shadows = pill_hover_shadows.clone();
                 let active_shadows = pill_shadows.clone();
+                let line_color = edges.pill_line_color(selected, focused, tab_active_bg);
                 tab.h(pill_height)
                     .rounded(pill_radius)
+                    .when(pill_line > px(0.), |this| {
+                        this.border(pill_line).border_color(line_color)
+                    })
                     .map(|this| match selected {
                         true => {
                             let this = this.bg(tab_active_bg).text_color(fg_active);
@@ -1093,8 +1142,13 @@ impl EdgeTabBar {
                     .flex_row()
                     .flex_1()
                     .min_w_0()
-                    .h_full()
-                    .when(pill, |this| this.items_center().px(px(3.)))
+                    .when(!pill, |this| this.h_full())
+                    .when(pill, |this| {
+                        this.h(bar_height + shadow_room * 2.)
+                            .my(-shadow_room)
+                            .items_center()
+                            .px(px(3.))
+                    })
                     .when(!pill, |this| this.items_end())
                     // Under `below_title` the first tab's outline is the
                     // frame's side carried up, so it sits flush left.
@@ -1214,7 +1268,52 @@ mod tests {
         assert!(!edges.draws_tabs());
         edges.pill = true;
         assert!(edges.draws_tabs());
-        assert_eq!(edges.bar_height(), edges.height + super::PILL_BAR_PAD * 2.);
+        // Pill mode keeps the regular title-bar height.
+        assert_eq!(edges.bar_height(), edges.height);
+    }
+
+    #[test]
+    fn pill_outline_follows_tab_line_and_active_tokens() {
+        use super::TabEdgeStyle;
+        use crate::engine::TabIndicator;
+        use gpui_kit::gpui::{hsla, px, transparent_black};
+
+        let line = hsla(0.6, 0.2, 0.4, 0.8);
+        let active = hsla(0.7, 0.5, 0.6, 1.);
+        let bg = hsla(0.1, 0.1, 0.2, 1.);
+        let edges = TabEdgeStyle {
+            outline: px(2.),
+            outline_color: line,
+            outline_active: active,
+            indicator: TabIndicator::None,
+            ..TabEdgeStyle::default()
+        };
+        assert_eq!(edges.pill_line_width(), px(2.));
+        assert_eq!(edges.pill_line_color(false, true, bg), line);
+        assert_eq!(edges.pill_line_color(true, true, bg), active);
+
+        // A classic, unoutlined tab takes its line thickness and active
+        // colour from the indicator tokens.
+        let classic = TabEdgeStyle {
+            outline: px(0.),
+            outline_color: line,
+            outline_active: active,
+            indicator: TabIndicator::Bottom,
+            indicator_width: px(1.5),
+            indicator_color: active,
+            ..TabEdgeStyle::default()
+        };
+        assert_eq!(classic.pill_line_width(), px(1.5));
+        assert_eq!(classic.pill_line_color(false, true, bg), line);
+        assert_eq!(classic.pill_line_color(true, true, bg), active);
+
+        // A transparent inactive colour stays transparent, matching themes
+        // that outline the active tab alone.
+        let active_only = TabEdgeStyle {
+            outline_color: transparent_black(),
+            ..edges
+        };
+        assert_eq!(active_only.pill_line_color(false, true, bg), transparent_black());
     }
 
     #[test]

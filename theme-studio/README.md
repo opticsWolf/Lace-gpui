@@ -115,8 +115,10 @@ A studio file is one JSON object; see
   - `modern_look` (bool, default `false`) → `skin::set_modern_look`;
   - `pill_tabs` (bool, default `false`) → `skin::set_pill_tabs` and
     `LaceStyle::pill_tabs`: draws dock tab bars, sidebar rail buttons and
-    LaceStyle tab bars as separate rounded pills. Independent of
-    `modern_look`; with both on, active and hovered pills cast soft shadows;
+    LaceStyle tab bars as separate rounded pills in the regular bar height
+    and rail-tab size, outlined from the theme's tab-line tokens with the
+    active-tab colour highlighted. Independent of `modern_look`; with both
+    on, active and hovered pills cast soft shadows;
   - `pill_radius` (px number or `null`, default `null`) →
     `skin::set_pill_radius` and `LaceStyle::pill_radius`: overrides the
     theme's tab/control radius only in pill mode. `null` uses the theme

@@ -420,8 +420,8 @@ pub fn tab(style: &LaceStyle, s: State) -> Tab {
 }
 
 /// A pill tab in state `s`: the active pill is a filled capsule, inactive
-/// pills stay transparent until hovered, and the underline is omitted because
-/// the fill marks the selection.
+/// pills stay transparent until hovered, and the underline carries the
+/// active pill's highlight outline colour.
 pub fn tab_pill(style: &LaceStyle, s: State) -> Tab {
     let pal = style.pal(s);
     let window = pal.window;
@@ -437,8 +437,15 @@ pub fn tab_pill(style: &LaceStyle, s: State) -> Tab {
     } else {
         None
     };
+    let underline = s.selected.then(|| {
+        if s.enabled() {
+            p::legible(style, s, pal.accent, style.ui_ratio(), None)
+        } else {
+            p::mix(window, pal.accent, 0.4)
+        }
+    });
     let ring = (s.has_focus() && style.focus_width > 0.0).then(|| p::focus_ring(style, s));
-    Tab { fill, underline: None, text: pal.window_text, ring }
+    Tab { fill, underline, text: pal.window_text, ring }
 }
 
 /// A header section: fill, the bottom/separator line, and the sort arrow.
@@ -633,11 +640,13 @@ mod tests {
         for st in styles() {
             let active = tab_pill(&st, State::NORMAL.with_selected(true));
             assert!(active.fill.is_some(), "{}", st.name);
-            assert!(active.underline.is_none(), "{}", st.name);
+            assert!(active.underline.is_some(), "{}", st.name);
             let hovered = tab_pill(&st, State::hover().with_selected(true));
             assert_ne!(active.fill, hovered.fill, "{}", st.name);
+            assert_eq!(active.underline, hovered.underline, "{}", st.name);
             let resting = tab_pill(&st, State::NORMAL);
             assert!(resting.fill.is_none(), "{}", st.name);
+            assert!(resting.underline.is_none(), "{}", st.name);
             assert!(tab_pill(&st, State::hover()).fill.is_some(), "{}", st.name);
         }
     }
