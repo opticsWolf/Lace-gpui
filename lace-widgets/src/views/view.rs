@@ -1782,7 +1782,7 @@ impl ItemView {
         div().relative().w_full().h(px(style.control_height)).min_w_0().overflow_hidden().flex_none().flex()
             .id("header")
             .when(self.mode == Mode::Table, |d| d.role(Role::Row).aria_row_index(0))
-            .child(header_section(style, State::NORMAL, SharedString::default(), None).absolute().inset_0())
+            .child(header_section(style, State::NORMAL, SharedString::default(), None).absolute().inset_0().rounded_t(px((self.radius.unwrap_or(style.frame_radius) - 1.0).max(0.0))))
             .children(groups)
             .into_any_element()
     }
@@ -1882,7 +1882,10 @@ impl Render for ItemView {
             .h_full()
             .child(div().absolute().top_0().bottom_0().right_0().w(px(extent)).child(vbar));
 
-        let header = (self.header && self.mode != Mode::List).then(|| self.render_header(&style, window, cx));
+        let inner_r = (self.radius.unwrap_or(style.frame_radius) - 1.0).max(0.0);
+        let header = (self.header && self.mode != Mode::List)
+            .then(|| self.render_header(&style, window, cx))
+            .map(|h| div().w_full().flex_none().rounded_t(px(inner_r)).overflow_hidden().child(h));
         let measure = cx.entity().downgrade();
         let measure_style = style.clone();
         let body = div()
@@ -1993,8 +1996,6 @@ impl Render for ItemView {
             .border_1()
             .border_color(hsla(line.unwrap_or(pal.base)))
             .rounded(px(radius))
-            // Keeps rows, header and bars out of the rounded corners.
-            .p(px(style.frame_inset((radius - 1.0).max(0.0))))
             .on_key_down(cx.listener(Self::on_key))
             .children(header)
             .child(body)

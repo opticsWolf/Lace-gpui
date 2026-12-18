@@ -469,8 +469,13 @@ impl RenderOnce for Scrollbar {
                 let along = if vertical { h } else { w };
                 // The track keeps one thickness and the same inset on all
                 // four sides of the lane; only the handle inside it grows.
-                let track_t = TRACK_THICKNESS.min(thick_full - 2.0).max(1.0);
-                let m = ((thick_full - track_t) * 0.5).max(0.0);
+                // Work in whole device pixels so the track and the handle
+                // share one centreline at any scale factor.
+                let sf = window.scale_factor().max(0.01);
+                let snap = |v: f32| (v * sf).round() / sf;
+                let (x0, y0) = (snap(x0), snap(y0));
+                let track_t = snap(TRACK_THICKNESS.min(thick_full - 2.0).max(1.0));
+                let m = ((((thick_full - track_t) * 0.5).max(0.0)) * sf).floor() / sf;
                 let length = (along - 2.0 * m).max(0.0);
                 let handle_len = if max <= 0.0 {
                     length
@@ -492,8 +497,15 @@ impl RenderOnce for Scrollbar {
                 // evenly to both sides when hovered or dragged.
                 let active_t = (track_t - 2.0).max(1.0);
                 let rest_t = rest.min(active_t);
-                let thumb_width = rest_t + (active_t - rest_t) * grow;
-                let cross = (thick_full - thumb_width) * 0.5;
+                // Thumb width in device px with the same parity as the
+                // track, so the leftover splits into equal whole pixels.
+                let track_d = (track_t * sf).round();
+                let mut thumb_d = ((rest_t + (active_t - rest_t) * grow) * sf).round().clamp(1.0, track_d);
+                if (track_d - thumb_d) % 2.0 != 0.0 {
+                    thumb_d = if thumb_d + 1.0 <= track_d { thumb_d + 1.0 } else { thumb_d - 1.0 };
+                }
+                let thumb_width = thumb_d / sf;
+                let cross = m + (track_d - thumb_d) * 0.5 / sf;
                 let pad = 1.0_f32;
                 let thumb_length = handle_len - 2.0 * pad;
                 let start = m + pos + pad;
