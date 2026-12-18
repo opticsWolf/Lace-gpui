@@ -1876,20 +1876,28 @@ impl Render for ItemView {
         // Bars keep an extra half corner radius off the frame edge.
         let edge = (self.radius.unwrap_or(style.frame_radius) * 0.5).round();
         let lane_extra = if gutter > 0.0 { edge } else { 0.0 };
+        let has_hbar = hbar.is_some();
         let hbar = hbar.map(|bar| {
+            // Off the frame's left edge by `edge` too, unless pinned columns
+            // already hold it away.
+            let left = layout.left_width.max(edge);
+            let w = (layout.left_width + layout.center_width - left).max(0.0);
             div()
                 .relative()
                 .flex_none()
                 .h(px(gutter + lane_extra))
-                .child(div().absolute().left(px(layout.left_width)).w(px(layout.center_width))
+                .child(div().absolute().left(px(left)).w(px(w))
                     .bottom(px(edge)).h(px(extent)).child(bar))
         });
+        // Above a horizontal bar the vertical one runs down to its strip, so
+        // the corner gap matches the gaps along the frame.
+        let vbar_bottom = if has_hbar { 0.0 } else { edge };
         let vbar = div()
             .relative()
             .flex_none()
             .w(px(gutter + lane_extra))
             .h_full()
-            .child(div().absolute().top(px(edge)).bottom(px(edge)).right(px(edge)).w(px(extent)).child(vbar));
+            .child(div().absolute().top(px(edge)).bottom(px(vbar_bottom)).right(px(edge)).w(px(extent)).child(vbar));
 
         self.header_beside_lane = show_bars && self.needs_vbar();
         let header = (self.header && self.mode != Mode::List)
