@@ -1710,12 +1710,13 @@ impl Element for Scrollbar {
                         state.visibility_position,
                     );
                     let lane_bounds = state.bounds + translation;
+                    let scale = window.scale_factor();
                     // Lace patch: an 8 px track inset evenly inside its lane
                     // with round ends; the thumb keeps the same gap at its
                     // ends as on its sides.
                     let lane_w = if is_vertical { lane_bounds.size.width } else { lane_bounds.size.height };
                     let track_inset = ((lane_w - px(8.)) / 2.).max(px(0.));
-                    let painted_bounds = Bounds {
+                    let mut painted_bounds = Bounds {
                         origin: lane_bounds.origin + point(track_inset, track_inset),
                         size: size(
                             (lane_bounds.size.width - track_inset * 2.).max(px(0.)),
@@ -1742,14 +1743,35 @@ impl Element for Scrollbar {
                         let nlen = alen * k;
                         // Centre the thumb across the lane, so it grows from
                         // the middle on hover instead of from one edge.
+                        // Snapped to whole device pixels, the thumb's width
+                        // given the track's parity, so the side gaps are equal
+                        // at fractional scales (125%, 175%).
+                        let sf = scale.max(0.01);
+                        let lane_o = if is_vertical { lane_bounds.origin.x } else { lane_bounds.origin.y };
+                        let lane_d = (f32::from(lane_w) * sf).round();
+                        let track_d = (8. * sf).round().min(lane_d);
+                        let track_o_d = (f32::from(lane_o) * sf).round() + ((lane_d - track_d) / 2.).floor();
+                        let mut thumb_d = (f32::from(thick) * sf).round().clamp(1., track_d.max(1.));
+                        if (track_d - thumb_d) % 2. != 0. {
+                            thumb_d = if thumb_d + 1. <= track_d { thumb_d + 1. } else { thumb_d - 1. };
+                        }
+                        let thumb_o = px((track_o_d + (track_d - thumb_d) / 2.) / sf);
+                        let thumb_w = px(thumb_d / sf);
+                        let (tr_o, tr_w) = (px(track_o_d / sf), px(track_d / sf));
                         if is_vertical {
                             t.origin.y = n0;
                             t.size.height = nlen;
-                            t.origin.x = lane_bounds.origin.x + (lane_bounds.size.width - thick) / 2.;
+                            t.origin.x = thumb_o;
+                            t.size.width = thumb_w;
+                            painted_bounds.origin.x = tr_o;
+                            painted_bounds.size.width = tr_w;
                         } else {
                             t.origin.x = n0;
                             t.size.width = nlen;
-                            t.origin.y = lane_bounds.origin.y + (lane_bounds.size.height - thick) / 2.;
+                            t.origin.y = thumb_o;
+                            t.size.height = thumb_w;
+                            painted_bounds.origin.y = tr_o;
+                            painted_bounds.size.height = tr_w;
                         }
                     }
                     let painted_track_bg = state.bg.opacity(visibility_opacity);
