@@ -1887,6 +1887,9 @@ impl Render for ItemView {
             .then(|| self.render_header(&style, window, cx))
             .map(|h| div().w_full().flex_none().rounded_t(px(inner_r)).overflow_hidden().child(h));
         let measure = cx.entity().downgrade();
+        // The list area no longer holds the bar lane: report the width with
+        // the lane, as the viewport math expects.
+        let lane_w = if show_bars && self.needs_vbar() { gutter } else { 0.0 };
         let measure_style = style.clone();
         let body = div()
             .relative()
@@ -1894,11 +1897,10 @@ impl Render for ItemView {
             .min_h_0()
             .flex()
             .child(div().flex_1().min_w_0().h_full().child(list))
-            .when(show_bars && self.needs_vbar(), |d| d.child(vbar))
             .child(
                 canvas(
                     move |b, window, cx| {
-                        let size = (f32::from(b.size.width), f32::from(b.size.height));
+                        let size = (f32::from(b.size.width) + lane_w, f32::from(b.size.height));
                         let changed = measure
                             .update(cx, |this, cx| {
                                 let changed =
@@ -1972,7 +1974,9 @@ impl Render for ItemView {
         let line = if focused && window.last_input_was_keyboard() {
             rules::field(&style, State::focused()).line
         } else {
-            Some(rules::frame_line(&style, State::NORMAL))
+            // A step stronger than a plain frame: rows and header run to
+            // the edge, so the line alone marks the view's outline.
+            Some(crate::style::paint::mix(rules::frame_line(&style, State::NORMAL), pal.text, 0.12))
         };
         div()
             .id(self.id.clone())
@@ -1997,8 +2001,13 @@ impl Render for ItemView {
             .border_color(hsla(line.unwrap_or(pal.base)))
             .rounded(px(radius))
             .on_key_down(cx.listener(Self::on_key))
-            .children(header)
-            .child(body)
+            .child(
+                // The vertical bar's lane runs the full height, beside the
+                // header as well as the rows.
+                div().flex_1().min_h_0().flex()
+                    .child(div().flex_1().min_w_0().flex().flex_col().children(header).child(body))
+                    .when(show_bars && self.needs_vbar(), |d| d.child(vbar)),
+            )
             .children(hbar)
             .child(tracker)
     }

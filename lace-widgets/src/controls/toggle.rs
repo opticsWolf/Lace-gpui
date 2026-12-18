@@ -151,6 +151,7 @@ impl RenderOnce for Switch {
             .bg(hsla(c.track))
             .border_1()
             .border_color(hsla(c.line))
+            .children(super::check::inner_shadow(&style, None))
             .child(
                 div()
                     .absolute()

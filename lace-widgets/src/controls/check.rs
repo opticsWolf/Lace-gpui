@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::gpui::{
-    div, prelude::FluentBuilder, px, App, ElementId, InteractiveElement, IntoElement,
+    div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, Div, Hsla, App, ElementId, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
@@ -53,6 +53,23 @@ impl CheckState {
     }
 }
 
+/// A faint inner shadow along an indicator's top edge (modern look only):
+/// an overlay inside the border, `radius` px corners (`None`: a pill).
+pub(crate) fn inner_shadow(style: &LaceStyle, radius: Option<f32>) -> Option<Div> {
+    if !style.modern_look {
+        return None;
+    }
+    let a = if style.is_light { 0.10 } else { 0.22 };
+    let from = Hsla { h: 0.0, s: 0.0, l: 0.0, a };
+    let to = Hsla { a: 0.0, ..from };
+    let d = div().absolute().top_0().left_0().right_0().bottom_0()
+        .bg(linear_gradient(180.0, linear_color_stop(from, 0.0), linear_color_stop(to, 0.55)));
+    Some(match radius {
+        Some(r) => d.rounded(px(r)),
+        None => d.rounded_full(),
+    })
+}
+
 /// The check-box indicator alone, `size` px, for state `s` — item views use
 /// it for their check column.
 pub fn check_indicator(style: &LaceStyle, s: State, size: f32) -> impl IntoElement {
@@ -62,10 +79,12 @@ pub fn check_indicator(style: &LaceStyle, s: State, size: f32) -> impl IntoEleme
     div()
         .size(px(size))
         .flex_none()
+        .relative()
         .rounded(px(scaled_radius(style, size)))
         .bg(hsla(ind.fill))
         .border_1()
         .border_color(hsla(ind.line))
+        .children(inner_shadow(style, Some((scaled_radius(style, size) - 1.0).max(0.0))))
         .when(checked, |d| d.child(glyph::check_mark(glyph_color)))
         .when(partial, |d| d.child(glyph::dash(glyph_color)))
 }
@@ -84,10 +103,12 @@ pub fn radio_indicator(style: &LaceStyle, s: State, size: f32) -> impl IntoEleme
     div()
         .size(px(size))
         .flex_none()
+        .relative()
         .rounded_full()
         .bg(hsla(ind.fill))
         .border(px(if on { 1.5 } else { 1.0 }))
         .border_color(hsla(ind.line))
+        .children(inner_shadow(style, None))
         .flex()
         .items_center()
         .justify_center()
