@@ -6,6 +6,8 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-18
+
 ### Added
 
 - **Pill mode for tabs and sidebar buttons**, independent of the modern
@@ -33,6 +35,13 @@ All notable changes to lace-gpui are recorded here. The format follows
 - Theme Studio gained `app.pill_tabs` and optional `app.pill_radius` (null
   follows the theme default), tooltips, JSON round-trip tests, menu entries
   and pill-aware preview/gallery tabs.
+
+### Changed
+
+- Sidebar rail tabs and pills sit 1 px further from the window edge (left
+  rail from the left edge, right from the right, bottom from the bottom).
+- Workbench chart hints describe the current mouse model (drag box-zooms,
+  middle-drag pans).
 
 ## [0.4.0] - 2026-12-18
 

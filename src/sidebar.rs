@@ -1446,6 +1446,13 @@ impl Sidebars {
         } else {
             rail.h(style.rail).w_full().flex_row().items_center().pl(lead).pr(INSET)
         };
+        // Tabs sit 1 px further from the window edge: padding the outer side
+        // by the tab's 2 px slack moves the centred tab over by 1 px.
+        let rail = match edge {
+            SideEdge::Left => rail.pl(INSET),
+            SideEdge::Right => rail.pr(INSET),
+            SideEdge::Bottom => rail.pb(INSET),
+        };
         Some(rail.children(tabs).into_any_element())
     }
 
