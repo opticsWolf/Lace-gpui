@@ -3486,8 +3486,6 @@ impl Render for Workbench {
             .gap(px(8.))
             .px(px(8.))
             .h(px(40.))
-            .border_b_1()
-            .border_color(hsla(rules::frame_line(&style, State::NORMAL)))
             .child(lw::MenuBarItem::new("mb-file", "File"))
             .child(lw::MenuBarItem::new("mb-edit", "Edit"))
             .child(lw::MenuBarItem::new("mb-view", "View"))
