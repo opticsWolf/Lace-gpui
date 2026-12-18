@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "theme": {
+    "name": "violet_haze",
+    "base": "#17141f",
+    "accent": "#a671ff",
+    "text": "#e8e0f5",
+    "surface": "#201c2c",
+    "border": "#3a3548",
+    "focus_border": "#a671ff",
+    "success": "#5fd38d",
+    "warning": "#f0b35e",
+    "error": "#f26d78",
+    "info": "#62b8f5"
+  },
+  "overrides": {
+    "accent": "#ff9a00",
+    "border": "#3a3548"
+  },
+  "style": {
+    "font_scale": 1.05,
+    "control_height": 26.0,
+    "splitter_length": 56.0,
+    "field_outline": true,
+    "scrollbar_width": 14.0,
+    "scrollbar_rest": 4.0,
+    "scrollbar_grow_ms": 300.0,
+    "scrollbar_overlay": true
+  },
+  "app": {
+    "modern_look": true,
+    "widget_style": "lace_base",
+    "dock_preset": "flagship",
+    "dock": {
+      "gap": null,
+      "gap_outer": null,
+      "panel_radius": null
+    },
+    "sidebar_focus": "take_and_restore"
+  }
+}

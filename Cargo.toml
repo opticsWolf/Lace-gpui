@@ -61,7 +61,7 @@ lace-widgets = { path = "lace-widgets", default-features = false }
 unused_dependencies = "allow"
 
 [workspace]
-members = [".", "crates/lace-viz", "crates/lace-viz-gpui", "lace-widgets"]
+members = [".", "crates/lace-viz", "crates/lace-viz-gpui", "lace-widgets", "theme-studio"]
 exclude = ["patches"]
 resolver = "3"
 

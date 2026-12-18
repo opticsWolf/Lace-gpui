@@ -3762,6 +3762,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lace-theme-studio"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "lace-gpui",
+ "lace-viz-gpui",
+ "lace-widgets",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "lace-viz"
 version = "0.0.1"
 dependencies = [
