@@ -112,6 +112,8 @@ pub struct FacetModel {
 pub enum ChartModel {
     /// Line chart.
     Line(LineModel),
+    /// Dual y-axis line/scatter chart.
+    DualAxis(DualAxisModel),
     /// Scatter chart.
     Scatter(ScatterModel),
     /// Bar chart.
@@ -172,6 +174,7 @@ impl ChartModel {
     fn preferred_size(&self) -> Option<[f32; 2]> {
         match self {
             Self::Line(model) => model.options.size,
+            Self::DualAxis(model) => model.options.size,
             Self::Scatter(model) => model.options.size,
             Self::Bar(model) => model.options.size,
             Self::Area(model) => model.options.size,
@@ -205,6 +208,7 @@ impl ChartModel {
     fn common_options(&self) -> Option<&CommonOptions> {
         match self {
             Self::Line(model) => Some(&model.options),
+            Self::DualAxis(model) => Some(&model.options),
             Self::Scatter(model) => Some(&model.options),
             Self::Bar(model) => Some(&model.options),
             Self::Area(model) => Some(&model.options),
@@ -251,6 +255,12 @@ fn model_domains(model: &ChartModel) -> Option<DomainInfo> {
             y: m.y_domain,
             x_scale: m.x_scale,
             y_scale: m.y_scale,
+        }),
+        ChartModel::DualAxis(m) => Some(DomainInfo {
+            x: m.x_domain,
+            y: m.left_domain,
+            x_scale: m.x_scale,
+            y_scale: m.left_scale,
         }),
         ChartModel::Scatter(m) => Some(DomainInfo {
             x: m.x_domain,
@@ -374,6 +384,12 @@ pub(crate) fn apply_viewport(model: &ChartModel, x: [f64; 2], y: [f64; 2]) -> Ch
             clone.y_domain = y;
             ChartModel::Line(clone)
         }
+        ChartModel::DualAxis(m) => {
+            let mut clone = m.clone();
+            clone.x_domain = x;
+            clone.left_domain = y;
+            ChartModel::DualAxis(clone)
+        }
         ChartModel::Scatter(m) => {
             let mut clone = m.clone();
             clone.x_domain = x;
@@ -445,6 +461,12 @@ pub trait BuildChart: 'static {
 impl<T: 'static> BuildChart for LineChart<T> {
     fn into_chart_model(self) -> Result<ChartModel, ChartError> {
         Ok(ChartModel::Line(self.resolve()?))
+    }
+}
+
+impl<T: 'static> BuildChart for DualAxisChart<T> {
+    fn into_chart_model(self) -> Result<ChartModel, ChartError> {
+        Ok(ChartModel::DualAxis(self.resolve()?))
     }
 }
 
@@ -720,6 +742,9 @@ pub struct ChartView {
     pub(super) hover: Option<[f32; 2]>,
     pub(super) origin: [f32; 2],
     pub(super) interaction: ChartInteraction,
+    /// Interaction state for dual y-axis charts (left/right domains and the
+    /// active axis).
+    pub(super) dual: Option<DualAxisInteraction>,
     pub(super) config: InteractiveConfig,
     pub(super) has_domains: bool,
     pub(super) last_plot: Rect,
@@ -791,6 +816,12 @@ impl ChartView {
             })),
             _ => None,
         };
+        let dual = match &model {
+            ChartModel::DualAxis(model) => {
+                Some(DualAxisInteraction::new(model, (600.0, 400.0)))
+            }
+            _ => None,
+        };
         let has_domains = domains.is_some();
         let theme_subscription = cx.observe_global::<Theme>(|_, cx| cx.notify());
         Self {
@@ -800,6 +831,7 @@ impl ChartView {
             hover: None,
             origin: [0.0, 0.0],
             interaction,
+            dual,
             config,
             has_domains,
             last_plot: Rect {
@@ -862,10 +894,21 @@ impl ChartView {
     }
 
     fn sync_interaction_size(&mut self) {
-        self.interaction = self
-            .interaction
-            .clone()
-            .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
+        let width = self.last_plot.width.max(1.0);
+        let height = self.last_plot.height.max(1.0);
+        self.interaction = self.interaction.clone().with_size(width, height);
+        if let Some(dual) = &self.dual {
+            self.dual = Some(dual.clone().with_size(width, height));
+        }
+    }
+
+    fn plot_rect(&self) -> Rect {
+        Rect::new(
+            self.last_plot.x,
+            self.last_plot.y,
+            self.last_plot.width,
+            self.last_plot.height,
+        )
     }
 
     fn close_menu(&mut self) -> bool {
@@ -884,7 +927,12 @@ impl ChartView {
             return;
         }
         if self.config.enable_double_click_reset && event.click_count >= 2 {
-            self.interaction.reset_zoom();
+            if let Some(dual) = &mut self.dual {
+                dual.reset_view();
+            } else {
+                self.interaction.reset_zoom();
+            }
+            self.drag = None;
             cx.notify();
             return;
         }
@@ -894,14 +942,38 @@ impl ChartView {
         self.sync_interaction_size();
         let local = self.local_pointer(event.position);
         let plot = self.plot_pointer(local);
+        let plot_rect = self.plot_rect();
+        if let (ChartModel::DualAxis(model), Some(dual)) = (&self.model, self.dual.as_mut()) {
+            dual.click_at(model, plot_rect, local, 48.0, 12.0);
+        }
         if event.modifiers.control {
-            self.interaction.start_axis_zoom(plot[0], plot[1]);
+            if let Some(dual) = &mut self.dual {
+                dual.start_axis_zoom(plot[0], plot[1]);
+            } else {
+                self.interaction.start_axis_zoom(plot[0], plot[1]);
+            }
             self.drag = Some(ChartDrag::AxisZoom(plot));
-        } else {
-            self.interaction.start_brush(plot[0], plot[1]);
+        } else if event.modifiers.shift || self.interaction.mode == InteractionMode::Brush {
+            if let Some(dual) = &mut self.dual {
+                dual.start_brush(plot[0], plot[1]);
+            } else {
+                self.interaction.start_brush(plot[0], plot[1]);
+            }
             self.drag = Some(ChartDrag::BoxZoom);
+        } else {
+            self.drag = Some(ChartDrag::Pan(event.position));
         }
         cx.notify();
+    }
+
+    fn update_hover_domain(&mut self, plot: [f32; 2]) {
+        if let Some(dual) = &self.dual {
+            let x = dual.x_domain();
+            let left = dual.left_domain();
+            self.interaction
+                .set_viewport_without_history(x[0], x[1], left[0], left[1]);
+        }
+        self.interaction.update_hover_pixel(plot[0], plot[1]);
     }
 
     fn on_middle_mouse_down(
@@ -935,7 +1007,7 @@ impl ChartView {
         self.sync_interaction_size();
         let local = self.local_pointer(event.position);
         let plot = self.plot_pointer(local);
-        self.interaction.update_hover_pixel(plot[0], plot[1]);
+        self.update_hover_domain(plot);
         self.menu_position = Some(event.position);
         cx.notify();
     }
@@ -945,22 +1017,34 @@ impl ChartView {
         if self.has_domains {
             self.sync_interaction_size();
             let plot = self.plot_pointer(local);
-            self.interaction.update_hover_pixel(plot[0], plot[1]);
+            self.update_hover_domain(plot);
             match self.drag {
                 Some(ChartDrag::Pan(last)) => {
                     let dx = f32::from(event.position.x - last.x);
                     let dy = f32::from(event.position.y - last.y);
-                    self.interaction.pan_by_pixels(dx, dy);
+                    if let Some(dual) = &mut self.dual {
+                        dual.pan_by_pixels(dx, dy);
+                    } else {
+                        self.interaction.pan_by_pixels(dx, dy);
+                    }
                     self.drag = Some(ChartDrag::Pan(event.position));
                     cx.notify();
                 }
                 Some(ChartDrag::BoxZoom) => {
-                    self.interaction.update_brush(plot[0], plot[1]);
+                    if let Some(dual) = &mut self.dual {
+                        dual.update_brush(plot[0], plot[1]);
+                    } else {
+                        self.interaction.update_brush(plot[0], plot[1]);
+                    }
                     cx.notify();
                 }
                 Some(ChartDrag::AxisZoom(start)) => {
-                    self.interaction
-                        .update_axis_zoom(plot[0] - start[0], plot[1] - start[1]);
+                    if let Some(dual) = &mut self.dual {
+                        dual.update_axis_zoom(plot[0] - start[0], plot[1] - start[1]);
+                    } else {
+                        self.interaction
+                            .update_axis_zoom(plot[0] - start[0], plot[1] - start[1]);
+                    }
                     cx.notify();
                 }
                 None => {}
@@ -976,18 +1060,32 @@ impl ChartView {
     fn on_left_mouse_up(&mut self, cx: &mut Context<Self>) {
         match self.drag.take() {
             Some(ChartDrag::BoxZoom) => {
-                self.interaction.finish_brush(self.config.enable_brush_zoom);
+                if let Some(dual) = &mut self.dual {
+                    dual.finish_brush(self.config.enable_brush_zoom);
+                } else {
+                    self.interaction.finish_brush(self.config.enable_brush_zoom);
+                }
                 cx.notify();
             }
             Some(ChartDrag::AxisZoom(_)) => {
-                self.interaction.finish_axis_zoom();
+                if let Some(dual) = &mut self.dual {
+                    dual.finish_axis_zoom();
+                } else {
+                    self.interaction.finish_axis_zoom();
+                }
                 cx.notify();
             }
-            Some(ChartDrag::Pan(last)) => {
-                self.drag = Some(ChartDrag::Pan(last));
+            Some(ChartDrag::Pan(_)) => {
+                self.drag = None;
+                cx.notify();
             }
             None => {
-                if self.interaction.is_brushing() {
+                if let Some(dual) = &mut self.dual {
+                    if dual.is_brushing() {
+                        dual.finish_brush(self.config.enable_brush_zoom);
+                        cx.notify();
+                    }
+                } else if self.interaction.is_brushing() {
                     self.interaction.finish_brush(self.config.enable_brush_zoom);
                     cx.notify();
                 }
@@ -1009,29 +1107,56 @@ impl ChartView {
         cx: &mut Context<Self>,
     ) {
         self.sync_interaction_size();
+        let (width, height) = self.interaction.plot_size;
         match action {
             ChartMenuAction::ResetView => {
-                self.interaction.reset_zoom();
+                if let Some(dual) = &mut self.dual {
+                    dual.reset_view();
+                } else {
+                    self.interaction.reset_zoom();
+                }
                 self.drag = None;
             }
             ChartMenuAction::ZoomIn => {
-                let (width, height) = self.interaction.plot_size;
-                self.interaction
-                    .zoom_around_pixel(width * 0.5, height * 0.5, 1.0 / 1.25);
+                if let Some(dual) = &mut self.dual {
+                    dual.zoom_around_pixel(width * 0.5, height * 0.5, 1.0 / 1.25);
+                } else {
+                    self.interaction
+                        .zoom_around_pixel(width * 0.5, height * 0.5, 1.0 / 1.25);
+                }
             }
             ChartMenuAction::ZoomOut => {
-                let (width, height) = self.interaction.plot_size;
-                self.interaction
-                    .zoom_around_pixel(width * 0.5, height * 0.5, 1.25);
+                if let Some(dual) = &mut self.dual {
+                    dual.zoom_around_pixel(width * 0.5, height * 0.5, 1.25);
+                } else {
+                    self.interaction
+                        .zoom_around_pixel(width * 0.5, height * 0.5, 1.25);
+                }
             }
             ChartMenuAction::ZoomToFit => {
-                if let Some(info) = model_domains(&self.model) {
+                if let ChartModel::DualAxis(model) = &self.model {
+                    if let Some(dual) = &mut self.dual {
+                        dual.fit(model);
+                    }
+                } else if let Some(info) = model_domains(&self.model) {
                     self.interaction
                         .zoom_to(info.x[0], info.x[1], info.y[0], info.y[1]);
                 }
             }
-            ChartMenuAction::ResetXAxis => self.interaction.reset_x_axis(),
-            ChartMenuAction::ResetYAxis => self.interaction.reset_y_axis(),
+            ChartMenuAction::ResetXAxis => {
+                if let Some(dual) = &mut self.dual {
+                    dual.reset_x_axis();
+                } else {
+                    self.interaction.reset_x_axis();
+                }
+            }
+            ChartMenuAction::ResetYAxis => {
+                if let Some(dual) = &mut self.dual {
+                    dual.reset_y_axis();
+                } else {
+                    self.interaction.reset_y_axis();
+                }
+            }
             ChartMenuAction::ToggleTooltips => {
                 self.config.show_tooltip = !self.config.show_tooltip;
             }
@@ -1085,13 +1210,17 @@ impl ChartView {
         // Consume the wheel so the enclosing scroll pane stays put while
         // the pointer is over the chart.
         cx.stop_propagation();
-        self.interaction = self
-            .interaction
-            .clone()
-            .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
         let local = self.local_pointer(event.position);
         let plot = self.plot_pointer(local);
-        self.interaction.zoom_around_pixel(plot[0], plot[1], factor);
+        if let Some(dual) = &mut self.dual {
+            dual.zoom_around_pixel(plot[0], plot[1], factor);
+        } else {
+            self.interaction = self
+                .interaction
+                .clone()
+                .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
+            self.interaction.zoom_around_pixel(plot[0], plot[1], factor);
+        }
         cx.notify();
     }
 
@@ -1102,13 +1231,17 @@ impl ChartView {
         let Some(factor) = pinch_zoom_factor(event.delta) else {
             return;
         };
-        self.interaction = self
-            .interaction
-            .clone()
-            .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
         let local = self.local_pointer(event.position);
         let plot = self.plot_pointer(local);
-        self.interaction.zoom_around_pixel(plot[0], plot[1], factor);
+        if let Some(dual) = &mut self.dual {
+            dual.zoom_around_pixel(plot[0], plot[1], factor);
+        } else {
+            self.interaction = self
+                .interaction
+                .clone()
+                .with_size(self.last_plot.width.max(1.0), self.last_plot.height.max(1.0));
+            self.interaction.zoom_around_pixel(plot[0], plot[1], factor);
+        }
         cx.notify();
     }
 
@@ -1122,7 +1255,12 @@ impl ChartView {
             return;
         }
         if let Some(action) = keyboard_action_for_key(&event.keystroke.key) {
-            self.interaction.apply_keyboard_action(action, 40.0, 1.1);
+            self.sync_interaction_size();
+            if let Some(dual) = &mut self.dual {
+                dual.apply_keyboard_action(action, 40.0, 1.1);
+            } else {
+                self.interaction.apply_keyboard_action(action, 40.0, 1.1);
+            }
             cx.notify();
         }
     }

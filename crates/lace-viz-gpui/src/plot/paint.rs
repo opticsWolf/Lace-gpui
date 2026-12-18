@@ -225,34 +225,45 @@ impl LinePlot {
     /// One stroked polyline per series, clipped to the plot area.
     fn paint_series(&self, geometry: &PlotGeometry, origin: [f32; 2], window: &mut Window) {
         let [left, top, right, bottom] = geometry.plot;
-        let clamp = |[x, y]: [f32; 2]| {
-            point(
-                px((origin[0] + x).clamp(origin[0] + left, origin[0] + right)),
-                px((origin[1] + y).clamp(origin[1] + top, origin[1] + bottom)),
-            )
-        };
-        for series in &geometry.series {
-            if series.points.len() < 2 {
-                continue;
-            }
-            let mut path = PathBuilder::stroke(px(series.stroke_width));
-            let mut points = series.points.iter();
-            if let Some(first) = points.next() {
-                path.move_to(clamp(*first));
-                for next in points {
-                    path.line_to(clamp(*next));
+        let plot_bounds = Bounds::new(
+            point(px(origin[0] + left), px(origin[1] + top)),
+            size(px(right - left), px(bottom - top)),
+        );
+        window.with_content_mask(
+            Some(ContentMask { bounds: plot_bounds }),
+            |window| {
+                for series in &geometry.series {
+                    if series.points.len() < 2 {
+                        continue;
+                    }
+                    let map = |[x, y]: [f32; 2]| {
+                        point(px(origin[0] + x), px(origin[1] + y))
+                    };
+                    let mut path = PathBuilder::stroke(px(series.stroke_width));
+                    let mut points = series.points.iter();
+                    if let Some(first) = points.next() {
+                        path.move_to(map(*first));
+                        for next in points {
+                            path.line_to(map(*next));
+                        }
+                    }
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, series.color);
+                    }
+                    if self.show_points {
+                        for point in &series.points {
+                            if point[0] >= left
+                                && point[0] <= right
+                                && point[1] >= top
+                                && point[1] <= bottom
+                            {
+                                paint_dot(window, map(*point), 2.5, series.color);
+                            }
+                        }
+                    }
                 }
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, series.color);
-            }
-            if self.show_points {
-                for point in &series.points {
-                    let center = clamp(*point);
-                    paint_dot(window, center, 2.5, series.color);
-                }
-            }
-        }
+            },
+        );
     }
 
     /// Crosshair, nearest-point marker and tooltip for the hovered position.

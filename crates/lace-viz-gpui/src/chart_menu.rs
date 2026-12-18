@@ -7,7 +7,8 @@
 use std::rc::Rc;
 
 use gpui_kit::component::theme::Theme;
-use gpui_kit::component::{Icon, IconName};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::gpui::{
     anchored, deferred, div, prelude::FluentBuilder, px, AnyElement, App, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, Point, SharedString,
@@ -147,7 +148,7 @@ pub(crate) fn chart_menu_rows(
         ),
         ChartMenuRow::item(
             "Show crosshair",
-            IconName::Frame,
+            IconName::Crosshair,
             ChartMenuAction::ToggleCrosshair,
             Some(show_crosshair),
             true,

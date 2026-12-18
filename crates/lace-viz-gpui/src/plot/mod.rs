@@ -16,12 +16,16 @@
 //!   plot edge). [`lttb_line_points`] reduces them to one point per pixel
 //!   column, so zooming, panning and resizing each re-decimate to what is
 //!   actually drawn.
-//! - **Interaction.** Middle-drag pans, left-drag draws a box zoom (left to
-//!   right zooms in, right to left zooms out), Ctrl+left-drag zooms the X or
-//!   Y axis continuously around the press point, the wheel zooms about the
-//!   pointer and right-click opens a context menu. [`LinePlot::fit_x`]
-//!   returns to the data extent. The Y axis follows the visible samples
-//!   until it is fixed by [`LinePlot::set_y_domain`].
+//! - **Interaction.** Left-drag (or middle-drag) pans, Shift+left-drag draws
+//!   a box zoom (left to right zooms in, right to left zooms out),
+//!   Ctrl+left-drag zooms the X or Y axis continuously around the press
+//!   point, the wheel zooms about the pointer, double-click resets the view
+//!   and right-click opens a context menu. Plain drag never zooms.
+//!   [`LinePlot::fit_x`] returns to the data extent. The Y axis follows the
+//!   visible samples until it is fixed by [`LinePlot::set_y_domain`].
+//! - **Following.** [`LinePlot::set_follow_window`] keeps a sliding window
+//!   pinned to the newest sample. Any user pan or zoom pauses following;
+//!   double-click, Fit, or Reset view resumes it.
 //!
 //! Colours come from [`PlotStyle`], which a host builds from the active theme
 //! (see [`PlotStyle::from_theme`]) or from Lace's own tokens.
@@ -265,6 +269,10 @@ pub struct LinePlot {
     focus: Option<FocusHandle>,
     initial_x: [f64; 2],
     initial_y: Option<[f64; 2]>,
+    /// Width of the sliding window that follows the newest sample.
+    follow_window: Option<f64>,
+    /// Whether the X viewport is currently pinned to the newest sample.
+    follow: bool,
     x_scale_type: PxScaleType,
     y_scale_type: PxScaleType,
     show_points: bool,
@@ -311,6 +319,8 @@ impl LinePlot {
             focus: None,
             initial_x: [0.0, 1.0],
             initial_y: None,
+            follow_window: None,
+            follow: false,
             x_scale_type: PxScaleType::Linear,
             y_scale_type: PxScaleType::Linear,
             show_points: false,
@@ -328,6 +338,56 @@ impl LinePlot {
     #[must_use]
     pub fn interaction(&self) -> &ChartInteraction {
         &self.interaction
+    }
+
+    /// Configures a sliding X window of `window` units that follows the
+    /// newest sample while following is active. `None` disables following.
+    pub fn set_follow_window(&mut self, window: Option<f64>) {
+        self.follow_window = window.filter(|width| width.is_finite() && *width > 0.0);
+        self.follow = self.follow_window.is_some();
+        if self.follow {
+            self.apply_follow();
+        }
+        self.layout = None;
+    }
+
+    /// The configured follow window width, if any.
+    #[must_use]
+    pub fn follow_window(&self) -> Option<f64> {
+        self.follow_window
+    }
+
+    /// Whether the X viewport is currently following the newest sample.
+    #[must_use]
+    pub fn is_following(&self) -> bool {
+        self.follow
+    }
+
+    /// Pins the X viewport to the newest sample when following is active.
+    fn apply_follow(&mut self) {
+        let Some(width) = self.follow_window else {
+            return;
+        };
+        let Some(latest) = self
+            .series
+            .iter()
+            .flat_map(|series| series.points.iter())
+            .filter(|point| point.x.is_finite())
+            .map(|point| point.x)
+            .fold(None::<f64>, |best, x| Some(best.map_or(x, |best: f64| best.max(x))))
+        else {
+            return;
+        };
+        let domain = ordered_domain([latest - width, latest], self.viewport.x);
+        if domain != self.viewport.x {
+            self.viewport.x = domain;
+            self.layout = None;
+        }
+    }
+
+    /// Pauses following, if it was active.
+    fn pause_follow(&mut self) {
+        self.follow = false;
     }
 
     /// Sets the X axis scale kind.
@@ -453,6 +513,9 @@ impl LinePlot {
         if let Some(series) = self.series.get_mut(index) {
             series.push(x, y);
         }
+        if self.follow {
+            self.apply_follow();
+        }
     }
 
     /// Appends samples to a series.
@@ -461,6 +524,9 @@ impl LinePlot {
             for (x, y) in points {
                 series.push(x, y);
             }
+        }
+        if self.follow {
+            self.apply_follow();
         }
     }
 
@@ -507,17 +573,29 @@ impl LinePlot {
         self.layout = None;
     }
 
-    /// Restores both axes to the domains set when the plot was configured.
+    /// Restores both axes to the domains set when the plot was configured,
+    /// resuming the follow window when one is configured.
     pub fn reset_view(&mut self) {
         self.viewport.x = self.initial_x;
         self.viewport.y = self.initial_y;
         self.interaction.reset_zoom();
+        if self.follow_window.is_some() {
+            self.follow = true;
+            self.apply_follow();
+        } else {
+            self.follow = false;
+        }
         self.layout = None;
     }
 
-    /// Restores only the X axis to its initial domain.
+    /// Restores only the X axis to its initial domain (or resumes following).
     pub fn reset_x_axis(&mut self) {
-        self.viewport.x = self.initial_x;
+        if self.follow_window.is_some() {
+            self.follow = true;
+            self.apply_follow();
+        } else {
+            self.viewport.x = self.initial_x;
+        }
         self.layout = None;
     }
 
@@ -550,14 +628,31 @@ impl LinePlot {
     }
 
     /// Sets the X axis to the data extent, with a small margin.
+    ///
+    /// When a follow window is configured, Fit resumes following the newest
+    /// sample instead.
     pub fn fit_x(&mut self) {
+        if self.follow_window.is_some() {
+            self.follow = true;
+            self.apply_follow();
+            self.layout = None;
+            return;
+        }
         if let Some(([x0, x1], _)) = self.data_bounds() {
             self.set_viewport_x(padded([x0, x1], 0.02));
         }
     }
 
-    /// Sets both axes to the data extent.
+    /// Sets both axes to the data extent (or resumes following, if a follow
+    /// window is configured).
     pub fn fit_all(&mut self) {
+        if self.follow_window.is_some() {
+            self.follow = true;
+            self.viewport.y = None;
+            self.apply_follow();
+            self.layout = None;
+            return;
+        }
         if let Some((x, y)) = self.data_bounds() {
             self.set_viewport_x(padded(x, 0.02));
             self.set_viewport_y(Some(padded(y, 0.06)));
@@ -591,8 +686,16 @@ impl LinePlot {
     fn apply_interaction_domains(&mut self) {
         let x = ordered_domain(self.interaction.x_domain_array(), self.viewport.x);
         let y = ordered_domain(self.interaction.y_domain_array(), [-1.0, 1.0]);
-        self.viewport.x = x;
-        self.viewport.y = Some(y);
+        let layout_y = self.layout.as_ref().map(|layout| layout.y_domain);
+        if x != self.viewport.x {
+            self.pause_follow();
+            self.viewport.x = x;
+        }
+        // Keep an auto-following Y axis auto while only X was panned; fix Y
+        // as soon as the gesture itself changes its domain.
+        if self.viewport.y.is_some() || layout_y != Some(y) {
+            self.viewport.y = Some(y);
+        }
         if let Some(layout) = &mut self.layout {
             layout.x_domain = x;
             layout.y_domain = y;
@@ -632,9 +735,13 @@ impl LinePlot {
         if !self.prepare_interaction() {
             return;
         }
+        let old_x = self.viewport.x;
         self.interaction.pan_by_pixels(dx, dy);
         let x = self.interaction.x_domain_array();
         let y = self.interaction.y_domain_array();
+        if x != old_x {
+            self.pause_follow();
+        }
         self.set_viewport_x(x);
         self.set_viewport_y(Some(y));
     }
@@ -669,9 +776,14 @@ impl LinePlot {
         } else {
             [plot_w * 0.5, plot_h * 0.5]
         };
+        let old_x = self.viewport.x;
+        let old_y = self.viewport.y.unwrap_or(layout.y_domain);
         self.interaction.zoom_around_pixel(px, py, factor);
         let x = self.interaction.x_domain_array();
         let y = self.interaction.y_domain_array();
+        if x != old_x || y != old_y {
+            self.pause_follow();
+        }
         self.set_viewport_x(x);
         self.set_viewport_y(Some(y));
     }
@@ -927,6 +1039,12 @@ impl LinePlot {
             cx.notify();
             return;
         }
+        if event.click_count >= 2 {
+            self.drag = None;
+            self.reset_view();
+            cx.notify();
+            return;
+        }
         if !self.interaction_enabled() || !self.prepare_interaction() {
             return;
         }
@@ -937,9 +1055,11 @@ impl LinePlot {
         if event.modifiers.control {
             self.interaction.start_axis_zoom(plot[0], plot[1]);
             self.drag = Some(PlotDrag::AxisZoom(plot));
-        } else {
+        } else if event.modifiers.shift || self.interaction.mode == InteractionMode::Brush {
             self.interaction.start_brush(plot[0], plot[1]);
             self.drag = Some(PlotDrag::BoxZoom);
+        } else {
+            self.drag = Some(PlotDrag::Pan(event.position));
         }
         cx.notify();
     }
@@ -1023,8 +1143,9 @@ impl LinePlot {
                 self.apply_interaction_domains();
                 cx.notify();
             }
-            Some(PlotDrag::Pan(last)) => {
-                self.drag = Some(PlotDrag::Pan(last));
+            Some(PlotDrag::Pan(_)) => {
+                self.drag = None;
+                cx.notify();
             }
             None => {
                 if self.interaction.is_brushing() {
@@ -1400,5 +1521,40 @@ mod tests {
         let after = plot.x_domain();
         assert!(after[0] > before[0]);
         assert!(after[1] > before[1]);
+    }
+
+    #[test]
+    fn follow_window_tracks_latest_and_pauses_on_user_view() {
+        let mut plot = LinePlot::new(PlotStyle::default());
+        let series = plot.add_series("live");
+        plot.set_x_domain([0.0, 10.0]);
+        plot.set_follow_window(Some(10.0));
+        for index in 0..=20 {
+            plot.push(series, f64::from(index), f64::from(index).sin());
+        }
+        assert_eq!(plot.x_domain(), [10.0, 20.0]);
+        assert!(plot.is_following());
+
+        let _ = plot.geometry(400, 200);
+        plot.pan_pixels(-20.0, 0.0);
+        assert!(!plot.is_following());
+        let paused = plot.x_domain();
+        plot.push(series, 21.0, 0.0);
+        assert_eq!(plot.x_domain(), paused);
+
+        plot.reset_view();
+        assert!(plot.is_following());
+        assert_eq!(plot.x_domain(), [11.0, 21.0]);
+
+        let _ = plot.geometry(400, 200);
+        plot.zoom_at(0.5, None);
+        assert!(!plot.is_following());
+        let zoomed = plot.x_domain();
+        plot.push(series, 22.0, 0.0);
+        assert_eq!(plot.x_domain(), zoomed);
+
+        plot.fit_x();
+        assert!(plot.is_following());
+        assert_eq!(plot.x_domain(), [12.0, 22.0]);
     }
 }

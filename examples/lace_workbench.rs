@@ -110,10 +110,7 @@ use lace_widgets::views::{Column, Delegate, ItemModel, ItemView, Mode, Selection
 #[cfg(feature = "viz")]
 use gpui_kit::component::chart::{BarChart, LineChart};
 #[cfg(feature = "viz")]
-use lace_viz::d3::{
-    contour::{Contour, ContourGenerator},
-    scale::{LinearScale, LogScale, Scale},
-};
+use lace_viz::d3::scale::{LinearScale, LogScale, Scale};
 #[cfg(feature = "viz")]
 use lace_viz::mesh::{DataSet, Field};
 #[cfg(feature = "viz")]
@@ -1738,61 +1735,17 @@ fn lorentzian(x: f64, centre: f64, width: f64) -> f64 {
 }
 
 #[cfg(feature = "viz")]
-fn plot_canvas(
-    x_domain: (f64, f64),
-    y_domain: (f64, f64),
-    grid: Option<Hsla>,
-    draw: impl FnOnce(&LinearScale, &LinearScale, &mut Window) + 'static,
-) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, (), window, _| {
-            let left = bounds.left() + px(2.);
-            let right = bounds.right() - px(2.);
-            let top = bounds.top() + px(2.);
-            let bottom = bounds.bottom() - px(2.);
-            if left >= right || top >= bottom {
-                return;
-            }
-            let x = LinearScale::new()
-                .domain(x_domain.0, x_domain.1)
-                .range(f32::from(left).into(), f32::from(right).into());
-            let y = LinearScale::new()
-                .domain(y_domain.0, y_domain.1)
-                .range(f32::from(bottom).into(), f32::from(top).into());
-            if let Some(color) = grid {
-                let mut path = PathBuilder::stroke(px(1.));
-                for tick in x.ticks(5) {
-                    let tick = px(x.scale(tick) as f32);
-                    path.move_to(point(tick, top));
-                    path.line_to(point(tick, bottom));
-                }
-                for tick in y.ticks(4) {
-                    let tick = px(y.scale(tick) as f32);
-                    path.move_to(point(left, tick));
-                    path.line_to(point(right, tick));
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
-            draw(&x, &y, window);
-        },
-    )
-    .size_full()
-}
-
-#[cfg(feature = "viz")]
 struct Graphs {
     focus: FocusHandle,
     grid: bool,
     /// 4,096-bin spectrum on the reusable streaming plot.
     spectrum: Entity<LinePlot>,
-    /// A 20 Hz series fed by a timer, to show the plot streaming.
+    /// A 25 Hz series fed by a timer, to show the plot streaming.
     live: Entity<LinePlot>,
     live_sample: usize,
     timer: bool,
-    contours: Arc<[Contour]>,
+    /// Two-peak field drawn as px isolines with pan/zoom.
+    contour: Entity<ChartView>,
     calibration: Curve,
     channels: Curve,
     status: SharedString,
@@ -1836,6 +1789,7 @@ impl Graphs {
         let live_series = live.add_series("sensor");
         live.set_capacity(live_series, Some(Self::LIVE_SAMPLES));
         live.set_x_domain([0.0, Self::LIVE_WINDOW]);
+        live.set_follow_window(Some(Self::LIVE_WINDOW));
         let spectrum = cx.new(|_| spectrum);
         let live = cx.new(|_| live);
         let _theme_subscription = cx.observe_global::<Theme>(|graphs, cx| {
@@ -1866,11 +1820,19 @@ impl Graphs {
         let thresholds: Vec<_> = (0..5)
             .filter_map(|index| levels.invert(f64::from(index) / 4.0))
             .collect();
-        let contours = ContourGenerator::new(GRID_SIZE as usize, GRID_SIZE as usize)
-            .x(min, max)
-            .y(min, max)
-            .contours(&values, &thresholds)
-            .into();
+        let coords: Vec<f64> = (0..GRID_SIZE)
+            .map(|index| min + (max - min) * f64::from(index) / f64::from(GRID_SIZE - 1))
+            .collect();
+        let contour = chart_px::isoline(&values, GRID_SIZE as usize, GRID_SIZE as usize)
+            .x(&coords)
+            .y(&coords)
+            .levels(thresholds)
+            .x_range(min, max)
+            .y_range(min, max)
+            .color_scale(chart_px::ColorScale::Viridis)
+            .stroke_width(1.4)
+            .build(cx)
+            .expect("contour demo grid is valid");
 
         // A short calibration run, drawn as dots along its fit.
         let calibration = (0..14)
@@ -1893,10 +1855,12 @@ impl Graphs {
             live,
             live_sample: 0,
             timer: false,
-            contours,
+            contour,
             calibration,
             channels,
-            status: SharedString::from("drag to pan · wheel to zoom"),
+            status: SharedString::from(
+                "drag to pan · wheel to zoom · Shift+drag box zoom · Ctrl+drag axis zoom",
+            ),
             _theme_subscription,
         }
     }
@@ -1914,7 +1878,6 @@ impl Graphs {
                 if this
                     .update(cx, |graphs, cx| {
                         graphs.tick(cx);
-                        cx.notify();
                     })
                     .is_err()
                 {
@@ -1926,7 +1889,7 @@ impl Graphs {
         .detach();
     }
 
-    /// Appends one sample to the live series and slides the window with it.
+    /// Appends one sample to the live series and notifies only that plot.
     fn tick(&mut self, cx: &mut Context<Self>) {
         let sample = self.live_sample;
         self.live_sample += 1;
@@ -1935,13 +1898,13 @@ impl Graphs {
         let hashed = (sample as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
         let noise = (hashed as f64 / f64::from(1u32 << 24) - 0.5) * 0.12;
         let value = 0.62 * (t * 1.9).sin() + 0.24 * (t * 6.1 + 0.7).sin() + noise;
-        self.live.update(cx, |plot, _| {
+        self.live.update(cx, |plot, cx| {
             plot.push(0, t, value);
-            plot.set_x_domain([t - Self::LIVE_WINDOW, t]);
+            cx.notify();
         });
     }
 
-    /// Applies the Grid toggle to both canvas plots.
+    /// Applies the Grid toggle to the two streaming line plots.
     fn set_grid(&self, cx: &mut Context<Self>, grid: bool) {
         self.spectrum.update(cx, |plot, _| plot.set_grid(grid));
         self.live.update(cx, |plot, _| plot.set_grid(grid));
@@ -1964,15 +1927,6 @@ impl Render for Graphs {
         self.start_timer(cx);
         let style = cx.lace().clone();
         let w = cx.entity().downgrade();
-        let color = cx.theme().colors.primary;
-        let grid = self
-            .grid
-            .then(|| hsla(rules::frame_line(&style, State::NORMAL)));
-        let contours = self.contours.clone();
-        let live_stats = {
-            let live = self.live.read(cx);
-            (live.samples(), live.drawn_points())
-        };
         let status = self.status.clone();
         let plot = |title: SharedString, chart: AnyElement| {
             framed(&style)
@@ -2018,7 +1972,7 @@ impl Render for Graphs {
                     .child(
                         div()
                             .text_color(muted(&style))
-                            .child(format!("{status} · live {} of {} samples", live_stats.1, live_stats.0)),
+                            .child(status.clone()),
                     ),
             )
             .child(plot(
@@ -2030,30 +1984,8 @@ impl Render for Graphs {
                 self.live.clone().into_any_element(),
             ))
             .child(plot(
-                SharedString::from("Contours · two Gaussian peaks"),
-                plot_canvas(
-                    Self::FIELD_DOMAIN,
-                    Self::FIELD_DOMAIN,
-                    grid,
-                    move |x, y, window| {
-                        let mut path = PathBuilder::stroke(px(1.25));
-                        for ring in contours.iter().flat_map(|contour| &contour.coordinates) {
-                            let mut points = ring.points.iter().map(|p| {
-                                point(px(x.scale(p.x) as f32), px(y.scale(p.y) as f32))
-                            });
-                            if let Some(first) = points.next() {
-                                path.move_to(first);
-                                for next in points {
-                                    path.line_to(next);
-                                }
-                            }
-                        }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, color);
-                        }
-                    },
-                )
-                .into_any_element(),
+                SharedString::from("Contours · two Gaussian peaks · px isolines"),
+                self.contour.clone().into_any_element(),
             ))
             .child(plot(
                 SharedString::from("Calibration · 14 points"),
@@ -2163,6 +2095,39 @@ impl Charts {
             .title("Line · log axis · legend · points")
             .build(cx)
             .expect("log line demo data is valid");
+
+        let dual_x: Vec<f64> = (0..80).map(|index| f64::from(index) * 0.125).collect();
+        let dual_temperature: Vec<(f64, f64)> = dual_x
+            .iter()
+            .map(|x| {
+                (
+                    *x,
+                    21.0 + 6.0 * (0.85 * x).sin() + 0.18 * x
+                        + 0.4 * (3.1 * x).cos(),
+                )
+            })
+            .collect();
+        let dual_pressure: Vec<f64> = dual_x
+            .iter()
+            .map(|x| {
+                40.0 * (0.35 * x + 0.4).exp()
+                    * (1.15 + 0.55 * (1.7 * x + 0.3).sin())
+            })
+            .collect();
+        let dual = chart_px::dual_axis(&dual_temperature)
+            .x(|point| point.0)
+            .y(|point| point.1)
+            .label("temperature")
+            .add_right_series("pressure", &dual_x, &dual_pressure)
+            .y2_scale(chart_px::ScaleType::Log)
+            .x_label("time (s)")
+            .y_label("temperature (°C)")
+            .y2_label("pressure (Pa, log)")
+            .stroke_width(1.8)
+            .show_points(true)
+            .title("Dual axis · temperature (left, linear) + pressure (right, log)")
+            .build(cx)
+            .expect("dual-axis demo data is valid");
 
         let channels: Vec<(String, f64)> = ["Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6", "Ch 7", "Ch 8"]
             .into_iter()
@@ -2654,6 +2619,7 @@ impl Charts {
             charts: vec![
                 ("Line · streaming LinePlot + viewport decimation".to_string(), line),
                 ("Line · log x axis · legend · points · tooltip".to_string(), log_line),
+                ("Dual axis · left linear + right log · click series or axis".to_string(), dual),
                 ("Scatter · size + colour mapping · annotation · interactions".to_string(), scatter),
                 ("Bar · grouped series".to_string(), bar),
                 ("Area · stacked series".to_string(), area),
@@ -2694,6 +2660,9 @@ fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
         ChartModel::Mesh(_) | ChartModel::Surface3D(_) | ChartModel::Plot3D(_) => {
             "drag to orbit · wheel to zoom · pinch to zoom"
         }
+        ChartModel::DualAxis(_) => {
+            "click series or axis to activate y · drag pan · wheel zoom · Shift+drag box zoom · Ctrl+drag axis zoom"
+        }
         ChartModel::Pie(_)
         | ChartModel::Treemap(_)
         | ChartModel::Polar(_)
@@ -2705,7 +2674,7 @@ fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
         | ChartModel::Sankey(_)
         | ChartModel::Chord(_)
         | ChartModel::Network(_) => "hover for details",
-        _ => "wheel/box zoom · middle-drag pan · Ctrl+drag axis zoom · right-click menu",
+        _ => "drag pan · wheel zoom · Shift+drag box zoom · Ctrl+drag axis zoom · right-click menu",
     }
 }
 

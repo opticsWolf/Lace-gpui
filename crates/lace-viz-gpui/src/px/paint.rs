@@ -11,8 +11,10 @@ use gpui_kit::{
 
 use super::{
     AnnotationKind, AreaModel, BarModel, BoxModel, ChartModel, ChartView, ChordModel,
-    ColorbarLayout, ContourModel, DensityContourModel, FacetModel, FlowLabelAnchor, FrameLayout,
+    ColorbarLayout, ContourModel, DensityContourModel, DualAxisModel, FacetModel, FlowLabelAnchor,
+    FrameLayout,
     HeatmapModel, HexbinModel, HistogramModel, IcicleModel, IsolineModel, LineLayout, LineModel,
+    YAxisSide,
     NetworkModel, PackModel, PieModel, PolarModel, PxStyle, Rect, RidgelineModel, SankeyModel,
     ScatterModel, SunburstModel, Tooltip, TreeLabelAnchor, TreeModel, TreemapModel, ViolinModel,
     VoronoiModel, apply_viewport, hex_hsla,
@@ -702,7 +704,17 @@ impl ChartView {
         let hover = self
             .hover
             .map(|[x, y]| [x - origin[0], y - origin[1]]);
-        let model = if self.has_domains {
+        let model = if let Some(dual) = &self.dual {
+            match &self.model {
+                ChartModel::DualAxis(model) => ChartModel::DualAxis(model.with_viewport(
+                    dual.x_domain(),
+                    dual.left_domain(),
+                    dual.right_domain(),
+                    dual.active_axis(),
+                )),
+                other => other.clone(),
+            }
+        } else if self.has_domains {
             apply_viewport(
                 &self.model,
                 self.interaction.x_domain_array(),
@@ -738,7 +750,12 @@ impl ChartView {
             painter.line_segment([hx, plot.y], [hx, plot.bottom()], color, 1.0);
             painter.line_segment([plot.x, hy], [plot.right(), hy], color, 1.0);
         }
-        if let Some((x0, y0, x1, y1)) = self.interaction.current_brush_selection() {
+        let selection = self
+            .dual
+            .as_ref()
+            .and_then(super::DualAxisInteraction::current_brush_selection)
+            .or_else(|| self.interaction.current_brush_selection());
+        if let Some((x0, y0, x1, y1)) = selection {
             let raw = Rect::new(
                 plot.x + x0.min(x1),
                 plot.y + y0.min(y1),
@@ -766,6 +783,7 @@ fn paint_model(
 ) -> Option<(Option<Tooltip>, Rect)> {
     match model {
         ChartModel::Line(model) => paint_line_static(model, painter, canvas, hover),
+        ChartModel::DualAxis(model) => paint_dual_axis(model, painter, canvas, hover),
         ChartModel::Scatter(model) => paint_scatter(model, painter, canvas, hover),
         ChartModel::Bar(model) => paint_bar(model, painter, canvas, hover),
         ChartModel::Area(model) => paint_area(model, painter, canvas, hover),
@@ -1513,60 +1531,19 @@ fn paint_area(
     let layout = model.layout(canvas[0], canvas[1]).ok()?;
     painter.clip = layout.frame.plot;
     painter.grid(&layout.frame, model.options.show_grid);
-    let plot = layout.frame.plot;
-    let clamp = |[x, y]: [f32; 2]| {
-        [
-            x.clamp(plot.x, plot.right()),
-            y.clamp(plot.y, plot.bottom()),
-        ]
-    };
     for (series_index, layer) in layout.layers.iter().enumerate() {
-        if layer.polygon.len() < 3 {
-            continue;
-        }
-        let fill = resolve_color(
-            layer.color,
-            series_index,
-            painter.style,
-            model.options.opacity,
-        );
-        let mut path = PathBuilder::fill();
-        let mut vertices = layer.polygon.iter().map(|vertex| {
-            let [x, y] = clamp(*vertex);
-            point(
-                px(painter.origin[0] + x),
-                px(painter.origin[1] + y),
-            )
-        });
-        if let Some(first) = vertices.next() {
-            path.move_to(first);
-            for next in vertices {
-                path.line_to(next);
-            }
-            path.close();
-            if let Ok(path) = path.build() {
-                painter.window.paint_path(path, fill);
-            }
+        if layer.polygon.len() >= 3 {
+            let fill = resolve_color(
+                layer.color,
+                series_index,
+                painter.style,
+                model.options.opacity,
+            );
+            painter.fill_polygon(&layer.polygon, fill);
         }
         if layer.top.len() >= 2 {
             let stroke = resolve_color(layer.color, series_index, painter.style, 1.0);
-            let mut path = PathBuilder::stroke(px(model.stroke_width.max(1.0)));
-            let mut vertices = layer.top.iter().map(|vertex| {
-                let [x, y] = clamp(*vertex);
-                point(
-                    px(painter.origin[0] + x),
-                    px(painter.origin[1] + y),
-                )
-            });
-            if let Some(first) = vertices.next() {
-                path.move_to(first);
-                for next in vertices {
-                    path.line_to(next);
-                }
-                if let Ok(path) = path.build() {
-                    painter.window.paint_path(path, stroke);
-                }
-            }
+            painter.polyline(&layer.top, stroke, model.stroke_width.max(1.0), false);
         }
     }
     let colors: Vec<_> = model
@@ -1661,22 +1638,15 @@ fn paint_line_static(
     painter.clip = layout.frame.plot;
     painter.grid(&layout.frame, model.options.show_grid);
     let plot = layout.frame.plot;
-    let clamp = |[x, y]: [f32; 2]| {
-        [
-            x.clamp(plot.x, plot.right()),
-            y.clamp(plot.y, plot.bottom()),
-        ]
-    };
     for (index, series) in layout.series.iter().enumerate() {
         if series.points.len() < 2 {
             continue;
         }
         let color = resolve_color(series.color, index, painter.style, model.options.opacity);
-        let points: Vec<[f32; 2]> = series.points.iter().map(|point| clamp(*point)).collect();
-        painter.polyline(&points, color, model.stroke_width, false);
+        painter.polyline(&series.points, color, model.stroke_width, false);
         if model.show_points {
-            for point in points {
-                painter.circle(point, 2.5, color);
+            for point in &series.points {
+                painter.circle(*point, 2.5, color);
             }
         }
     }
@@ -1722,6 +1692,187 @@ fn paint_line_static(
             layout.frame.size,
         ))
     });
+    Some((tooltip, plot))
+}
+
+fn paint_dual_axis(
+    model: &DualAxisModel,
+    painter: &mut Painter<'_>,
+    canvas: [f32; 2],
+    hover: Option<[f32; 2]>,
+) -> Option<(Option<Tooltip>, Rect)> {
+    let layout = model.layout(canvas[0], canvas[1]).ok()?;
+    let frame = &layout.frame;
+    let plot = frame.plot;
+    painter.clip = plot;
+    painter.grid(frame, model.options.show_grid);
+    for (index, series) in layout.series.iter().enumerate() {
+        let color = resolve_color(
+            series.color,
+            index,
+            painter.style,
+            model.options.opacity,
+        );
+        if series.points.len() >= 2 {
+            painter.polyline(&series.points, color, model.stroke_width, false);
+        }
+        if model.show_points || series.points.len() == 1 {
+            for point in &series.points {
+                painter.circle(*point, model.point_radius, color);
+            }
+        }
+    }
+    painter.clip = Rect::new(0.0, 0.0, canvas[0], canvas[1]);
+
+    let inactive = 1.0;
+    let active = 2.5;
+    let left_width = if model.active_axis == YAxisSide::Left {
+        active
+    } else {
+        inactive
+    };
+    let right_width = if model.active_axis == YAxisSide::Right {
+        active
+    } else {
+        inactive
+    };
+    painter.line_segment(
+        [plot.x, plot.y],
+        [plot.x, plot.bottom()],
+        painter.style.plot.axis,
+        left_width,
+    );
+    painter.line_segment(
+        [plot.right(), plot.y],
+        [plot.right(), plot.bottom()],
+        painter.style.plot.axis,
+        right_width,
+    );
+    painter.line_segment(
+        [plot.x, plot.bottom()],
+        [plot.right(), plot.bottom()],
+        painter.style.plot.axis,
+        1.0,
+    );
+
+    let font_size = painter.style.plot.font_size;
+    let label_color = painter.style.plot.label;
+    for tick in &frame.x_ticks {
+        let label = painter.shape(&tick.label, font_size, label_color);
+        let x = tick.position - f32::from(label.width()) * 0.5;
+        let y = plot.bottom() + 3.0;
+        let _ = label.paint(
+            point(px(painter.origin[0] + x), px(painter.origin[1] + y)),
+            font_size,
+            TextAlign::Left,
+            None,
+            painter.window,
+            painter.cx,
+        );
+    }
+    let left_color = if model.active_axis == YAxisSide::Left {
+        painter.style.foreground
+    } else {
+        label_color
+    };
+    for tick in &frame.y_ticks {
+        let label = painter.shape(&tick.label, font_size, left_color);
+        let x = plot.x - 6.0 - f32::from(label.width());
+        let y = tick.position - f32::from(font_size) * 0.5;
+        let _ = label.paint(
+            point(px(painter.origin[0] + x), px(painter.origin[1] + y)),
+            font_size,
+            TextAlign::Left,
+            None,
+            painter.window,
+            painter.cx,
+        );
+    }
+    let right_color = if model.active_axis == YAxisSide::Right {
+        painter.style.foreground
+    } else {
+        label_color
+    };
+    for tick in &layout.right_ticks {
+        let label = painter.shape(&tick.label, font_size, right_color);
+        let x = plot.right() + 6.0;
+        let y = tick.position - f32::from(font_size) * 0.5;
+        let _ = label.paint(
+            point(px(painter.origin[0] + x), px(painter.origin[1] + y)),
+            font_size,
+            TextAlign::Left,
+            None,
+            painter.window,
+            painter.cx,
+        );
+    }
+    if let (Some(rect), Some(text)) = (frame.title, model.options.title.as_deref()) {
+        let title_size = px(12.0);
+        let label = painter.shape(text, title_size, painter.style.foreground);
+        let x = rect.x + (rect.width - f32::from(label.width())) * 0.5;
+        let y = rect.y + 3.0;
+        let _ = label.paint(
+            point(px(painter.origin[0] + x), px(painter.origin[1] + y)),
+            title_size,
+            TextAlign::Left,
+            None,
+            painter.window,
+            painter.cx,
+        );
+    }
+    if let (Some(rect), Some(text)) = (frame.x_label, model.options.x_label.as_deref()) {
+        let label = painter.shape(text, font_size, label_color);
+        let x = rect.x + (rect.width - f32::from(label.width())) * 0.5;
+        let y = rect.y + 1.0;
+        let _ = label.paint(
+            point(px(painter.origin[0] + x), px(painter.origin[1] + y)),
+            font_size,
+            TextAlign::Left,
+            None,
+            painter.window,
+            painter.cx,
+        );
+    }
+    if let (Some(rect), Some(text)) = (frame.y_label, model.options.y_label.as_deref()) {
+        painter.text(text, rect.x, rect.y, font_size, left_color);
+    }
+    if let Some(text) = model.right_y_label.as_deref() {
+        let label = painter.shape(text, font_size, right_color);
+        let x = plot.right() + 4.0;
+        let y = (plot.y - f32::from(font_size) - 2.0).max(2.0);
+        let _ = label.paint(
+            point(px(painter.origin[0] + x), px(painter.origin[1] + y)),
+            font_size,
+            TextAlign::Left,
+            None,
+            painter.window,
+            painter.cx,
+        );
+    }
+    if let Some(legend) = &frame.legend {
+        for slot in &legend.items {
+            let color = resolve_color(
+                model.series.get(slot.series).and_then(|series| series.color),
+                slot.series,
+                painter.style,
+                1.0,
+            );
+            painter.rect(slot.marker, 2.0, color);
+            let label = painter.shape(&slot.label, font_size, label_color);
+            let x = slot.label_rect.x;
+            let y = slot.label_rect.y + 3.0;
+            let _ = label.paint(
+                point(px(painter.origin[0] + x), px(painter.origin[1] + y)),
+                font_size,
+                TextAlign::Left,
+                None,
+                painter.window,
+                painter.cx,
+            );
+        }
+    }
+    painter.annotations(frame);
+    let tooltip = hover.and_then(|[x, y]| layout.tooltip_at(x, y, 18.0));
     Some((tooltip, plot))
 }
 

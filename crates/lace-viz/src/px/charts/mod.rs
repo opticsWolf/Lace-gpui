@@ -7,6 +7,7 @@ mod boxplot;
 mod common;
 mod contour;
 mod density_contour;
+mod dual_axis;
 mod facet;
 mod flow;
 mod heatmap;
@@ -41,6 +42,10 @@ pub use contour::{
 pub use density_contour::{
     DensityContourBandLayout, DensityContourChart, DensityContourLayout,
     DensityContourModel, DensityContourPathLayout, density_contour,
+};
+pub use dual_axis::{
+    DualAxisChart, DualAxisInteraction, DualAxisLayout, DualAxisModel, DualAxisSeries,
+    DualAxisSeriesLayout, YAxisSide, dual_axis,
 };
 pub use facet::{FacetCellLayout, FacetLayout, layout_facets};
 pub use flow::{

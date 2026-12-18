@@ -11,8 +11,8 @@ default = ["gpui-fast"]
 # The GPUI backend, passed through to gpui-kit (mirrors the root crate).
 # `component` brings the theme the plot takes its colours from; both backends
 # are built with it by every consumer.
-gpui-fast = ["gpui-kit/gpui-fast", "gpui-kit/component", "gpui-kit/x11", "gpui-kit/web-threads"]
-gpui-pre = ["gpui-kit/gpui-pre", "gpui-kit/component", "gpui-kit/x11", "gpui-kit/web-threads"]
+gpui-fast = ["gpui-kit/gpui-fast", "gpui-kit/component", "gpui-kit/assets", "gpui-kit/x11", "gpui-kit/web-threads"]
+gpui-pre = ["gpui-kit/gpui-pre", "gpui-kit/component", "gpui-kit/assets", "gpui-kit/x11", "gpui-kit/web-threads"]
 # The offscreen wgpu-31 scene presenter (offscreen target, readback, CPU
 # fallback) and the GPU preparation helpers it uses in lace-viz.
 wgpu = ["dep:wgpu", "dep:pollster", "lace-viz/wgpu"]

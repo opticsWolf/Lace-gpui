@@ -94,20 +94,25 @@ impl LinePlot {
                 label = tick.label
             );
         }
+        let _ = write!(
+            svg,
+            "<defs><clipPath id=\"plot-clip\"><rect x=\"{left:.2}\" y=\"{top:.2}\" \
+             width=\"{w:.2}\" height=\"{h:.2}\"/></clipPath></defs>",
+            w = (right - left).max(0.0),
+            h = (bottom - top).max(0.0)
+        );
         for series in &geometry.series {
             if series.points.len() < 2 {
                 continue;
             }
             let mut points = String::new();
             for [x, y] in &series.points {
-                let x = x.clamp(left, right);
-                let y = y.clamp(top, bottom);
                 let _ = write!(points, "{x:.2},{y:.2} ");
             }
             let _ = write!(
                 svg,
-                "<polyline fill=\"none\" stroke=\"{}\" stroke-width=\"1.5\" \
-                 points=\"{}\"/>",
+                "<polyline clip-path=\"url(#plot-clip)\" fill=\"none\" stroke=\"{}\" \
+                 stroke-width=\"1.5\" points=\"{}\"/>",
                 rgb(series.color),
                 points.trim_end()
             );

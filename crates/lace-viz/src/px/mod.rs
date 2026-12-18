@@ -50,7 +50,9 @@ pub use charts::{
     BoxPlotOrientation, BoxStats, ChordChart, ChordGroupLayout, ChordLayout, ChordModel,
     ChordRibbonLayout, CommonOptions, ContourBandLayout, ContourChart, ContourLayout,
     ContourModel, Curve, DensityContourBandLayout, DensityContourChart, DensityContourLayout,
-    DensityContourModel, DensityContourPathLayout, FacetCellLayout, FacetLayout, FlowLabelAnchor,
+    DensityContourModel, DensityContourPathLayout, DualAxisChart, DualAxisInteraction,
+    DualAxisLayout, DualAxisModel, DualAxisSeries, DualAxisSeriesLayout, FacetCellLayout,
+    FacetLayout, FlowLabelAnchor,
     HeatmapCell, HeatmapChart, HeatmapLayout, HeatmapModel, HexbinAggregation, HexbinCellLayout,
     HexbinChart, HexbinLayout, HexbinModel, HierarchyInputNode, HistMode, HistNorm, HistogramBar,
     HistogramChart, HistogramLayout, HistogramModel, IcicleBuilder, IcicleCellLayout,
@@ -69,10 +71,11 @@ pub use charts::{
     TilingMethod, Treemap, TreemapCell, TreemapLayout, TreemapModel, TreemapNode, TreeBuilder,
     TreeLabelAnchor, TreeLayoutResult, TreeLinkLayout, TreeModel, TreeNodeLayout,
     TreeOrientation, ViolinChart, ViolinLayout, ViolinLayoutEntry, ViolinModel, ViolinSide,
+    YAxisSide,
     VoronoiCellLayout, VoronoiChart, VoronoiLayout, VoronoiModel, VoronoiPointLayout,
 };
 pub use charts::{
-    area, bar, boxplot, chord, contour, dendrogram, density_contour, donut, heatmap, hexbin,
+    area, bar, boxplot, chord, contour, dendrogram, density_contour, donut, dual_axis, heatmap, hexbin,
     histogram, icicle, isoline, layout_facets, line, line3d, line_xy, mesh_plot, network, pack,
     pie, polar, radar, ridgeline, sankey, scatter, scatter3d, sunburst, surface3d, tree, treemap,
     violin, voronoi,
