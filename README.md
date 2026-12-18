@@ -5,9 +5,6 @@
 [![Rust](https://img.shields.io/badge/rust-1.100%2B-orange?logo=rust)](rust-toolchain.toml)
 [![Edition](https://img.shields.io/badge/edition-2024-orange)](Cargo.toml)
 [![gpui-kit](https://img.shields.io/badge/gpui--kit-1.0-8a2be2)](https://crates.io/crates/gpui-kit)
-[![Last commit](https://img.shields.io/github/last-commit/opticsWolf/Lace-gpui)](https://github.com/opticsWolf/Lace-gpui/commits/main)
-[![Stars](https://img.shields.io/github/stars/opticsWolf/Lace-gpui?style=flat)](https://github.com/opticsWolf/Lace-gpui/stargazers)
-
 Lace's OKLCH theming engine and dock look, ported to
 [gpui-kit](https://crates.io/crates/gpui-kit) 1.0 (formerly `gpui-component`).
 
