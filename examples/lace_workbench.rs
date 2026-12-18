@@ -1913,7 +1913,7 @@ impl Graphs {
             calibration,
             channels,
             status: SharedString::from(
-                "drag to pan · wheel to zoom · Shift+drag box zoom · Ctrl+drag axis zoom",
+                "drag to box zoom · middle-drag to pan · wheel to zoom · Ctrl+drag axis zoom",
             ),
             _theme_subscription,
         }
@@ -2715,7 +2715,7 @@ fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
             "drag to orbit · wheel to zoom · pinch to zoom"
         }
         ChartModel::DualAxis(_) => {
-            "click series or axis to activate y · drag pan · wheel zoom · Shift+drag box zoom · Ctrl+drag axis zoom"
+            "click series or axis to activate y · drag box zoom · middle-drag pan · wheel zoom · Ctrl+drag axis zoom"
         }
         ChartModel::Pie(_)
         | ChartModel::Treemap(_)
@@ -2728,7 +2728,7 @@ fn chart_hint(model: &chart_px::ChartModel) -> &'static str {
         | ChartModel::Sankey(_)
         | ChartModel::Chord(_)
         | ChartModel::Network(_) => "hover for details",
-        _ => "drag pan · wheel zoom · Shift+drag box zoom · Ctrl+drag axis zoom · right-click menu",
+        _ => "drag box zoom · middle-drag pan · wheel zoom · Ctrl+drag axis zoom · right-click menu",
     }
 }
 
