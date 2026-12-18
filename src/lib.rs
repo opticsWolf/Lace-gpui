@@ -39,8 +39,8 @@
 //! - [`icons`] *(feature `gpui-kit`)* — the icon provider: named SVG icon
 //!   sets an app registers, looked up by name (the dock icons are one).
 //!
-//! `QUICKREF.md` and `ARCHITECTURE.md` at the repository root give the API
-//! at a glance and how the pieces fit together.
+//! `docs/QUICKREF.md` and `docs/ARCHITECTURE.md` give the API at a glance
+//! and show how the pieces fit together.
 //!
 //! ```
 //! // The colour core alone:

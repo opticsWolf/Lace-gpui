@@ -36,9 +36,9 @@ gpui-kit's widgets and dock behaviour underneath.
 lace-gpui = { version = "0.4", features = ["gpui-fast"] }
 ```
 
-See [QUICKREF.md](QUICKREF.md) for API snippets,
-[ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together, and
-[CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+See [docs/QUICKREF.md](docs/QUICKREF.md) for API snippets,
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together,
+and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Workspace at a glance
 

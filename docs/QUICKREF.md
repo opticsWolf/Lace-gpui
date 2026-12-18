@@ -1,0 +1,448 @@
+# lace-gpui quick reference
+
+A cheat sheet for the public API. [README.md](../README.md) explains what
+each piece is for, [ARCHITECTURE.md](ARCHITECTURE.md) explains how the pieces
+connect, and [README.md](../README.md#examples) lists the examples.
+
+## Setup
+
+```toml
+[dependencies]
+lace-gpui = { version = "0.4", features = ["gpui-fast"] }
+```
+
+`gpui-fast` is the recommended backend; `gpui-pre` selects gpui 0.3. Both
+imply the visualization stack and its GPUI adapters. Add `wgpu` for the
+offscreen `WgpuPresenter`, and on Windows with `gpui-fast` add
+`shared-texture` for `SharedTexturePresenter`. `gpui-kit` enables the bridge
+modules but needs one of the backend features as well.
+
+```rust
+gpui_kit::init(cx);
+lace_gpui::skin::apply("midnight", cx);       // palette + dock globals (returns bool)
+lace_gpui::skin::apply_base("midnight", cx);  // + LaceStyle flat widget layer
+```
+
+`skin::apply` and `skin::apply_base` return `false` for an unknown preset name
+and leave the running theme alone.
+
+If the app also uses `lace-widgets`, install its style as well:
+
+```rust
+lace_widgets::install_preset("midnight", cx);
+```
+
+One central font scale grows or shrinks every widget's text and control
+height, and the kit theme's font size (its rem) with it. Styles installed
+later are drawn at it too:
+
+```rust
+lace_widgets::set_font_scale(1.25, cx);         // clamped to FONT_SCALE_RANGE (0.75..=2.0)
+lace_widgets::font_scale(cx);                   // 1.25
+lace_widgets::with_font_scale(zoom, form)       // element drawn as if the scale were `zoom`
+lace_widgets::with_accent(rgba, form)           // element with a scoped accent colour
+```
+
+## Themes (no gpui needed)
+
+| Call | Result |
+|---|---|
+| `lace_gpui::themes::ALL` | `[&ThemeSpec; 37]`, dark to light within each group |
+| `lace_gpui::themes::GROUPS` | `[(group name, &[&ThemeSpec])]` for menus |
+| `lace_gpui::themes::by_name("Tokyo Night")` | `Option<&'static ThemeSpec>`; ignores case, and `-` or a space counts as `_` |
+| `lace_gpui::build(spec)` | `Tokens`, already contrast-enforced |
+| `lace_gpui::spec_from_hex(name, base, accent, text, surface, border)` | Builds a `ThemeSpec` from hex seeds |
+| `lace_gpui::audit(&tokens)` / `enforce(&mut tokens, ..)` | The contrast / separation rulebook |
+| `lace_gpui::color::contrast_ratio(a, b)` | The WCAG ratio |
+| `lace_gpui::color::mix(a, b, t)` | Mixes two colours in OKLab |
+| `lace_gpui::LACE_VERSION` | The ported Lace release (`"0.9.7"`) |
+
+Theme names:
+
+| Group | Names |
+|---|---|
+| Basics | `midnight` `dark` `mocha` `slate` `caramel` `neutral` `cream` `light` |
+| Basics Neo | the Basics names with a `_neo` suffix |
+| Editor Classics | `dracula` `monokai` `nordic` `catppuccin` `tokyo_night` `solarized_dark` `solarized_light` |
+| Neon | `cyberpunk_neon` `neon_dusk` |
+| Edge Treatments | `cyberpunk_edge` `violet_haze` `midnight_haze`, each also with `_neutral` and `_light`; `slate_amber_dark` `slate_amber` `slate_amber_light` |
+
+## Applying a theme (`skin`)
+
+| Call | What it does |
+|---|---|
+| `skin::apply(name, cx) -> bool` | Applies the palette and dock globals (`WidgetStyle::Theme`) |
+| `skin::apply_base(name, cx) -> bool` | Also applies LaceStyle's flat widget layer (`WidgetStyle::LaceBase`) |
+| `skin::apply_styled(name, WidgetStyle, cx) -> bool` | Applies the theme with the chosen widget layer |
+| `skin::apply_spec(&spec, cx)` / `apply_spec_styled(&spec, style, cx)` | Applies a `ThemeSpec` you own |
+| `skin::apply_next(current, cx) -> &'static str` | Applies the next preset in `ALL` and returns its name |
+| `skin::apply_next_styled(current, style, cx)` | `apply_next`, keeping the widget layer |
+| `skin::apply_overrides(&base, &overrides, cx) -> Published` | Applies a base spec plus sparse role overrides |
+| `skin::apply_overrides_styled(&base, &overrides, style, cx)` | Same with a chosen widget layer |
+| `skin::apply_theme_json(json, None, cx)` | Parses one theme file and applies it; returns `Published` or a `ThemeJsonError` value |
+| `skin::apply_tokens(&mut theme, &t)` | Writes tokens into a `Theme` only; installs no globals |
+| `skin::tab_edges(&t)` | Derives a `TabEdgeStyle` |
+| `skin::sidebar_style(&t)` | Derives a `SidebarStyle` |
+| `skin::drop_overlay_style(&t)` | Derives a `DropOverlayStyle` |
+| `skin::dock_chrome(&spec)` | Derives gpui-kit's `PanelStyle` |
+| `skin::theme_set_json()` / `skin::theme_json(&spec)` | Exports the presets / one preset as Lace-flavoured JSON |
+| `skin::hsla(rgba)` | Converts a `Tokens` colour to an `Hsla` |
+| `skin::scrollbar_mode(Scrollbar)` | The gpui-kit scrollbar mode a scrollbar setting maps to |
+
+Every `apply*` call installs the three dock globals and refreshes windows. To
+override one after the theme is applied, call `TabEdgeStyle::install(..)`,
+`SidebarStyle::install(..)` or `DropOverlayStyle::install(..)`. To read the
+current value, call `::current(cx)` on the same type.
+
+`Published` carries `spec`, `tokens` and the `OverrideReport` produced by
+`overrides::resolve`. A host that builds its own palette from the same theme
+(for example `lace-widgets`) should use both halves from it so the palettes
+agree.
+
+### Appearance settings
+
+These live on the app, carry across later theme changes and repaint open
+windows immediately:
+
+| Call | What it does |
+|---|---|
+| `skin::modern_look(cx)` / `skin::set_modern_look(on, cx)` | Optional modern look: more vibrant/stronger palette, raised control fills and elevation shadows |
+| `skin::pill_tabs(cx)` / `skin::set_pill_tabs(on, cx)` | Draw dock tabs, sidebar rail buttons and `lace-widgets` tabs as separate pills; independent of modern look |
+| `skin::pill_radius(cx)` / `skin::set_pill_radius(option, cx)` | Optional pill corner-radius override in px; `None` follows the theme |
+| `skin::shadow_scale(cx)` / `skin::set_shadow_scale(strength, blur, cx)` | Global shadow opacity and blur multipliers, mirrored by `lace_widgets::style::install` |
+| `skin::elevation_shadows(Elevation, is_light, extra, cx)` | Theme-scaled modern elevation shadows for `Raised`, `Card` or `Overlay` |
+| `modern::vibrant(rgba)` / `stronger(fg, surface)` | The colour adjustments behind the modern look |
+| `modern::shadow(level, is_light)` / `box_shadows(level, is_light)` | Raw elevation shadow layers |
+
+To override one dock global manually, call its `::install(style, cx)`.
+`WidgetStyle` has `Theme` ("Theme only") and `LaceBase` ("Lace style").
+
+## Theme files and role overrides
+
+Two input shapes go through `theme_json`: Lace's own spec form (a theme name
+and/or seeds plus spec knobs) and gpui-kit's `ThemeConfig` / `ThemeSet`
+(`{"themes":[…]}`) form. Errors are values, never panics.
+
+```rust
+let specs = lace_gpui::theme_json::parse(text)?;       // Vec<ThemeSpec>
+let one = lace_gpui::theme_json::parse_one(text)?;     // ThemeSpec
+let json = lace_gpui::theme_json::spec_json(&spec);    // every field written
+let set = lace_gpui::theme_json::theme_set_json(&lace_gpui::themes::ALL);
+let published = lace_gpui::skin::apply_theme_json(text, None, cx)?;
+```
+
+Role overrides are a sparse `role -> colour` map on top of a resolved theme:
+
+```rust
+let overrides = lace_gpui::overrides::ThemeOverrides::parse(
+    r#"{"base":"midnight","accent":"#ff9a00","border":"#3a3a3a"}"#,
+)?;
+let (theme, tokens, report) =
+    lace_gpui::overrides::resolve(lace_gpui::themes::by_name("midnight").unwrap(), &overrides);
+let published = lace_gpui::skin::apply_overrides(
+    lace_gpui::themes::by_name("midnight").unwrap(),
+    &overrides,
+    cx,
+);
+```
+
+Each override is written through the rulebook's shared token lists, checked
+against the resolved palette and corrected only within `EXPLICIT_MAX_DE`.
+`OverrideReport` reports corrected roles and parse problems; roles Lace
+derives from other seeds are rejected and listed with reasons in
+`overrides::UNSUPPORTED`.
+
+## The dock (`geometry`)
+
+```rust
+use lace_gpui::geometry::{DockGeometryStyle, GeometryDockSkin};
+
+let style = DockGeometryStyle::new()
+    .gap(px(8.))
+    .gap_outer(px(6.))
+    .panel_radius(px(10.))
+    .outline(OutlineStyle::themed(px(1.)));
+let (area, skin) = GeometryDockSkin::dock_area("main", None, style, window, cx);
+```
+
+`DockGeometryStyle` builder methods:
+
+| Method | Sets |
+|---|---|
+| `.gap(px)` / `.gap_background(hsla)` | Split seams and channels between dock regions; their colour |
+| `.gap_outer(px)` | Inset from the window frame |
+| `.panel_radius(px)` | Pane radius; use `cx.theme().radius_lg` for the theme's own |
+| `.outline(OutlineStyle::themed(px))` or `OutlineStyle::new(color, px)` | Pane outline |
+| `.shadow(ShadowSpec::new(color, offset, blur).spread(px))` | A drop shadow |
+| `.glow(GlowSpec::new(color, blur).spread(px))` | A glow |
+| `.splitter(\|s\| s.thickness(px).length(SplitterLength::Percent(f) \| Pixels(px) \| Insets { start, end }).cap(SplitterCap::Flat \| Rounded).colors(SplitterColors::default().idle(..).hovered(..).pressed(..).dragging(..)).grow(Duration))` | The splitter |
+
+`DockGeometryStyle::default()` reproduces the stock gpui-kit look.
+
+Methods on the skin:
+
+| Call | What it does |
+|---|---|
+| `skin.set_style(style, cx)` / `skin.style()` | Restyles live / reads the style |
+| `skin.set_panel_effect(panel_id, PanelEffect { shadow: Some(..), glow: Some(..) }, cx)` | Gives one panel its own effect |
+| `skin.clear_panel_effect(panel_id, cx)` | Removes that effect |
+| `skin.set_close_button_visible(true, cx)` | Shows the close box on dock tabs |
+| `skin.set_pin_target(..)` | Wires the pin button; `Sidebars::new` calls this for you |
+| `skin.dock_skin()` | The stock `DockSkin` underneath |
+
+## Sidebars (`sidebar`), bands (`edge_bands`)
+
+```rust
+let sidebars = cx.new(|cx| {
+    let mut s = lace_gpui::sidebar::Sidebars::new(area.clone(), &skin, cx);
+    s.pinnable(&panel_entity, Some(icon)); // once for each panel that may be pinned
+    s.key(panel_id, "navigation");         // host key used in saved layouts
+    s
+});
+// Render `sidebars`, not `area`. It owns the rails and the bands.
+```
+
+| Call | What it does |
+|---|---|
+| `s.pin(panel_id, at: Option<Point>, window, cx)` | Moves a panel into the sidebar for its dock, or the nearest rail for a centre panel |
+| `s.unpin(panel_id, window, cx)` | Puts the panel back into the group it came from |
+| `s.open(panel_id, peek, window, cx)` | Slides the panel out; `peek = true` hides again when the pointer leaves |
+| `s.close_overlay(cx)` | Slides the open overlay back in |
+| `s.is_pinned(panel_id)` | Whether the panel is in a sidebar |
+| `s.dock_at(..)` | Docks a pinned panel at a drop target; dragging a rail tab calls this |
+| `s.set_focus_behavior(SidebarFocus, cx)` / `s.focus_behavior()` | Sets / reads the focus mode |
+| `s.key(panel_id, key)` / `s.key_of(panel_id)` / `s.keyed_panel(key)` | Host keys for saved layouts |
+| `s.save(cx)` / `s.restore(&state, &mut resolve, window, cx)` | Sidebar persistence (`SidebarsState`, `RestoreReport`) |
+| `s.adopt(cx, \|name, id\| ..)` | Offers panels rebuilt by `DockArea::load` for pinning |
+| `s.missing()` / `s.forget_missing(key, cx)` / `s.replace_missing(key, view, cx)` | Missing saved entries |
+| `s.save_bands(cx)` / `s.load_bands(state, window, cx)` | Full-width top/bottom bands (`DockBandsState`) |
+| `s.band_area(edge)` / `s.band_pane_bounds(edge, panel, cx)` | The band's dock and last painted group bounds |
+| `s.set_panel_radius(option, cx)` | Override the slide-out panel's corner radius |
+
+`SidebarFocus` modes (`SidebarFocus::ALL`, `.label()`):
+
+| Variant | Label | On open | On close |
+|---|---|---|---|
+| `TakeAndRestore` (default) | Take Focus & Restore | Focuses the panel | Restores the previous focus unless the user moved it |
+| `TakeOnly` | Take Focus Only | Focuses the panel | Leaves focus alone |
+| `NoTransfer` | No Focus Transfer | Leaves focus alone until the panel is clicked | Leaves focus alone |
+
+Mouse and keyboard: hover a rail tab to peek, click to open or close, Escape
+or a click outside to close, the title-bar pin button to pin/unpin, and drag
+a rail tab onto a dock to dock it there.
+
+`edge_bands` defines `BandEdge::{Top, Bottom}`, `DockBandState` and
+`DockBandsState`; the bands themselves are created on demand by `Sidebars`
+from drop targets or `load_bands`.
+
+## Tab strip, floating panes, icons, restore
+
+| Item | Notes |
+|---|---|
+| `edge_tabs::TabEdgeStyle` | Fields: `rule`, `rule_color`, `rule_focus`, `outline`, `outline_color`, `outline_active`, `indicator` (`TabIndicator::{None, Top, Bottom}`), `indicator_width`, `indicator_color`, `radius`, `height`, `dimming`, `outline_unfocused`, `below_title`, `frame_focus`, `frame_width`, `frame_radius`, `panel_bg`, `pill`, `pill_radius`. `draws_tabs()` is true when Lace's strip replaces the stock one; `has_rule()` and `bar_height()` are helpers |
+| Tab metrics | lead 8, 4 before the close box, close box 24, tail 5, 3 between tabs (private consts in `edge_tabs.rs`) |
+| `floating::FloatingPane::new(panel, size)` | The in-flight drag preview drawn at `FLOAT_OPACITY` (0.88); `FALLBACK_SIZE` is the size when the docked size is unknown |
+| `floating::FloatingLayer` | Real floating panes kept out of the dock: `new(area)`, `with_sidebars(sidebars)`, `floatable(panel, key)`, `adopt(..)`, `float(key, position, size, window, cx)`, `float_view(..)`, `dock(key, window, cx)`, `save()`, `restore(&state, &mut resolve, window, cx)`, `missing()`, `replace_missing(..)`, `forget_missing(..)` |
+| `floating::FloatingPanesState` | Saved floating entries: `version`, `entries: Vec<FloatingPaneState>`; each entry has `key`, `position`, `size` and optional `home` |
+| `floating::drop_overlay(indicator, cx)` | Lace's five-target drop cross, styled by `DropOverlayStyle` |
+| `restore::track(panel)` | Records how to remove a panel rebuilt by a registry; call it in every panel builder |
+| `restore::DockSpot` | A restart-safe group address (`placement`, optional `band`, split `path`, tab index); `DockSpot::of(area, panel)`, `.group(area)` |
+| `restore::group_path(tree, node)` / `resolve_group(tree, path)` | Pure helpers used by saved spots |
+| `placeholder::MISSING_PANEL_NAME` | Panel name used by the dock placeholder (`"lace.missing_panel"`) |
+| `placeholder::MissingPanel` | A saved dock panel this build cannot construct; `for_state(state, cx)` / `for_key(key, cx)` preserve the saved `PanelState` through `dump` |
+| `placeholder::missing_panel_view(title, detail, cx)` | The equivalent body for a rail or floating missing entry |
+| `dock_icons::DockIcon::*.icon()` | Lace's embedded tabler dock icons; `DockIcon::svg()` / `.stem()` are also public |
+| `dock_icons::tab_label(icon, label)` | A tab label with an icon |
+| `icons::register(IconSet::from_static("app", ICONS), cx)` | The named icon provider. `icons::lookup("undo", cx)` takes a bare stem (first registered set that has it; `lace-dock` is always last) or `"set/stem"`. `IconSet::from_dir` reads a folder. `icons::element(svg, size, color)` draws an SVG mask |
+
+## Widgets
+
+| Item | Notes |
+|---|---|
+| `base_style::BaseStyle` | `from_tokens(&t)` / `from_spec(&spec, &t)`, `.with_depth_scale(f)`, `.apply(&mut theme, &t)`; adds LaceStyle's flat outlines, state steps, scrollbar/slider mixes and a shallow depth pass |
+| `button::GlowButton` | `Button::new(..).primary().glow("id", disabled, window, cx)` adds hover and press halos; `.glow_hover("id", disabled, glow)` adds a hover-only halo with no wrapper |
+| `lace_widgets::style::install(style, cx)` | Installs/swaps the widget style live; `install_preset(name, cx)` picks a curated preset |
+| `lace_widgets::style::LaceStyle` | Global style: active/disabled palettes, status colours, radii, font sizes and scale, scrollbar geometry, `outline_strength`, `field_outline`, `splitter_length`, `shadow_strength`, `shadow_blur`, `popup_shadow`, `modern_look`, `pill_tabs`, `pill_radius` |
+| `lace_widgets::style::ActiveStyle` | `cx.lace()` returns the active (or scoped) `&LaceStyle`; a panicking call if none is installed |
+| `lace_widgets::style::LaceStyle::preset(name)` / `LaceStyle::new(spec, &tokens)` | Build from a curated name or resolved theme |
+| `lace_widgets::style::FONT_SCALE_RANGE` | `(0.75, 2.0)`; `set_font_scale` scales both `LaceStyle` and gpui-kit's rem |
+| `lace_widgets::style::with_font_scale` / `with_accent` | Scoped style overrides; the returned `FontScaled` adds no layout node |
+| `lace_widgets::glyph` | Vector glyphs and `Dir`; `paint_polyline`, `paint_line`, `paint_polygon`, `paint_arc`, element constructors |
+| `lace_widgets::controls` | `PushButton`, `ToolButton`, `ButtonRow`, checks/radios, switches/segmented/rating, `LineEdit`/`TextEdit`/`SpinBox`/`ComboBox`, `Slider`/`DynamicSlider`/`Dial`/`ProgressBar`/`ProgressRing`, menus (`Menu`, `MenuAction`, `MenuEntry`, `MenuNav`), tabs (`TabBar`, `TabWidget`), `GroupBox`, `CollapsibleGroupBox`, `ToolBox`, `Splitter`, `ScrollArea`, status widgets |
+| `lace_widgets::controls::CollapsibleGroupBox` | `new("id", "Title").default_open(false).child(..)`; click/Space/Enter toggles; `.open(bool)` + `.on_toggle(..)` make it controlled |
+| `lace_widgets::controls::DynamicSlider` | `new("id", v).range(DynamicRange::new().percent(0.5).min_span(1.).limits(0., 1e3).step(0.).decimals(1)).show_limits(true).on_change(..)`; limits follow the value and re-centre on release |
+| `lace_widgets::controls::Menu` | `new("id", entries, nav).header(..).max_height(h).on_hover(\|path, w, cx\| ..).on_activate(\|path, w, cx\| ..)`; entries support icons, shortcuts, checks/radios, submenus and embedded `QWidgetAction`-style widgets (`MenuEntry::widget`) |
+| `lace_widgets::icons::named("undo", cx)` | A registered icon as a widget `Icon` |
+| `lace_widgets::controls::ProgressBar::fill(rgba)` | Paints the fill in your colour instead of the style's (enabled bars only) |
+| `lace_widgets::dynamic_button`, `lace_widgets::edge` | Older gpui-kit-skin helpers (`DynamicButton`, `edge_color`, `edged`, `hover_fill`, `on_fill`, `press_fill`) |
+
+### Item views and delegates (`lace_widgets::views`)
+
+`ItemView::new(&model, Mode::{List, Tree, Table}, cx).column(ix, Column::fixed(w).delegate(..))`
+
+| Delegate | Cell value | Editor / rendering |
+|---|---|---|
+| `Text` (default) / `ReadOnly` | any | Text; `Text` edits in place on double-click or F2; `ReadOnly` never edits |
+| `number(min, max, step, decimals)` | number | Spark spin-box editor |
+| `choice([..])` | text | Combo-box editor |
+| `Check` / `Switch` | bool | Check box / switch, toggled in place |
+| `toggle("label")` | bool | Checkable push button |
+| `Radio` | bool | Radio button; choosing a row clears the column's sibling rows |
+| `slider(min, max, step, decimals)` | number | Slider dragged in place with the value beside it |
+| `dynamic_slider(DynamicRange)` | number | `DynamicSlider` in place with the value beside it |
+| `Progress(max)` | number | Progress bar with a percentage that reads on fill and track |
+| `button("label", \|node, w, cx\| ..)` | — | Push button in every row |
+| `custom(\|cell_ctx, w, cx\| ..)` | any | Anything; `CellCtx` gives the node, column, value, selection and style |
+
+The slider delegates keep an integer cell an integer; in-place edits emit
+`ModelEvent::Edited`. `ItemView` also supports grid/header/alternating row
+options, pinned columns, sorting, extended selection, resizable columns, cell
+delegates and keyboard navigation.
+
+### Lazy tables
+
+`ItemModel::lazy_table(headers, rows)` is a read-only table that knows only
+its size. As the view draws rows it lacks, it emits
+`ModelEvent::FetchRows { first, count }` (whole chunks, a page either side of
+what shows); answer with
+`model.update(cx, |m, cx| { m.fill_rows(first, rows); cx.notify() })`. Rows
+not filled yet draw empty.
+
+| Call | Does |
+|---|---|
+| `.fetch_chunk(n)` / `.cache_limit(n)` | Rows asked for at once (256) / rows kept (20,000; farthest from the last fill go first) |
+| `reset_rows(n)` | New data: `n` rows, cache dropped, view keeps its scroll |
+| `forget_pending()` | A fetch failed: the view asks again |
+| `is_lazy()` / `is_loaded(row)` / `cells(id)` | What the model is and holds |
+
+A lazy table never sorts, and a row's `NodeId` is its index.
+`cargo run -p lace-widgets --example lazy_table` shows ten million rows.
+
+## Visualization (`lace-viz` and `lace-viz-gpui`)
+
+`lace-viz` has no GPUI dependency:
+
+| Module | Contents |
+|---|---|
+| `lace_viz::d3` | Scales (`d3::scale`), ticks/time helpers, marching-squares contours, decimation (LTTB, min-max, viewport line/scatter, grid binning), hexbin, Delaunay/Voronoi, hierarchy, force layout, Sankey/chord and quadtree |
+| `lace_viz::mesh` | `DataSet` structured/unstructured grids, `Field`, `CompositeDataSet`, `TimeSeries`, chunked surface extraction and allocation/grid/render limits |
+| `lace_viz::scene3d` | `Scene`, `Actor`, `Camera`, `TransferFunction`, clipping planes, chunk preparation (`prepare::GpuChunk`), CPU `render`, `VolumeRenderer` / `raycast_volume`, `Player`, `legend`/colorbar drawing, `movie` frames and `retained` helpers. Feature `wgpu` adds `scene3d::gpu::{GpuRenderer, GpuScene, GpuTarget}` |
+| `lace_viz::px` | Pure chart builders and resolved models/layouts for line, dual-axis, scatter, bar, area, histogram, heatmap, box plot, pie/donut, contour, isoline, treemap, violin, ridgeline, polar/radar, hexbin, density contour, sunburst, icicle, pack, tree/dendrogram, Voronoi, Sankey, chord, network, 3D line/scatter, 2D/3D mesh and surface, facet grids. Also colour scales (`ColorScale`, `ColorRange`), annotations (`ChartAnnotation`), layout helpers (`layout_frame`, `PixelScale`, `Rect`, `Tooltip`), `ChartInteraction`, `InteractionMode`, `InteractiveConfig`, `DualAxisInteraction` |
+
+Pure `px` builder example:
+
+```rust
+let layout = lace_viz::px::line(&data)
+    .x(|point| point.0)
+    .y(|point| point.1)
+    .title("signal")
+    .layout(320.0, 200.0)?;
+```
+
+`dual_axis(&data).x(..).y(..).add_series(..).add_right_series(..).y2_label(..)`
+resolves a `DualAxisModel` with `left_domain` / `right_domain` and
+`active_axis: YAxisSide::{Left, Right}`. `DualAxisInteraction` tracks the
+active axis: pan/zoom change X plus only that Y axis; clicking a series or an
+axis line/ticks makes that axis active; fit/reset cover both.
+
+`lace-viz-gpui` is the GPUI adapter:
+
+| Item | Notes |
+|---|---|
+| `SceneView` | `new(scene, camera, presenter)`, `fitted(scene)`, `scene()` / `scene_mut()`, `camera()` / `camera_mut()` / `set_camera`, `orbit`, `dolly`, `pan`, `fit`, `set_presenter`, `presenter_description()`, `render_frame(w, h)`, `last_error()`; caches by `RenderKey` and paints through `Window::paint_image` or the shared `DynamicTexture` path |
+| `ScenePresenter` | `frame(&scene, &camera, w, h)`, `present(..)`, `describe()`, `target()` (`PresentTarget::{Image, DynamicTexture}`); `CpuRaster` is the software fallback |
+| `WgpuPresenter` (`wgpu`) | Offscreen wgpu 31 DX/Vulkan device, uploads `PreparedScene`/`GpuScene` and reads frames back; falls back to `CpuRaster` when no adapter or device is available; `.is_gpu()`, `.status()` |
+| `SharedTexturePresenter` (`shared-texture`, Windows + `gpui-fast`) | Zero-copy D3D11/D3D12 shared-texture ring with write/read fences; falls back to `WgpuPresenter` then `CpuRaster`; `.is_shared()`, `.describe()` |
+| Transport selection | The workbench's 3D View chooses CPU, wgpu and (on Windows) shared texture; the status line names the live transport (`3D view transport: ...`) |
+| `LinePlot` | `new(PlotStyle::from_theme(theme))`, `add_series(name)`, `push(ix, x, y)`, `extend(ix, points)`, `set_capacity(ix, cap)`, `clear(ix)`, `x_domain`/`set_x_domain`, `y_domain`/`set_y_domain`, `set_x_scale_type`/`set_y_scale_type` (`PxScaleType::{Linear, Log}`), `set_show_points`, `set_series_color`, `set_series_stroke_width`, `set_interactive`, `set_show_crosshair`, `set_show_tooltip`, `set_style`, `grid`/`set_grid`, `fit_x`, `fit_all`, `reset_view`, `reset_x_axis`, `reset_y_axis`, `pan_pixels`, `zoom_at`, `interaction()`, `geometry(w, h)`, `drawn_points()`, `samples()`, `to_svg(w, h)` |
+| `LinePlot` follow mode | `set_follow_window(Some(width))` pins the X viewport to the newest sample; `follow_window()`, `is_following()`. User pan/zoom pauses following; double-click, Fit or Reset resumes it |
+| `px::BuildChart` | `builder.build(cx) -> Result<Entity<ChartView>, ChartError>`; implemented for every pure `px` builder including `FacetBuilder` via `facet_grid(rows, cols)` |
+| `px::ChartView` | `new(model, cx)`, `model()`, `interaction()`, `interaction_mut()`, `scene_view()` (for mesh/surface/3D charts); paints with `PxStyle::from_theme(theme)`, hover tooltips/crosshairs, annotations, right-click chart menu, keyboard reset/navigation and mouse pan/box/axis zoom |
+| `PlotStyle` / `PxStyle` | `from_theme(&Theme)` plus direct fields; `LinePlot` uses `PlotStyle`, other charts use `PxStyle` |
+
+### Chart mouse model (2D `ChartView` and `LinePlot`)
+
+| Input | Action |
+|---|---|
+| Plain left-drag or middle-drag | Pan |
+| Shift + left-drag | Box zoom (left-to-right zooms in, right-to-left zooms out; minimum `MIN_BOX_ZOOM_PIXELS`) |
+| Ctrl + left-drag | Continuous axis zoom around the press point |
+| Wheel or pinch | Zoom around the pointer (`wheel_zoom_factor`, `pinch_zoom_factor`) |
+| Double-click | Reset view |
+| Right-click | Context menu: reset view/axis, zoom in/out, fit, tooltips, crosshair, copy values |
+| On dual-axis charts | Pan/zoom change X plus the active Y axis; click a series or an axis line/ticks/label to activate it; Fit/reset apply to both |
+| `Image` clipping | Lines, areas, points and SVG exports clip to the plot rectangle |
+
+`ChartInteraction` exposes the state machine directly (`pan_by_pixels`,
+`zoom_around_pixel`, `start_brush` / `update_brush` / `finish_brush`,
+`start_axis_zoom` / `update_axis_zoom` / `finish_axis_zoom`, `reset_*`,
+`update_hover_pixel`, `point_to_domain`, `domain_to_pixel`,
+`apply_keyboard_action`, `zoom_back`, `is_zoomed`).
+
+## Theme Studio
+
+`theme-studio/` builds the `lace-theme-studio` binary:
+
+```sh
+cargo run -p lace-theme-studio
+```
+
+The window has an editor on the left and a live dock preview on the right.
+The editor covers:
+
+- base theme (all 37 presets), palette seeds with an OKLCH picker and live
+  contrast warnings, `ThemeSpec` derivation controls and geometry;
+- `LaceStyle` knobs (font scale, control height, splitters, field outline,
+  scrollbar geometry, shadow strength/blur/popup shadow);
+- every overridable role from `overrides::resolve`, with the corrected colour
+  shown alongside;
+- app profile: `modern_look`, `pill_tabs`, `pill_radius`, `widget_style`,
+  dock geometry preset (`Flagship` / `Minimal` / `Stock`) with optional
+  gap/outer/radius overrides, and `sidebar_focus`.
+
+The preview dock uses `GeometryDockSkin` + `Sidebars`, `lace_widgets::install`
+and `skin::apply_overrides_styled`, with Controls, Data, Chart and Gallery
+panes plus a Palette panel pinned to the sidebar. Changes apply immediately;
+undo/redo and per-section resets are available.
+
+- **File menu:** New from built-in theme, Open (studio documents or plain
+  theme JSON), Save / Save As, Export palette-only theme JSON.
+- **Autosave:** the last session is written to
+  `%APPDATA%\Lace\ThemeStudio\session.studio.json` (or
+  `~/.config/lace-theme-studio/`) and restored at launch.
+- **Document:** versioned JSON (`version`, `theme`, `overrides`, `style`,
+  `app`); see `theme-studio/README.md` and
+  `theme-studio/examples/sample.studio.json`.
+
+## Commands
+
+```sh
+cargo run --release --features gpui-fast --example lace_workbench -- violet_haze
+cargo run --features gpui-fast --example lace_workbench -- --selfcheck
+cargo run --features gpui-fast --example dock_geometry
+cargo run --features gpui-fast --example gallery
+cargo run --features gpui-fast --example widgets
+cargo run --features gpui-fast --example buttons
+cargo run --example dump_tokens > tokens.json
+cargo run -p lace-widgets --example lacestyle
+cargo run -p lace-widgets --example lazy_table
+cargo run -p lace-theme-studio
+```
+
+Add `--features gpui-fast,wgpu` for the offscreen GPU presenter, or
+`--features gpui-fast,shared-texture` on Windows for the zero-copy path.
+
+### Tests and checks
+
+```sh
+cargo test --workspace --features gpui-fast -j 4
+cargo test --workspace --features gpui-fast,wgpu -j 4
+cargo clippy --workspace --features gpui-fast
+cargo check --all-targets --features gpui-fast
+```
+
+`cargo test -p lace-viz` runs the pure visualization tests without a
+backend; `cargo test -p lace-viz --features wgpu` adds the GPU renderer
+checks where an adapter is available. `cargo test -p lace-widgets` tests the
+custom widget layer. GUI tests and examples need the platform window
+libraries and, on Windows, the workspace's 8 MB stack flag.
