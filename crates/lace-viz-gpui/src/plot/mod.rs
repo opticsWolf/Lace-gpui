@@ -686,16 +686,14 @@ impl LinePlot {
     fn apply_interaction_domains(&mut self) {
         let x = ordered_domain(self.interaction.x_domain_array(), self.viewport.x);
         let y = ordered_domain(self.interaction.y_domain_array(), [-1.0, 1.0]);
-        let layout_y = self.layout.as_ref().map(|layout| layout.y_domain);
         if x != self.viewport.x {
             self.pause_follow();
             self.viewport.x = x;
         }
-        // Keep an auto-following Y axis auto while only X was panned; fix Y
-        // as soon as the gesture itself changes its domain.
-        if self.viewport.y.is_some() || layout_y != Some(y) {
-            self.viewport.y = Some(y);
-        }
+        // Any gesture pins Y where it is: an auto Y axis would refit to the
+        // newly visible data while panning, which looks like a zoom. Fit
+        // returns it to auto.
+        self.viewport.y = Some(y);
         if let Some(layout) = &mut self.layout {
             layout.x_domain = x;
             layout.y_domain = y;
@@ -900,10 +898,14 @@ impl LinePlot {
                 })
                 .unwrap_or([1.0, 10.0])
         } else {
+            // Only the auto extent is rounded to nice ticks; a user viewport
+            // is used as is, or every pan step would widen it (a zoom).
             self.viewport
                 .y
-                .or_else(|| y_extent.map(|extent| padded(extent, 0.08)))
-                .map_or([-1.0, 1.0], |domain| nice_domain(domain, self.y_ticks))
+                .or_else(|| {
+                    y_extent.map(|extent| nice_domain(padded(extent, 0.08), self.y_ticks))
+                })
+                .unwrap_or([-1.0, 1.0])
         };
 
         let x = PixelScale::new(self.x_scale_type, x_domain, [plot[0], plot[2]])
@@ -1052,14 +1054,14 @@ impl LinePlot {
             return;
         };
         self.interaction.update_hover_pixel(plot[0], plot[1]);
+        // Left-drag: box zoom (in or out by drag direction); Ctrl+left-drag:
+        // zoom one axis. Panning is the middle button's.
         if event.modifiers.control {
             self.interaction.start_axis_zoom(plot[0], plot[1]);
             self.drag = Some(PlotDrag::AxisZoom(plot));
-        } else if event.modifiers.shift || self.interaction.mode == InteractionMode::Brush {
+        } else {
             self.interaction.start_brush(plot[0], plot[1]);
             self.drag = Some(PlotDrag::BoxZoom);
-        } else {
-            self.drag = Some(PlotDrag::Pan(event.position));
         }
         cx.notify();
     }

@@ -953,15 +953,15 @@ impl ChartView {
                 self.interaction.start_axis_zoom(plot[0], plot[1]);
             }
             self.drag = Some(ChartDrag::AxisZoom(plot));
-        } else if event.modifiers.shift || self.interaction.mode == InteractionMode::Brush {
+        } else {
+            // Left-drag box-zooms (in or out by drag direction); panning is
+            // the middle button's.
             if let Some(dual) = &mut self.dual {
                 dual.start_brush(plot[0], plot[1]);
             } else {
                 self.interaction.start_brush(plot[0], plot[1]);
             }
             self.drag = Some(ChartDrag::BoxZoom);
-        } else {
-            self.drag = Some(ChartDrag::Pan(event.position));
         }
         cx.notify();
     }

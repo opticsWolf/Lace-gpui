@@ -6,7 +6,29 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-18
+
 ### Added
+
+- **Lace Theme Studio** (`theme-studio/`, crate `lace-theme-studio`): an app
+  for building custom themes live, stored as JSON (theme spec, colour
+  overrides, style settings and an optional `app` section for toggles such as
+  the modern look). It has a Gallery tab covering nearly every widget type,
+  and a tooltip on every setting.
+- **Dual y-axis chart** (`chart_px::dual_axis`): left and right y-axes with
+  independent scale types, each series assigned to one axis (shown in the
+  legend). One axis is active and drawn thicker; clicking a series or an axis
+  activates it, and pan and zoom move x plus the active y-axis only.
+- `LinePlot` follow window: a streaming plot follows the newest data until
+  the user pans or zooms; Fit or reset resumes following.
+- Shadow settings on `LaceStyle`: `shadow_strength` and `shadow_blur` scale
+  every shadow, `popup_shadow` the popup panel only. Theme Studio exposes all
+  three.
+- Inner shadow on the switch track, checkbox and radio button in the modern
+  look.
+- gpui-kit's scrollbar (e.g. `Textarea`) takes Lace's colours and geometry,
+  through a patched `gpui-base` (`patches/gpui-base`): inset, rounded track,
+  centred thumb snapped to device pixels.
 
 - **Zero-copy 3D presentation** (`shared-texture` feature, Windows + gpui-fast):
   the wgpu DX12 renderer draws into a two-texture front/back ring of textures
@@ -108,6 +130,38 @@ All notable changes to lace-gpui are recorded here. The format follows
   `lace-viz-gpui`) behind the `viz` feature; a default build pulls neither.
 - `SceneView` manages painting and cache eviction through its GPUI element.
   The manual `paint_into` and `clear_image` methods were removed.
+- **Chart mouse controls:**
+
+  | Gesture | Action |
+  |---|---|
+  | Left-drag | Box-zooms; in or out by drag direction |
+  | Middle-drag | Pans |
+  | Ctrl+left-drag | Zooms the axis the drag moves along |
+  | Wheel | Zooms about the pointer |
+  | Double-click | Resets the view |
+  | Right-click | Opens the chart menu |
+- Item views (table, tree, list) drop their inner padding. The vertical
+  scrollbar lane runs beside the header. The frame line is stronger. Bars keep
+  half the corner radius clear of the rounded corners.
+- Scrollbars:
+  - Pixel-snapped and centred at fractional scale factors.
+  - Accent-tinted handle with equal end and side gaps.
+  - 300 ms ease-out growth.
+  - Auto-hide bars fade in over 300 ms, hold 2 s, then fade out over 500 ms.
+- Popup panel shadow: 0.8× in the standard look, 1.8× in the modern look.
+- The workbench toolbar no longer draws a bottom border.
+- 2D Graphs: the contours slot uses the interactive isoline chart; the live
+  plot only redraws itself per sample.
+- The chart menu's "Show crosshair" uses a crosshair icon.
+
+### Fixed
+
+- Panning a `LinePlot` no longer zooms:
+  - A gesture pins the auto y-axis instead of letting it refit to the newly
+    visible data.
+  - A user y-range is no longer rounded out to nice ticks on every pan step.
+- Lines, areas, scatter points and `LinePlot` series are clipped at the plot
+  edge instead of being clamped (flattened) onto it.
 
 ## [0.3.0] - 2026-12-16
 

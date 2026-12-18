@@ -27,13 +27,12 @@ pub enum InteractionMode {
     /// No interaction enabled.
     #[default]
     None,
-    /// Explicit box-zoom mode: a plain left-drag box-zooms to (or out
-    /// through) the dragged rectangle. In [`InteractionMode::Pan`] box zoom
-    /// needs Shift+left-drag instead.
+    /// Left-drag box-zooms to (or out through) the dragged rectangle.
     Brush,
-    /// Enables the chart pointer gestures: left- or middle-drag pans,
-    /// Shift+left-drag box-zooms, Ctrl+left-drag zooms the axes, the wheel
-    /// zooms about the pointer and right-click opens the context menu.
+    /// Enables the chart pointer gestures: left-drag box-zooms (in when
+    /// dragged one way, out the other), middle-drag pans, Ctrl+left-drag
+    /// zooms the axis the drag moves along, the wheel zooms about the
+    /// pointer, double-click resets and right-click opens the context menu.
     Pan,
     /// Wheel zooms about the pointer.
     Zoom,
