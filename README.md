@@ -5,269 +5,339 @@
 [![Rust](https://img.shields.io/badge/rust-1.100%2B-orange?logo=rust)](rust-toolchain.toml)
 [![Edition](https://img.shields.io/badge/edition-2024-orange)](Cargo.toml)
 [![gpui-kit](https://img.shields.io/badge/gpui--kit-1.0-8a2be2)](https://crates.io/crates/gpui-kit)
-Lace's OKLCH theming engine and dock look, ported to
-[gpui-kit](https://crates.io/crates/gpui-kit) 1.0 (formerly `gpui-component`).
+
+Lace-gpui ports the **Lace** desktop look to
+[gpui-kit](https://crates.io/crates/gpui-kit) 1.0 (GPUI, formerly
+`gpui-component`) and adds a visualization stack and theme editor around it.
 
 [Lace](https://github.com/opticsWolf/Lace) (Apache-2.0, © opticsWolf) is a
-PySide6 docking framework. It derives a complete dock theme from three to five
-seed colours in OKLCH — Björn Ottosson's OKLab in polar form — and then lifts
-every token that still misses a WCAG contrast floor or a surface-separation
-floor. This crate ports:
+PySide6 docking framework. Its theme engine derives a complete dock palette
+from three to five seed colours in OKLCH (OKLab in polar form), then lifts any
+token that misses a WCAG contrast or surface-separation floor. Lace-gpui ports:
 
-- the **engine**: 37 curated themes, the contrast rulebook, and a
-  zero-dependency colour core;
-- the **bridge** onto gpui-kit's `Theme`, plus LaceStyle's flat widget layer;
-- the **Lace dock**: rounded, gapped panes, Lace's tab strip, auto-hide
-  sidebars, floating drag previews and the drop overlay.
+- the **OKLCH engine** — 37 curated themes, the contrast rulebook, a
+  zero-dependency colour core, theme JSON import/export and bounded role
+  overrides;
+- the **dock look** — rounded panes, configurable gaps, outlines, shadows and
+  glows, Lace edge-tab strips and accent stripes, auto-hide sidebars, full-width
+  top/bottom bands, persistent floating panes, Lace's drop overlay and restore
+  placeholders;
+- the **widget styling** — a bridge onto gpui-kit's `Theme`, LaceStyle's flat
+  widget layer, glow buttons, an optional modern look and pill tabs;
+- a **custom LaceStyle widget library** (`lace-widgets`), a **Theme Studio**
+  app, and a **visualization stack** (`lace-viz`, `lace-viz-gpui`) covering 2D
+  charts, 3D mesh/surface scenes and CPU/GPU/shared-texture presenters.
 
-The aim is screenshot parity with PySide Lace on the same theme.
+The aim is screenshot parity with PySide Lace on the same theme, while keeping
+gpui-kit's widgets and dock behaviour underneath.
 
 ```toml
 [dependencies]
-lace-gpui = { version = "0.2.0", features = ["gpui-fast"] }
+lace-gpui = { version = "0.4", features = ["gpui-fast"] }
 ```
 
-See [QUICKREF.md](QUICKREF.md) for the API at a glance and
-[ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together.
+See [QUICKREF.md](QUICKREF.md) for API snippets,
+[ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together, and
+[CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
-## Layout
+## Workspace at a glance
 
-| Module | What it is | Needs |
-|---|---|---|
-| `color` | OKLab/OKLCH math, WCAG contrast, gamut mapping, hex. Port of `lace/color_science.py` | nothing |
-| `engine` | `ThemeSpec` → `Tokens` derivation. Port of `build_theme` (`_DEPTH` steps, selection modes, `keep_tint`) | nothing |
-| `contrast` | The rulebook and its fixer. Port of `lace/theme_contrast.py` (`enforce`) | nothing |
-| `themes` | 37 curated presets in five groups (`ALL`, `GROUPS`, `by_name`) | nothing |
-| `skin` | The bridge: `apply("dracula", cx)` paints a running gpui-kit app and installs the dock styles | `gpui-kit` |
-| `base_style` | LaceStyle's flat widget layer over gpui-kit's stock widgets | `gpui-kit` |
-| `button` | `GlowButton`: theme-driven hover/press halos on stock buttons | `gpui-kit` |
-| `geometry` | `GeometryDockSkin`: gaps, rounded panes, outlines, shadow/glow, splitters | `gpui-kit` |
-| `edge_tabs` | `EdgeTabBar`: Lace's dock tab strip (outlines, accent stripe, overflow, close and pin buttons) | `gpui-kit` |
-| `sidebar` | `Sidebars`: auto-hide rails with peek, pin/unpin, drag-to-dock and three focus modes | `gpui-kit` |
-| `floating` | `FloatingPane` drag preview and Lace's five-target `drop_overlay` | `gpui-kit` |
-| `dock_icons` | The tabler icons Lace draws its close and title-bar buttons with | `gpui-kit` |
-
-The colour core, the engine, the contrast pass and the themes have **zero
-dependencies**. Only the GUI features pull in crates.
-
-### GPUI backend
-
-The gpui-kit modules need a GPUI backend, chosen by feature:
-
-| Feature | Backend |
+| Member | What it is |
 |---|---|
-| `gpui-fast` (recommended) | [GPUI Fast](https://github.com/longbridge/gpui-fast) |
-| `gpui-pre` | gpui 0.3 |
+| **`lace-gpui`** (root) | The OKLCH engine and gpui-kit bridge: themes, contrast, Lace dock skin, edge tabs and bands, sidebars, floating panes, layout restore, icons, modern look and widget styling. |
+| **`lace-widgets`** (`lace-widgets/`) | LaceStyle re-implemented as custom gpui widgets: buttons, checks/switches, fields, ranges, menus, tabs, containers, status widgets, scroll areas and item views, painted from vector glyphs and the installed `LaceStyle`. |
+| **`lace-viz`** (`crates/lace-viz/`) | Pure, GPUI-free visualization core: d3 scales/ticks/contours/decimation, mesh model, 3D scene/camera/transfer functions, CPU rasterizer and volume raycasting, movie export, and pure `px` chart builders/layouts/interaction. |
+| **`lace-viz-gpui`** (`crates/lace-viz-gpui/`) | GPUI adapters for `lace-viz`: `SceneView` with CPU/offscreen-wgpu/shared-texture presenters, the streaming `LinePlot`, and `ChartView` for every `px` chart kind. |
+| **`lace-theme-studio`** (`theme-studio/`) | A live theme editor app: `ThemeSpec` fields, overridable colour roles, LaceStyle geometry, the app profile (modern look, pill tabs and radius, dock geometry and sidebar focus), a widget Gallery and a live dock preview. |
 
-`wgpu` can be combined with either backend (`--features gpui-fast,wgpu`): it
-enables the offscreen `wgpu` 31 scene presenter and the workbench's GPU toggle.
-Without it, and whenever no GPU adapter can be opened at runtime, the CPU
-rasterizer is used.
+## Quick start
 
-`gpui-kit` alone names no backend and fails to build with a message saying
-so. `lace-widgets` defaults to `gpui-fast`; build it with
-`default-features = false, features = ["gpui-pre"]` for gpui 0.3.
+```rust
+// No GUI needed: the colour core, engine, contrast rulebook and themes have
+// zero dependencies.
+let tokens = lace_gpui::build(lace_gpui::themes::by_name("dracula").unwrap());
+assert!(!tokens.is_light);
 
-On Windows, GPUI Fast overflows the default 1 MB main-thread stack in debug
-builds. This workspace links its examples and tests with an 8 MB stack
-(`.cargo/config.toml`); an application should do the same, for example
-`-C link-arg=/STACK:8388608` under MSVC.
+// After gpui_kit::init(cx), paint a running gpui-kit app:
+lace_gpui::skin::apply("midnight", cx);       // palette + dock styles
+lace_gpui::skin::apply_base("midnight", cx);  // + LaceStyle's flat controls
+let next = lace_gpui::skin::apply_next("midnight", cx); // cycle all 37 themes live
 
-GPUI Fast 0.1.23 on Windows stops redrawing a window after its first frame
-([longbridge/gpui-fast#268](https://github.com/longbridge/gpui-fast/pull/268),
-fixed after that release). This workspace patches it from
-`patches/gpui-fast-windows`. A `[patch]` only applies to the workspace that
-declares it, so an application on gpui-fast 0.1.23 needs the same entry:
-
-```toml
-[patch.crates-io]
-gpui-fast-windows = { path = "path/to/patches/gpui-fast-windows" }
+// With the optional custom widget library:
+lace_widgets::install_preset("midnight", cx);
 ```
 
-The workspace also holds **`lace-widgets`**, which draws LaceStyle as custom
-gpui widgets (push buttons, checks, fields, ranges, containers, chrome, item
-views) with vector glyphs. The workbench example fills its panes with them.
+Every `skin::apply*` call:
 
-### Toolchain
+1. resolves the `ThemeSpec` (applying the optional modern look and any role
+   overrides);
+2. writes gpui-kit's `Theme` / `ThemeColor`, including radii, scrollbar mode
+   and light/dark mode, and maps stock scrollbar geometry to the slim Lace
+   track/thumb;
+3. installs the dock globals `TabEdgeStyle`, `SidebarStyle` and
+   `DropOverlayStyle`;
+4. syncs gpui-base's projection and refreshes every open window.
 
-The whole workspace is `edition = "2024"` and needs **Rust 1.100 or newer**:
-`lace-gpui`, `lace-widgets`, `crates/lace-viz` and `crates/lace-viz-gpui` all
-declare `rust-version = "1.100"`, and the workspace resolves with
-`resolver = "3"`. `rust-toolchain.toml` pins `1.100`, so a rustup checkout
-builds with the tested toolchain rather than whatever `stable` is:
+`skin::set_modern_look`, `skin::set_pill_tabs`, `skin::set_pill_radius` and
+`skin::set_shadow_scale` change the running look without restarting, and carry
+across later theme changes.
 
-```sh
-rustup toolchain install 1.100   # once; the file selects it afterwards
-cargo build --workspace --features gpui-fast
-```
+## Features and GPUI backends
+
+The workspace uses `edition = "2024"` and needs **Rust 1.100 or newer**
+(`rust-toolchain.toml` pins 1.100, and all crates declare `rust-version =
+"1.100"`). The colour core, engine, contrast pass and themes have no
+dependencies; GPUI code is behind features.
+
+### Root crate (`lace-gpui`)
+
+| Feature | Effect |
+|---|---|
+| *(default)* | Zero-dependency colour engine, themes and token extraction only. |
+| `gpui-kit` | Enables the backend-neutral bridge modules (skin, base style, geometry, sidebars, floating, JSON, overrides, placeholders, icons, restore, edge bands, etc.). Needs one backend feature; enabling it alone is a compile error. |
+| `gpui-fast` | Recommended backend: [GPUI Fast](https://github.com/longbridge/gpui-fast), plus `viz` and the visualization adapters. |
+| `gpui-pre` | The upstream gpui 0.3 backend, plus `viz`. |
+| `viz` | `lace-viz` and `lace-viz-gpui` (enabled by either backend feature because the workbench uses them). |
+| `wgpu` | Enables the offscreen `wgpu` 31 presenter (`lace-viz-gpui/wgpu`). The CPU rasterizer remains the default fallback. |
+| `shared-texture` | Windows + `gpui-fast` zero-copy D3D11/D3D12 texture presentation through patched `gpui-fast-d3d11`; implies `wgpu`, falls back to wgpu readback and then CPU. |
 
 ### Visualization crates
 
-`crates/lace-viz` is the workspace's pure visualization core, vendored from
-gpui-toolkit's ISC-licensed `gpui-mesh` and `gpui-scene3d` (see
-`crates/lace-viz/NOTICE.md`): mesh data model, orbit camera, transfer
-functions, chunk preparation, a CPU z-buffer rasterizer, volume raycasting and
-PNG/MP4 movie export. It has no GPUI dependency, so it builds on every backend
-and on wasm.
+- **`lace-viz`** has no GPUI or default `wgpu` dependency, so it builds on every
+  backend and on wasm. Optional features: `png` (frame PNG encoding), `mp4`
+  (H.264 movie export through a host `ffmpeg`), and `wgpu` (the vendored
+  offscreen `scene3d::gpu` renderer ported to wgpu 31 plus GPU preparation
+  helpers).
+- **`lace-viz-gpui`** defaults to `gpui-fast`; `gpui-pre` selects gpui 0.3.
+  `wgpu` adds `WgpuPresenter`; `shared-texture` (Windows + `gpui-fast`) adds
+  `SharedTexturePresenter`. Both crates are optional at the root and arrive
+  through `viz`.
+- **`lace-widgets`** defaults to `gpui-fast`; build it with
+  `default-features = false, features = ["gpui-pre"]` for gpui 0.3.
 
-`crates/lace-viz-gpui` adds the GPUI side: `SceneView`, an element that renders
-a `Scene` from a `Camera` through a pluggable presenter — [`CpuRaster`] by
-default — caching the frame under a presentation key and uploading it with
-`Window::paint_image`; and `LinePlot`, a reusable streaming 2D line plot with
-viewport-driven LTTB decimation, pan/wheel zoom, theme-aware styling and SVG
-export. With the `wgpu` feature it also provides `WgpuPresenter`, which renders
-the scene on a standalone offscreen `wgpu` 31 device and falls back to the CPU
-rasterizer when no GPU can be opened.
+On Windows, GPUI Fast overflows the default 1 MB main-thread stack in debug
+builds. This workspace links its examples and tests with an 8 MB stack
+(`.cargo/config.toml`); applications should do the same, for example
+`-C link-arg=/STACK:8388608` under MSVC.
 
-Both crates are optional and ride the backend features through the `viz`
-feature, so a default `cargo build` pulls neither. The root `wgpu` feature
-(`viz` plus `lace-viz-gpui/wgpu`) turns on the GPU presenter and the workbench's
-3D View GPU toggle. The workbench uses them:
-`cargo run --features gpui-fast --example lace_workbench` opens the **3D View**
-pane (drag to orbit, scroll to zoom, Fit, Wireframe, and with `wgpu` a GPU
-switch showing the active transport) beside the **2D Graphs** pane (spectrum
-and a live streaming series on `LinePlot`, contours, scatter/bars and SVG
-export).
+GPUI Fast 0.1.23 on Windows stops redrawing after its first frame
+([longbridge/gpui-fast#268](https://github.com/longbridge/gpui-fast/pull/268));
+the workspace patches it from `patches/gpui-fast-windows`. Other patches under
+`patches/` adapt `gpui-fast-d3d11` for shared-texture transport and `gpui-base`
+for Lace's scrollbar geometry. A `[patch]` only applies in the workspace that
+declares it; see [patches/README.md](patches/README.md) if an application needs
+the same patch.
 
-[`CpuRaster`]: crates/lace-viz-gpui/src/presenter.rs
+## The Lace look
 
-## Using it
+### Palette, contrast and themes
 
-```rust
-// Anywhere — no gpui in sight:
-let tokens = lace_gpui::build(lace_gpui::themes::by_name("dracula").unwrap());
-assert_eq!(tokens.panel_bg, [68, 71, 90, 255]);
+`color` holds pure OKLab/OKLCH math, gamut mapping, WCAG contrast and mixing.
+`engine` turns a `ThemeSpec` (seeds plus chassis geometry and state settings)
+into about 80 colour tokens; `contrast::enforce` then applies Lace 0.9.7's
+fixed-order rulebook — touch targets, surface separation, then text contrast —
+and bounds explicit seed colours to `EXPLICIT_MAX_DE`. `themes` ships 37
+presets in Lace's five menu groups.
 
-// In a gpui-kit app, after `gpui_kit::init(cx)`:
-lace_gpui::skin::apply("midnight", cx);          // palette + dock styles
-lace_gpui::skin::apply_base("midnight", cx);     // + LaceStyle's flat controls
-let now = lace_gpui::skin::apply_next(&now, cx); // cycle all themes live
-```
+`theme_json` reads and writes both Lace's seed/spec JSON and gpui-kit's
+`ThemeConfig` / `ThemeSet` form, returning errors as values. `overrides`
+accepts a sparse map of gpui-kit role names on top of a theme, checks each
+against the resolved palette, corrects within `EXPLICIT_MAX_DE` and reports
+what moved; roles Lace composes from other tokens are listed in
+`overrides::UNSUPPORTED`.
 
-Every `apply*` call does three things:
+`skin::apply_theme_json` and `skin::apply_overrides` apply those files/maps
+through the normal theme path. All 37 presets can be exported with
+`skin::theme_set_json()`.
 
-- writes the gpui-kit `Theme`;
-- installs the three dock-style globals: `TabEdgeStyle`, `SidebarStyle` and
-  `DropOverlayStyle`;
-- refreshes the windows.
+### Dock chrome and styling
 
-A dock built with `GeometryDockSkin` picks up a new theme on the next frame.
+- **`geometry`** — `GeometryDockSkin` implements gpui-kit's dock renderer
+  seams. `DockGeometryStyle` configures inter-dock gaps and outer inset, pane
+  and group radii, themed or explicit outlines, shadows/glows and
+  `SplitterStyle` (thickness, length, caps, colours, grow animation).
+  Per-panel `PanelEffect` overrides are available too; the default reproduces
+  the stock gpui-kit look.
+- **`edge_tabs`** — `EdgeTabBar` draws Lace's outlined tab strip when the theme
+  asks for it: edge outlines, active accent stripe (`TabIndicator::Top` or
+  `Bottom`), title rule, unfocused dimming, `below_title` frames, overflow
+  arrows, close/pin buttons, zoom and panel tools. It keeps the stock dock's
+  select/close/reorder/drag/merge behaviour.
+- **`sidebar`** — `Sidebars` wraps a `DockArea` with left, right and bottom
+  rails. Hovering a tab peeks its panel; clicking opens it until Escape, a
+  click elsewhere or another click on the tab. The title-bar pin button unpins
+  back into the originating group, and dragging a rail tab docks it. Focus
+  modes are `SidebarFocus::{TakeAndRestore, TakeOnly, NoTransfer}`. The same
+  wrapper owns full-width **top and bottom edge bands** (`edge_bands`) with
+  saved heights and panel content, plus restore/adopt support.
+- **`floating`** — `FloatingPane` is the live drag preview at 88% opacity;
+  `drop_overlay` draws Lace's translucent region and five-target cross with the
+  hovered target lit. `FloatingLayer` keeps panes genuinely floating outside
+  the dock, with saved/restored positions and missing-panel entries kept.
+- **`dock_icons` / `icons`** — the embedded tabler dock icon set and an icon
+  provider registry with named SVG sets and fallback lookup.
+- **`restore` / `placeholder`** — helpers for restoring a dock layout across
+  runs: `restore::track` remembers how to remove panels rebuilt by a panel
+  registry, `DockSpot` records where a panel came from, and `MissingPanel` /
+  `missing_panel_view` draw a theme-styled stand-in for a panel this build
+  cannot construct while preserving its saved entry.
+- **`base_style` / `button`** — `BaseStyle` adds LaceStyle's flat outlines,
+  state steps, focus treatment, scrollbar/slider mixes and shallow depth to
+  stock gpui-kit widgets (`skin::apply_base` / `WidgetStyle::LaceBase`).
+  `GlowButton` adds theme-driven hover and press halos to any stock button with
+  one call.
+- **Modern look and pill tabs** — `modern` + `skin::set_modern_look(true)`
+  optionally shifts a theme toward a more vibrant palette, stronger text and
+  borders, raised control fills and soft elevation shadows. Pill tabs are
+  independent: `skin::set_pill_tabs(true)` draws dock tabs, sidebar rail
+  buttons and `lace-widgets` tabs as separated rounded pills with an optional
+  `pill_radius` override. `LaceStyle` exposes global `shadow_strength`,
+  `shadow_blur` and `popup_shadow` scales; Theme Studio edits the same
+  settings.
 
-## The Lace dock
+### `lace-widgets`
 
-```rust
-use lace_gpui::geometry::{DockGeometryStyle, GeometryDockSkin, OutlineStyle, SplitterCap, SplitterLength};
-use lace_gpui::sidebar::{SidebarFocus, Sidebars};
+`lace-widgets` re-implements LaceStyle's widget layer as custom gpui widgets
+rather than restyling gpui-kit's stock ones:
 
-let style = DockGeometryStyle::new()
-    .gap(px(7.))
-    .gap_outer(px(6.))
-    .panel_radius(cx.theme().radius_lg)        // the theme's corner_radius
-    .outline(OutlineStyle::themed(px(1.)))
-    .splitter(|s| s.thickness(px(3.)).length(SplitterLength::Percent(1.0)).cap(SplitterCap::Rounded));
+- `style` — pure `LaceStyle` palette, tokens, rules, tones, modern/pill/shadow
+  settings, font scaling (`FONT_SCALE_RANGE = 0.75..=2.0`) and installation
+  (`install`, `install_preset`, `with_font_scale`, `with_accent`);
+- `glyph` — vector-drawn chevrons, ticks, crosses, arrows and arcs;
+- `controls` — push/tool/flat buttons, button rows, checkboxes, radio buttons,
+  switches, segmented controls, ratings, line edits, editable combo boxes,
+  spin boxes, text editors, sliders, dynamic sliders, dials, progress bars
+  and rings, tooltips, group boxes, collapsible sections, tool boxes, tab bars
+  and tab widgets, menu bars/menus/items, splitters, scrollbars/scroll areas,
+  alerts, tags, badges, avatars, links, breadcrumbs, pagination and steppers;
+- `views` — item models and views (`ItemView`, table/tree/list modes, lazy row
+  fetching, sorting, filtering, pinned columns, inline delegates) used by the
+  workbench and Theme Studio.
 
-let (area, skin) = GeometryDockSkin::dock_area("main", None, style, window, cx);
-skin.set_close_button_visible(true, cx);
-// ... area.update(cx, |a, cx| { a.set_center(..); a.set_dock(..); });
+## Visualization stack
 
-let sidebars = cx.new(|cx| {
-    let mut s = Sidebars::new(area.clone(), &skin, cx);
-    s.pinnable(&console, Some(icon));          // name every panel that may be pinned
-    s
-});
-sidebars.update(cx, |s, cx| s.set_focus_behavior(SidebarFocus::TakeAndRestore, cx));
-// Render `sidebars` as the window's root content instead of `area`.
-```
+### `lace-viz`
 
-What follows the theme:
+Pure data and layout code, unit-testable without a display:
 
-- **Pane body**: filled with Lace's `PANEL.bg_normal` (`Tokens::panel_bg`).
-  The gap between panes shows the theme background.
-- **Tab strip**: Lace's measured paddings (lead 8, 4 before the close box,
-  24 px close box, tail 5, 3 px between tabs), the top-corner radius and the
-  outline. The active tab's accent stripe sits on the bottom edge (2 px on
-  the classics, 1.5 px on the Neo themes). Some themes have no stripe:
-  tokyo_night, neon_dusk and the haze family. When a group loses focus, its
-  active tab dims.
-- **Sidebars**: rails along the left, right and bottom edges. Tabs are 28 px
-  wide with rounded outlines and a left-to-right hover gradient.
-  - Hovering a tab *peeks* its panel, which hides when the pointer leaves.
-  - Clicking a tab *opens* the panel; Escape or a click elsewhere closes it.
-  - The title bar's pin button unpins a panel back into its old group.
-  - Dragging a sidebar tab onto the dock docks it there.
-- **Focus modes** (`SidebarFocus`), Lace's three:
-  - **Take Focus & Restore** (default): opening focuses the panel, and
-    closing gives focus back to where it was.
-  - **Take Focus Only**: opening focuses the panel; nothing is restored.
-  - **No Focus Transfer**: opening leaves focus where it is. Clicking into
-    the panel still focuses it.
-- **Drag and drop**: a dragged pane floats whole, with its tab strip and live
-  content, at 88 % opacity. The hovered area shows Lace's translucent overlay
-  and the cross of five drop targets.
+- **`d3`** — vendored linear/log/time/ordinal/band scales, ticks, marching-
+  squares contours, hexbin, Delaunay/Voronoi, hierarchy layouts, force layout,
+  Sankey/chord helpers and LTTB/min-max decimation.
+- **`mesh` / `scene3d`** — structured and unstructured datasets, fields,
+  composite data, time series, chunk preparation, orbit camera, clipping,
+  transfer functions, CPU z-buffer rasterizer, volume raycasting, scene
+  animation/playback, legend/colorbar drawing, PNG/MP4 movie frames, retained
+  and GPU preparation helpers.
+- **`px`** — pure chart builders, validation, scales, frame/legend/colorbar
+  layout, colour scales (`ColorScale`, `ColorRange`), annotations and shared
+  interaction state. Chart families include line, scatter, bar, area,
+  histogram, heatmap, box plot, pie/donut, filled contour, isoline, treemap,
+  violin, ridgeline, polar/radar, hexbin, density contour, sunburst, icicle,
+  circle pack, tree/dendrogram, Voronoi, Sankey, chord, force network,
+  3D line/scatter, facet grids (small multiples) and **dual y-axis** charts.
+- Dual-axis charts give each series an axis (`YAxisSide::Left` or `Right`)
+  with independent domains and scale kinds, show the axis in the legend, track
+  one active axis (left by default), and expose click/pan/zoom/fit state in
+  `DualAxisInteraction`.
 
-What gpui-kit 0.8 could and could not express (audited before the 1.0 upgrade) is in
-[docs/gpui-kit-0.8-feasibility.md](docs/gpui-kit-0.8-feasibility.md). The
-short version:
+### `lace-viz-gpui`
 
-- **Exact:** rounded panes, gap colour and width (across split seams, dock
-  regions and the outer frame), splitter thickness, length and caps, and
-  outlines.
-- **Effects** (shadow and glow) are the group frame's own `BoxShadow`.
-  gpui-kit has no separate unclipped layer, but paint order still keeps them
-  in the gap.
-- **Vertical split gaps are painted, not laid out.** `ResizablePanel` is
-  always a row, so a group in a `v_split` paints its card inset by half the
-  gap.
-- **Gaps wider than 9 px** leave inert strips at split seams, because the hit
-  band is a crate-private constant in gpui-base.
-- **Dock-edge resize handles** keep the stock look; `DockSkin` owns them.
+- **`SceneView`** — paints a `Scene` from a `Camera` through a pluggable
+  `ScenePresenter`, caching the frame by presentation key and uploading it via
+  `Window::paint_image`. It exposes orbit, dolly, pan, fit and render-frame
+  helpers. Presenters form a fallback chain: `SharedTexturePresenter` (optional
+  zero-copy D3D11/D3D12 ring on Windows + `gpui-fast`) → `WgpuPresenter`
+  (offscreen wgpu 31 device with scene caching) → `CpuRaster`. `describe()`
+  reports the live transport and fallback reason.
+- **`LinePlot`** — a reusable streaming 2D line plot: growing/capacity-capped
+  series, optional sorted-X visible-window slicing, viewport-driven LTTB
+  decimation, linear/log axes, theme-aware `PlotStyle`, optional point markers,
+  crosshairs/tooltips, SVG export, and a **follow window**
+  (`set_follow_window`) that stays pinned to the newest samples until the user
+  pans or zooms, then resumes on double-click, Fit or Reset view.
+- **`px` (`ChartView`)** — GPUI half of every `px` builder
+  (`BuildChart::build(cx)`), painted with gpui-kit paths, quads and shaped
+  text from the active theme (`PxStyle::from_theme`). All 2D charts share
+  hover tooltips/crosshairs, annotations, the right-click chart menu
+  (reset view, zoom in/out, fit, reset X/Y, tooltips, crosshair, copy values)
+  and mouse/keyboard navigation; 3D charts embed `SceneView`.
+- **Chart mouse model:**
+  - plain left-drag or middle-drag pans;
+  - **Shift + left-drag** box-zooms (left→right zooms in, right→left zooms out);
+  - **Ctrl + left-drag** zooms the axes continuously around the press point;
+  - wheel or pinch zooms around the pointer;
+  - double-click resets the view; `InteractionMode::Brush` is an explicit
+    box-zoom mode;
+  - on dual-axis charts, pan/zoom change X plus the **active** Y axis only;
+    clicking a series (points or line) or an axis line/ticks/label area makes
+    that axis active. Fit/reset apply to both axes.
+- Rendering clips lines, areas, points and SVG exports to the plot rectangle
+  instead of compressing values into the canvas.
+
+The workbench's **Charts** pane demonstrates almost every chart family; the
+**2D Graphs** pane shows `LinePlot` streaming and px charts; **3D View** shows
+a `SceneView` torus with wireframe/fit/orbit/zoom and the GPU transport
+options; **Theme Studio** previews the dock and widget gallery live.
+
+## Theme Studio
+
+`theme-studio/` is the `lace-theme-studio` app (`cargo run -p
+lace-theme-studio`). It is a dock application for building and testing themes
+interactively:
+
+- edit every `ThemeSpec` colour/geometry/contrast field, overridable gpui-kit
+  roles, LaceStyle geometry and the app profile (`modern_look`, `pill_tabs`,
+  optional `pill_radius`, dock preset/geometry overrides, sidebar focus and
+  widget style);
+- tooltips on settings, undo/redo and save/load of a versioned studio JSON
+  document that round-trips theme specs, overrides and app settings;
+- a live dock preview and a **Gallery** tab covering nearly every widget type,
+  including pill-aware tabs and the modern look.
 
 ## Examples
 
-All but `dump_tokens` need `--features gpui-fast`.
+All examples except `dump_tokens` need a backend feature, normally
+`--features gpui-fast`.
 
 | Example | What it shows |
 |---|---|
-| `lace_workbench` | The full Lace look. The dock, edge tabs, sidebars, floating panes and drop overlay are filled with `lace-widgets` panes, plus the **3D View** (`lace-viz-gpui`, GPU toggle when built with `wgpu`) and **2D Graphs** (`LinePlot` plus `gpui-kit` charts) panes. The toolbar has theme and preset pickers and the sidebar focus mode. Takes an optional theme name. |
-| `dock_geometry` | The geometry skin on stock gpui-kit panels: three presets, a Split lab, and a per-panel shadow toggle. |
-| `gallery` | A dock application with a per-token Geometry lab and the Lace style / Theme only toggle. |
-| `widgets` | The gpui-kit component catalogue under a Lace theme. |
-| `buttons` | The `GlowButton` halos. |
-| `button-group-repro` | A reproduction of an upstream `ButtonGroup` stack overflow. |
-| `dump_tokens` | Every theme's enforced `Tokens` as JSON. Needs no display. |
-| `lace-widgets`: `lacestyle` | The LaceStyle widget catalogue. |
+| `lace_workbench` | The full Lace dock: `GeometryDockSkin`, edge tabs, top/bottom edge bands, sidebars, floating panes, drop overlay, save/load layout round trips and missing-panel placeholders. Panes include editor/search/data/layout demos, **3D View**, **2D Graphs** (4,096-bin spectrum, 25 Hz follow-mode `LinePlot`, px isolines, calibration line and channel bars) and **Charts** (nearly every px chart kind, including dual y-axis). Toolbar switches theme, dock preset, modern look, pill tabs, sidebar focus and GPU transports; layout/theme JSON and `--selfcheck` are supported. |
+| `dock_geometry` | The geometry skin over stock gpui-kit panels: three presets, a Split lab and a per-panel shadow toggle. |
+| `gallery` | A gpui-kit dock application with live theme cycling and a per-token Geometry lab. |
+| `widgets` | A full-window gpui-kit widget catalogue under the current Lace theme. |
+| `buttons` | `GlowButton` hover and press halos. |
+| `button-group-repro` | Reproduction of an upstream `ButtonGroup` stack-overflow issue. |
+| `dump_tokens` | Writes every theme's enforced `Tokens` as JSON; needs no display. |
+| `fast_probe` | Minimal backend probe: ticking frame and click counters with no Lace code. |
+| `lace-widgets`: `lacestyle` | LaceStyle widget catalogue: primitives and states, widget gallery, item views, splitters and the kit page. |
+| `lace-widgets`: `lazy_table` | Lazy million-row table and tree with on-demand row fetching. |
 
 ```sh
 cargo run --release --features gpui-fast --example lace_workbench -- violet_haze
-```
-
-```sh
 cargo run --features gpui-fast --example dock_geometry
-```
-
-```sh
 cargo run --example dump_tokens > tokens.json
-```
-
-```sh
 cargo run -p lace-widgets --example lacestyle
+cargo run -p lace-widgets --example lazy_table
+cargo run -p lace-theme-studio
 ```
 
 ## The themes
 
+The 37 presets live in `src/themes.rs`, grouped in Lace's menu order:
+
 | Group | Themes |
 |---|---|
-| Basics (classic 4 px chassis, darker hovers, faint outlines) | midnight, dark, mocha, slate, caramel, neutral, cream, light |
-| Basics Neo (rounder Neo chassis, 1.5 px tab stripe) | midnight_neo, dark_neo, mocha_neo, slate_neo, caramel_neo, neutral_neo, cream_neo, light_neo |
-| Editor Classics (stock chassis, lighter hovers) | dracula, monokai, nordic, catppuccin, tokyo_night, solarized_dark, solarized_light |
-| Neon | cyberpunk_neon, neon_dusk |
-| Edge Treatments (outlined tabs and frames) | cyberpunk_edge(_neutral, _light), violet_haze(_neutral, _light), midnight_haze(_neutral, _light), slate_amber_dark, slate_amber, slate_amber_light |
+| Basics (classic 4 px chassis, darker hovers, faint outlines) | `midnight`, `dark`, `mocha`, `slate`, `caramel`, `neutral`, `cream`, `light` |
+| Basics Neo (rounder 10 px chassis, 1.5 px tab stripe) | the Basics names with a `_neo` suffix |
+| Editor Classics (stock chassis, lighter hovers) | `dracula`, `monokai`, `nordic`, `catppuccin`, `tokyo_night`, `solarized_dark`, `solarized_light` |
+| Neon | `cyberpunk_neon`, `neon_dusk` |
+| Edge Treatments (outlined tabs and frames) | `cyberpunk_edge`, `violet_haze`, `midnight_haze` (each also `_neutral` and `_light`), `slate_amber_dark`, `slate_amber`, `slate_amber_light` |
 
-The palettes are ported one for one from `lace/dock_custom_theme.py`.
-`themes::GROUPS` lists them in Lace's menu groups. `themes::by_name` ignores
-case and treats `-` and spaces as `_`.
+The palettes are ported one for one from Lace's `lace/dock_custom_theme.py`.
+`themes::GROUPS` lists them by menu group and `themes::by_name` ignores case
+and treats `-` and spaces as underscores.
 
-## Fidelity notes
+### Fidelity notes
 
 This is a faithful port of Lace 0.9.7's build path:
 
@@ -281,86 +351,59 @@ There are two documented simplifications:
 1. **No Qt palette roles.** gpui has no Fusion bevel. `color_light`,
    `color_mid` and `color_dark` ride along in `Tokens`, but no gpui-kit field
    consumes them.
-2. **Status visibility floor.** `enforce` gains one small rule that Lace
-   applies at a different layer: a status colour must reach 2.9:1 on a dark
-   canvas, or 1.2:1 on a light one.
+2. **Status visibility floor.** `enforce` adds one small Lace-style rule at a
+   different layer: a status colour must reach 2.9:1 on a dark canvas, or
+   1.2:1 on a light one.
 
 Lace's sidebar hover gradient (`tab_bg_hover_start` → `end`) is drawn as a
-gradient by `Sidebars`. gpui-kit's own `sidebar_accent` field takes the start
-stop.
+gradient by `Sidebars`; gpui-kit's `sidebar_accent` field takes the start stop.
+`tests/classic_parity.rs` pins the eight classic Basics token for token against
+Lace 0.9.7. A few second-order differences remain outside them: catppuccin and
+tokyo_night solve shared text as one grouped contrast pass, a few RGB steps from
+Lace's sequential pass, and solarized_dark keeps the port's status floor.
 
-`tests/classic_parity.rs` checks the eight classic Basics token for token
-against Lace 0.9.7. A few second-order differences remain outside them:
-
-- catppuccin and tokyo_night solve their shared text as one grouped contrast
-  pass, which lands a few RGB steps from Lace's sequential pass;
-- solarized_dark keeps the port's status floor.
-
-## The bridge
-
-`skin::apply_to_theme_color` maps about 125 of gpui-kit 1.0's `ThemeColor`
-fields from the `Tokens`:
-
-- backgrounds and text pairs;
-- tabs (Lace's tab strip *is* the title strip) and the sidebar;
-- lists and tables (zebra rows take Lace's `alternate_base`);
-- popovers (Lace's tooltip pair);
-- status colours with readable foregrounds;
-- the chart ramp and the base-16 stand-ins.
-
-Fields Lace doesn't model keep whatever the initialized theme already had.
-
-The non-colour knobs:
-
-- `radius` ← `control_radius`;
-- `radius_lg` ← `corner_radius`;
-- `scrollbar_mode` ← the spec's scrollbar choice;
-- `mode` ← `is_light`.
-
-`skin::tab_edges`, `skin::sidebar_style` and `skin::drop_overlay_style` derive
-the dock globals. `skin::dock_chrome` picks gpui-kit's `PanelStyle`.
-
-LaceStyle's widget layer and its limits are described in
-[docs/lace-style-widgets.md](docs/lace-style-widgets.md).
-
-## Tests
+## Tests and checks
 
 ```sh
-cargo test
-```
-
-```sh
-cargo test --features gpui-fast
-```
-
-```sh
-cargo test -p lace-widgets
-```
-
-```sh
+cargo test --workspace --features gpui-fast -j 4
+cargo test --workspace --features gpui-fast,wgpu -j 4
+cargo clippy --workspace --features gpui-fast
 cargo check --all-targets --features gpui-fast
 ```
 
-| Suite | Tests | Covers |
-|---|---|---|
-| lib (`--features gpui-fast`) | 83 | Colour math, `BaseStyle`, the skin's theme-to-dock mapping (tab stripes, sidebar rings), geometry defaults and side ownership, overflow, floating sizes and sidebar layout |
-| `tests/engine.rs` | 16 | Every theme derives with a unique fingerprint. Text, surface and status floors, `keep_tint`, geometry passthrough, explicit-colour caps |
-| `tests/classic_parity.rs` | 1 | The classic Basics' shared tokens pinned to Lace 0.9.7 |
-| `lace-widgets` | 53 | LaceStyle tones, rules and paint |
-| `crates/lace-viz` | 343 | Vendored mesh/scene3d CPU core: geometry and grid limits, camera precision, surface extraction, the rasterizer, transfer functions, volume marching, movie frames, and the five allocation contracts (258 unit, 50 integration, 35 doctests). `--features wgpu` adds 4 GPU renderer tests (`camera_precision`, `gpu_upload_limits`) |
-| `crates/lace-viz-gpui` | 18 | Presenter and `SceneView` rendering/caching, `LinePlot` streaming and SVG, `PlotStyle`, and frame conversion. `--features wgpu` adds 4 `WgpuPresenter`/presenter-switch tests |
+The workspace tests cover:
 
-`cargo test --workspace --features gpui-fast` runs all of them (516 passed,
-12 ignored with this revision); `--features gpui-fast,wgpu` runs 524 passed,
-12 ignored, including the GPU presenter tests against the local adapter.
+- **lace-gpui** — colour math and gamut/contrast reference values, theme
+  derivation/unique fingerprints, contrast/separation floors and overrides,
+  JSON round trips, the theme-to-dock mapping (tab stripes, pill mode, sidebar
+  rings), geometry defaults/side ownership/effect order, overflow, floating
+  sizes, sidebar layout/focus, restore/placeholder state and the classic parity
+  fixture;
+- **lace-widgets** — LaceStyle tones, rules, paint states, glyphs, controls,
+  views and font scaling;
+- **lace-viz** — vendored mesh/scene3d CPU core, grid/allocation limits,
+  camera precision, surface extraction, rasterization, transfer functions,
+  volume marching, movie frames, d3 scales/contours/decimation, every px chart
+  family, dual-axis axis assignment/active switching/active-only interaction,
+  and doctests; `--features wgpu` adds the GPU renderer/upload checks;
+- **lace-viz-gpui** — presenter and `SceneView` caching/rendering, `LinePlot`
+  streaming/decimation/follow mode/SVG, `PlotStyle`, pixel golden-image tests
+  for the chart families, and with `wgpu` the offscreen presenter tests;
+- **lace-theme-studio** — studio document defaults, JSON app-profile
+  round-trips and palette/override handling.
 
-A GUI build (`gpui-fast` or `gpui-pre`) links GPUI's windowing stack. On a headless Linux
+`cargo test --workspace --features gpui-fast,wgpu` additionally exercises the
+GPU presenter against the local adapter where available. A GUI build
+(`gpui-fast` or `gpui-pre`) links GPUI's windowing stack: on a headless Linux
 box it needs `libxkbcommon`, `libxkbcommon-x11` and related packages;
 `cargo check` needs none of them.
 
-## License
+## License and attribution
 
-Apache-2.0. The OKLab constants are Björn Ottosson's (MIT-licensed
-reference). The theme engine, the palettes, the chassis and the dock design
-are opticsWolf's Lace, ported with the license and attribution intact. See
-`LICENSE` and `NOTICE`.
+Apache-2.0. The OKLab constants are Björn Ottosson's (MIT-licensed reference).
+The theme engine, palettes, chassis and dock design are opticsWolf's Lace,
+ported with licence and attribution intact. `crates/lace-viz` vendors the
+ISC-licensed CPU core of [gpui-toolkit](https://github.com/pierreaubert/gpui-toolkit)
+(mesh, scene3d, d3, px, profiler helpers) and ports the offscreen wgpu renderer
+to wgpu 31; every copied file retains its upstream header. See [LICENSE](LICENSE),
+[NOTICE](NOTICE) and [crates/lace-viz/NOTICE.md](crates/lace-viz/NOTICE.md).
