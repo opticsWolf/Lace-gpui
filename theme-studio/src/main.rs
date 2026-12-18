@@ -9,6 +9,9 @@
 //! ```
 
 mod doc;
+mod help;
+
+use help::Setting;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -18,12 +21,20 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::TaskExt as _;
 use gpui_kit::base::dock::PanelView as BasePanelView;
+use gpui_kit::component::button::{Button as KitButton, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox as KitCheckbox;
 use gpui_kit::component::dock::{
     BasePanel, DockLayout, DockPlacement, Panel, PanelEvent, PanelHandle, PanelId,
 };
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{
+    Input as KitInput, InputEvent, InputState, Textarea as KitTextarea, TextareaState,
+};
+use gpui_kit::component::list::ListItem as KitListItem;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::slider::{Slider as KitSlider, SliderState};
+use gpui_kit::component::switch::Switch as KitSwitch;
 use gpui_kit::component::theme::{ActiveTheme, Theme};
-use gpui_kit::component::Icon;
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 
 use lace_gpui::color::{self, Rgba};
@@ -43,8 +54,11 @@ use lace_gpui::skin::{self, WidgetStyle};
 use lace_viz_gpui::{LinePlot, PlotStyle};
 use lace_widgets::controls as lw;
 use lace_widgets::controls::{CheckState, Tone};
+use lace_widgets::glyph::{self, Dir};
 use lace_widgets::style::{hsla, rules, ActiveStyle, LaceStyle, State};
-use lace_widgets::views::{Column, Delegate, ItemModel, ItemView, Mode, Value};
+use lace_widgets::views::{
+    Column, Delegate, ItemModel, ItemView, Mode, SelectionMode, Value,
+};
 
 use doc::{AppDoc, DockPreset, SidebarFocusDoc, StyleDoc, StudioDoc, WidgetStyleDoc};
 
@@ -59,6 +73,34 @@ const THEMES: &[&ThemeSpec] = &lace_gpui::themes::ALL;
 /// A Lucide icon from gpui-kit's bundled assets, by file name.
 fn lucide(name: &str) -> Icon {
     Icon::empty().path(format!("icons/{name}.svg"))
+}
+
+/// The hover tooltip bubble for a Studio setting, painted by LaceStyle.
+struct TipView(SharedString);
+
+impl Render for TipView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = cx.lace().clone();
+        lw::tooltip(&style, State::NORMAL, self.0.clone()).max_w(px(300.))
+    }
+}
+
+/// Wrap `el` in a hoverable row that shows `text` as a LaceStyle tooltip.
+fn with_tip(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    el: impl IntoElement,
+) -> impl IntoElement {
+    let text = text.into();
+    div()
+        .id(id)
+        .tooltip(move |_, cx| cx.new(|_| TipView(text.clone())).into())
+        .child(el)
+}
+
+/// Wrap an editor row with the help text for `setting`.
+fn setting_tip(id: impl Into<ElementId>, setting: Setting, el: impl IntoElement) -> impl IntoElement {
+    with_tip(id, setting.text(), el)
 }
 
 /// A widget callback that updates view `V` and repaints it.
@@ -628,6 +670,1098 @@ impl Render for PreviewChart {
     }
 }
 
+struct PreviewGallery {
+    focus: FocusHandle,
+    // Buttons and selection controls.
+    toggle: bool,
+    segment: usize,
+    check: [CheckState; 2],
+    rating: usize,
+    switch: bool,
+    // Inputs and ranges.
+    line: Entity<InputState>,
+    line_masked: Entity<InputState>,
+    line_disabled: Entity<InputState>,
+    line_focus: Entity<InputState>,
+    combo: usize,
+    combo_edit: Entity<InputState>,
+    spin: f64,
+    text: Entity<TextareaState>,
+    text_disabled: Entity<TextareaState>,
+    slider: f64,
+    dynamic: f64,
+    dial: f64,
+    // Tabs, navigation and layout.
+    tab_north: usize,
+    tab_south: usize,
+    tab_west: usize,
+    tab_east: usize,
+    page: usize,
+    step: usize,
+    tool_box: usize,
+    menu_nav: lw::MenuNav,
+    // Item views.
+    list: Entity<ItemView>,
+    tree: Entity<ItemView>,
+    // gpui-kit stock widgets.
+    stock_input: Entity<InputState>,
+    stock_textarea: Entity<TextareaState>,
+    stock_slider: Entity<SliderState>,
+    stock_check: bool,
+    stock_switch: bool,
+}
+
+dock_panel!(PreviewGallery, "Gallery", "layout-grid");
+
+fn gallery_menu_entries() -> Vec<lw::MenuEntry> {
+    vec![
+        lw::MenuEntry::section("Edit"),
+        lw::MenuEntry::action(lw::MenuAction::new("Undo").shortcut("Ctrl+Z")),
+        lw::MenuEntry::action(lw::MenuAction::new("Redo").shortcut("Ctrl+Y").disabled(true)),
+        lw::MenuEntry::Separator,
+        lw::MenuEntry::action(lw::MenuAction::new("Show grid").checked(true)),
+        lw::MenuEntry::action(lw::MenuAction::new("Snap to grid").radio(true)),
+        lw::MenuEntry::action(lw::MenuAction::new("Snap to guides").radio(false)),
+        lw::MenuEntry::Separator,
+        lw::MenuEntry::submenu(
+            lw::MenuAction::new("Theme"),
+            vec![
+                lw::MenuEntry::action(lw::MenuAction::new("Midnight")),
+                lw::MenuEntry::action(lw::MenuAction::new("Dracula")),
+                lw::MenuEntry::submenu(
+                    lw::MenuAction::new("More"),
+                    vec![lw::MenuEntry::action(lw::MenuAction::new("Custom…"))],
+                ),
+            ],
+        ),
+    ]
+}
+
+impl PreviewGallery {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let list_model = cx.new(|_| {
+            ItemModel::list([
+                "src/engine.rs",
+                "src/overrides.rs",
+                "src/geometry.rs",
+                "src/sidebar.rs",
+                "src/skin.rs",
+                "src/themes.rs",
+                "lace-widgets/style",
+                "lace-widgets/views",
+            ])
+        });
+        let list = cx.new(|cx| {
+            ItemView::new(&list_model, Mode::List, cx)
+                .alternating(true)
+                .with_selected(&[1], cx)
+        });
+
+        let tree_model = cx.new(|_| {
+            let mut model = ItemModel::new(["Name", "Kind"]);
+            let groups: [(&str, &[&str]); 3] = [
+                ("theme-studio", &["main.rs", "doc.rs", "help.rs"]),
+                ("lace-widgets", &["controls", "views", "style"]),
+                ("src", &["engine.rs", "overrides.rs", "geometry.rs"]),
+            ];
+            for (gi, (folder, files)) in groups.into_iter().enumerate() {
+                let parent =
+                    model.add_row(None, vec![Value::from(folder), Value::from("folder")]);
+                for file in files {
+                    let kind = if file.contains('.') { "file" } else { "folder" };
+                    model.add_row(Some(parent), vec![(*file).into(), kind.into()]);
+                }
+                model.set_expanded(parent, gi == 0);
+            }
+            model
+        });
+        let tree = cx.new(|cx| {
+            ItemView::new(&tree_model, Mode::Tree, cx)
+                .column(0, Column::interactive(170.))
+                .column(1, Column::stretch())
+                .selection_mode(SelectionMode::Extended)
+                .sorting(true)
+                .alternating(true)
+                .with_selected(&[2], cx)
+        });
+
+        let entries = gallery_menu_entries();
+        let menu_nav = lw::MenuNav::first(&entries);
+
+        Self {
+            focus: cx.focus_handle(),
+            toggle: true,
+            segment: 1,
+            check: [CheckState::Checked, CheckState::Unchecked],
+            rating: 4,
+            switch: true,
+            line: input(window, cx, "A Lace line edit"),
+            line_masked: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .default_value("secret-token")
+            }),
+            line_disabled: input(window, cx, "Disabled field"),
+            line_focus: input(window, cx, "Focused field"),
+            combo: 0,
+            combo_edit: input(window, cx, "Editable combo"),
+            spin: 42.0,
+            text: cx.new(|cx| {
+                TextareaState::new(window, cx).default_value(
+                    "A Lace TextEdit: LaceStyle's TextEdit, its scrollbar and selection follow \
+                     the palette, frame radius and scrollbar geometry.",
+                )
+            }),
+            text_disabled: cx.new(|cx| {
+                TextareaState::new(window, cx).default_value("Disabled text edit")
+            }),
+            slider: 58.0,
+            dynamic: 250.0,
+            dial: 135.0,
+            tab_north: 0,
+            tab_south: 0,
+            tab_west: 0,
+            tab_east: 0,
+            page: 2,
+            step: 1,
+            tool_box: 0,
+            menu_nav,
+            list,
+            tree,
+            stock_input: input(window, cx, "gpui-kit Input"),
+            stock_textarea: cx.new(|cx| {
+                TextareaState::new(window, cx).default_value("gpui-kit Textarea")
+            }),
+            stock_slider: cx.new(|_| {
+                SliderState::new()
+                    .min(0.)
+                    .max(100.)
+                    .step(1.)
+                    .default_value(64.)
+            }),
+            stock_check: true,
+            stock_switch: true,
+        }
+    }
+}
+
+impl Render for PreviewGallery {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = cx.lace().clone();
+        let pal = *style.pal(State::NORMAL);
+        let line = hsla(rules::frame_line(&style, State::NORMAL));
+        let w = cx.entity().downgrade();
+        let focused = State {
+            focused: true,
+            ..State::NORMAL
+        };
+
+        let buttons = lw::GroupBox::new("Buttons, tool buttons & split").child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    row()
+                        .child(
+                            lw::PushButton::new("g-icon", "Apply")
+                                .icon(|c| glyph::check_mark(c).into_any_element()),
+                        )
+                        .child(
+                            div().w(px(38.)).child(
+                                lw::PushButton::new("g-collapse", "Collapsible")
+                                    .icon(|c| glyph::dash(c).into_any_element())
+                                    .collapsible(),
+                            ),
+                        )
+                        .child(lw::ToolButton::new("g-tool", "Tool"))
+                        .child(lw::ToolButton::new("g-raise", "Raise").auto_raise())
+                        .child(lw::ToolButton::new("g-split", "Split").split())
+                        .child(
+                            lw::ToolButton::new("g-tool-check", "Checked")
+                                .checked(self.toggle)
+                                .on_click(tap(&w, |g: &mut PreviewGallery, _, _| {
+                                    g.toggle = !g.toggle
+                                })),
+                        )
+                        .child(lw::ToolButton::new("g-tool-dis", "Disabled").disabled(true)),
+                )
+                .child(
+                    row()
+                        .child(lw::ToolButton::new("g-tool-icon", "").icon(glyph::chevron(
+                            Dir::Down,
+                            hsla(pal.button_text),
+                            0.0,
+                        )))
+                        .child(
+                            lw::Segmented::new("g-seg", ["Alpha", "Beta", "Gamma"])
+                                .selected(Some(self.segment))
+                                .on_select(on(
+                                    &w,
+                                    |g: &mut PreviewGallery, i: usize, _, _| g.segment = i,
+                                )),
+                        )
+                        .child(
+                            lw::Segmented::new("g-seg-dis", ["One", "Two"])
+                                .selected(Some(0))
+                                .disabled(true),
+                        ),
+                )
+                .child(
+                    lw::ButtonRow::new("g-btn-row")
+                        .button(
+                            lw::PushButton::new("g-br-apply", "Apply changes")
+                                .icon(|c| glyph::check_mark(c).into_any_element()),
+                        )
+                        .button(
+                            lw::PushButton::new("g-br-remove", "Remove")
+                                .icon(|c| glyph::dash(c).into_any_element()),
+                        )
+                        .button(
+                            lw::PushButton::new("g-br-expand", "Expand all")
+                                .icon(|c| glyph::chevron(Dir::Down, c, 0.0).into_any_element()),
+                        )
+                        .button(
+                            lw::PushButton::new("g-br-close", "Close")
+                                .icon(|c| glyph::cross(c, 8.0).into_any_element()),
+                        ),
+                )
+                .child(
+                    row().gap(px(14.))
+                        .child(
+                            lw::CheckBox::new("g-check")
+                                .label("Checked")
+                                .value(self.check[0])
+                                .on_change(on(&w, |g: &mut PreviewGallery, v: CheckState, _, _| {
+                                    g.check[0] = v
+                                })),
+                        )
+                        .child(
+                            lw::CheckBox::new("g-check2")
+                                .label("Unchecked")
+                                .value(self.check[1])
+                                .on_change(on(&w, |g: &mut PreviewGallery, v: CheckState, _, _| {
+                                    g.check[1] = v
+                                })),
+                        )
+                        .child(
+                            lw::Switch::new("g-switch")
+                                .label("Switch")
+                                .checked(self.switch)
+                                .on_change(on(&w, |g: &mut PreviewGallery, v: bool, _, _| {
+                                    g.switch = v
+                                })),
+                        )
+                        .child(
+                            lw::Rating::new("g-rating", self.rating).on_change(on(
+                                &w,
+                                |g: &mut PreviewGallery, v: usize, _, _| g.rating = v,
+                            )),
+                        ),
+                ),
+        );
+
+        let containers = lw::GroupBox::new("Group boxes, separators & collapsibles").child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(lw::Separator::horizontal().label("Horizontal separator with caption"))
+                .child(
+                    row().gap(px(10.)).h(px(24.)).child(lw::Separator::vertical()).child(
+                        div()
+                            .text_color(muted(&style))
+                            .child("Vertical separator beside text"),
+                    ),
+                )
+                .child(
+                    lw::CollapsibleGroupBox::new("g-coll-open", "Collapsible box (open)")
+                        .child(div().child("Open by default; click the title to fold.")),
+                )
+                .child(
+                    lw::CollapsibleGroupBox::new("g-coll-closed", "Collapsible box (closed)")
+                        .default_open(false)
+                        .child(div().child("Hidden until opened.")),
+                )
+                .child(
+                    lw::CollapsibleGroupBox::new("g-coll-dis", "Disabled collapsible")
+                        .disabled(true)
+                        .child(div().child("Disabled box")),
+                )
+                .child(
+                    div()
+                        .text_size(px(style.small_font_size))
+                        .text_color(muted(&style))
+                        .child("Generic frame_box below; GroupBox chrome is the section container."),
+                )
+                .child(
+                    lw::frame_box(&style, State::NORMAL)
+                        .p(px(8.))
+                        .child("frame_box(&style, State::NORMAL)"),
+                ),
+        );
+
+        let tabs = lw::GroupBox::new("Tabs & tool box").child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .h(px(120.))
+                        .child(
+                            div().flex_1().min_w_0().child(lw::TabWidget::new(
+                                lw::TabBar::new("g-tab-north", ["General", "Appearance", "Advanced"])
+                                    .current(self.tab_north)
+                                    .on_select(on(&w, |g: &mut PreviewGallery, i: usize, _, _| {
+                                        g.tab_north = i
+                                    })),
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(["North tab 1", "North tab 2", "North tab 3"][self.tab_north]),
+                            )),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().child(lw::TabWidget::new(
+                                lw::TabBar::new("g-tab-south", ["Output", "Debug"])
+                                    .position(lw::TabPosition::South)
+                                    .current(self.tab_south)
+                                    .on_select(on(&w, |g: &mut PreviewGallery, i: usize, _, _| {
+                                        g.tab_south = i
+                                    })),
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(["South tab 1", "South tab 2"][self.tab_south]),
+                            )),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .h(px(110.))
+                        .child(
+                            div().flex_1().min_w_0().child(lw::TabWidget::new(
+                                lw::TabBar::new("g-tab-west", ["One", "Two", "Three"])
+                                    .position(lw::TabPosition::West)
+                                    .current(self.tab_west)
+                                    .on_select(on(&w, |g: &mut PreviewGallery, i: usize, _, _| {
+                                        g.tab_west = i
+                                    })),
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(format!("West tab {}", self.tab_west + 1)),
+                            )),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().child(lw::TabWidget::new(
+                                lw::TabBar::new("g-tab-east", ["Alpha", "Beta"])
+                                    .position(lw::TabPosition::East)
+                                    .current(self.tab_east)
+                                    .on_select(on(&w, |g: &mut PreviewGallery, i: usize, _, _| {
+                                        g.tab_east = i
+                                    })),
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(format!("East tab {}", self.tab_east + 1)),
+                            )),
+                        ),
+                )
+                .child(
+                    row().items_start().gap(px(12.)).child(
+                        div().w(px(250.)).h(px(100.)).child(lw::TabWidget::new(
+                            lw::TabBar::new("g-tab-close", ["Closable", "Disabled", "Third"])
+                                .closable()
+                                .disable_tab(1)
+                                .current(0),
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child("Closable tab bar (middle tab disabled)"),
+                        )),
+                    )
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .pt(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(style.small_font_size))
+                                    .text_color(muted(&style))
+                                    .child("TabClose:"),
+                            )
+                            .child(lw::TabClose::new("g-tabclose0").selected(true))
+                            .child(lw::TabClose::new("g-tabclose1"))
+                            .child(lw::TabClose::new("g-tabclose2").disabled(true)),
+                    ),
+                )
+                .child(
+                    div().h(px(150.)).child(
+                        lw::ToolBox::new("g-toolbox")
+                            .page("General", div().child("Tool box page, like Qt's QToolBox."))
+                            .page("Advanced", div().child("Only one page is open at a time."))
+                            .page("About", div().child("LaceStyle chrome inside the preview."))
+                            .current(self.tool_box)
+                            .on_select(on(&w, |g: &mut PreviewGallery, i: usize, _, _| {
+                                g.tool_box = i
+                            })),
+                    ),
+                ),
+        );
+
+        let chrome = lw::GroupBox::new("Splitter, scrollbars & chrome").child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().h(px(110.)).child(
+                    lw::Splitter::new("g-split")
+                        .pane(
+                            lw::frame_box(&style, State::NORMAL)
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child("Splitter pane 1"),
+                            1.0,
+                        )
+                        .pane(
+                            lw::frame_box(&style, State::NORMAL)
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child("Splitter pane 2"),
+                            1.0,
+                        ),
+                ))
+                .child(
+                    row().h(px(24.))
+                        .child(div().h(px(22.)).child(lw::toolbar_handle(&style, State::NORMAL, false)))
+                        .child(div().h(px(22.)).child(lw::toolbar_separator(&style, State::NORMAL, false)))
+                        .child(lw::size_grip(&style, State::NORMAL))
+                        .child(div().flex_1().min_w_0().child(lw::frame_line(&style, State::NORMAL, false))),
+                )
+                .child(
+                    row().items_end().gap(px(12.))
+                        .child(div().h(px(100.)).w(px(style.scrollbar_width.max(8.))).child(
+                            lw::Scrollbar::new("g-vbar", 30., 100., 30.).vertical(),
+                        ))
+                        .child(div().h(px(100.)).w(px(style.scrollbar_width.max(8.))).child(
+                            lw::Scrollbar::new("g-vbar-hover", 30., 100., 30.)
+                                .vertical()
+                                .state(State::hover(), true),
+                        ))
+                        .child(div().flex_1().min_w_0().child(
+                            div().w(px(220.)).child(lw::Scrollbar::new("g-hbar", 40., 100., 30.)),
+                        )),
+                ),
+        );
+
+        let entries = Rc::new(gallery_menu_entries());
+        let menu_nav = self.menu_nav.clone();
+        let entries_hover = entries.clone();
+        let w_menu = w.clone();
+        let menu = lw::Menu::new("g-menu", entries.clone(), menu_nav)
+            .title("Open menu")
+            .on_hover(move |path: &[usize], _window, cx| {
+                let path = path.to_vec();
+                let entries = entries_hover.clone();
+                let _ = w_menu.update(cx, |g: &mut PreviewGallery, cx| {
+                    g.menu_nav.hover(&path);
+                    g.menu_nav.settle(&entries, &path);
+                    cx.notify();
+                });
+            });
+        let context_menu = lw::popup_panel(&style)
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .w(px(200.))
+            .child(lw::MenuItem::new("g-mi-new", "New item").shortcut("Ctrl+N"))
+            .child(lw::MenuItem::new("g-mi-open", "Open…").shortcut("Ctrl+O"))
+            .child(lw::menu_separator(&style))
+            .child(lw::MenuItem::new("g-mi-check", "Show grid").checked(true))
+            .child(lw::MenuItem::new("g-mi-radio", "Snap to grid").radio(true))
+            .child(lw::MenuItem::new("g-mi-sub", "More").submenu())
+            .child(lw::MenuItem::new("g-mi-dis", "Disabled").disabled(true));
+        let menus = lw::GroupBox::new("Menus & context menu").child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    row().gap(px(2.))
+                        .child(lw::MenuBarItem::new("g-mb-file", "File"))
+                        .child(lw::MenuBarItem::new("g-mb-edit", "Edit"))
+                        .child(lw::MenuBarItem::new("g-mb-view", "View"))
+                        .child(lw::MenuBarItem::new("g-mb-dis", "Disabled").disabled(true)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(14.))
+                        .child(menu)
+                        .child(context_menu),
+                )
+                .child(
+                    div()
+                        .text_size(px(style.small_font_size))
+                        .text_color(muted(&style))
+                        .child("Left: a hover-navigable Menu with sections, checks, radios and submenus. Right: popup_panel + MenuItem rows."),
+                ),
+        );
+
+        let inputs = lw::GroupBox::new("Inputs, combos & spin boxes").child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    row().items_end().gap(px(10.))
+                        .child(
+                            div().w(px(175.)).child(lw::LineEdit::new("g-line", &self.line)),
+                        )
+                        .child(
+                            div().w(px(175.))
+                                .child(lw::LineEdit::new("g-line-masked", &self.line_masked)),
+                        )
+                        .child(
+                            div().w(px(175.)).child(
+                                lw::LineEdit::new("g-line-disabled", &self.line_disabled)
+                                    .disabled(true),
+                            ),
+                        ),
+                )
+                .child(
+                    row().items_end().gap(px(10.))
+                        .child(
+                            div().w(px(175.)).child(
+                                lw::ComboBox::new("g-combo", ["Combo", "Second", "Third"])
+                                    .selected(Some(self.combo))
+                                    .on_select(on(&w, |g: &mut PreviewGallery, i: usize, _, _| {
+                                        g.combo = i
+                                    })),
+                            ),
+                        )
+                        .child(
+                            div().w(px(175.)).child(
+                                lw::ComboBox::new("g-combo-dis", ["Disabled", "Other"])
+                                    .selected(Some(0))
+                                    .disabled(true),
+                            ),
+                        )
+                        .child(
+                            div().w(px(175.))
+                                .child(lw::ComboBox::new("g-combo-edit", ["Editable", "Other"]).editable(&self.combo_edit)),
+                        ),
+                )
+                .child(
+                    row().items_end().gap(px(10.))
+                        .child(div().w(px(110.)).child(
+                            lw::SpinBox::new("g-spin", self.spin)
+                                .range(0., 100.)
+                                .prefix("$")
+                                .suffix(" px")
+                                .on_change(on(&w, |g: &mut PreviewGallery, v: f64, _, _| {
+                                    g.spin = v
+                                })),
+                        ))
+                        .child(div().w(px(110.)).child(
+                            lw::SpinBox::new("g-spin2", 12.5)
+                                .decimals(2)
+                                .step(0.05)
+                                .plus_minus(),
+                        ))
+                        .child(div().w(px(110.)).child(
+                            lw::SpinBox::new("g-spin3", 42.).read_only(true).no_buttons(),
+                        ))
+                        .child(div().w(px(110.)).child(
+                            lw::SpinBox::new("g-spin4", 7.).disabled(true),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .h(px(84.))
+                        .child(div().flex_1().min_w_0().child(lw::TextEdit::new("g-text", &self.text)))
+                        .child(
+                            div().w(px(220.)).child(
+                                lw::TextEdit::new("g-text-disabled", &self.text_disabled)
+                                    .disabled(true),
+                            ),
+                        ),
+                ),
+        );
+
+        let ranges = lw::GroupBox::new("Range, dials & progress").child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    row().items_start().gap(px(14.))
+                        .child(
+                            div().flex_1().min_w_0().flex().flex_col().gap(px(8.))
+                                .child(
+                                    lw::Slider::new("g-slider", self.slider)
+                                        .on_change(on(&w, |g: &mut PreviewGallery, v: f64, _, _| {
+                                            g.slider = v
+                                        })),
+                                )
+                                .child(
+                                    lw::Slider::new("g-slider-above", self.slider * 0.7)
+                                        .ticks(lw::Ticks::Above, 10.0),
+                                )
+                                .child(
+                                    lw::Slider::new("g-slider-both", self.slider * 0.4)
+                                        .ticks(lw::Ticks::Both, 25.0),
+                                )
+                                .child(
+                                    lw::DynamicSlider::new("g-dyn", self.dynamic)
+                                        .range(lw::DynamicRange::new().decimals(0))
+                                        .show_limits(true)
+                                        .on_change(on(&w, |g: &mut PreviewGallery, v: f64, _, _| {
+                                            g.dynamic = v
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div().w(px(28.)).h(px(122.))
+                                .child(lw::Slider::new("g-slider-v", 35.0).vertical()),
+                        )
+                        .child(
+                            div().flex().flex_col().items_center().gap(px(6.))
+                                .child(
+                                    lw::Dial::new("g-dial", self.dial)
+                                        .range(0., 360.)
+                                        .notches(30.)
+                                        .diameter(58.)
+                                        .on_change(on(&w, |g: &mut PreviewGallery, v: f64, _, _| {
+                                            g.dial = v
+                                        })),
+                                )
+                                .child(format!("{:.0}°", self.dial)),
+                        )
+                        .child(
+                            div().flex().flex_col().items_center().gap(px(6.))
+                                .child(
+                                    lw::Dial::new("g-dial-dis", 220.0)
+                                        .range(0., 360.)
+                                        .notches(45.)
+                                        .diameter(58.)
+                                        .disabled(true),
+                                )
+                                .child(div().text_color(muted(&style)).child("Disabled dial")),
+                        ),
+                )
+                .child(
+                    div().flex().flex_col().gap(px(8.))
+                        .child(lw::ProgressBar::new(self.slider))
+                        .child(lw::ProgressBar::new(0.0).busy())
+                        .child(lw::ProgressBar::new(58.0).disabled(true))
+                        .child(
+                            row().items_end().gap(px(14.))
+                                .child(div().h(px(64.)).child(
+                                    lw::ProgressBar::new(65.0).vertical().thickness(10.),
+                                ))
+                                .child(lw::ProgressRing::new(self.slider / 100.0))
+                                .child(lw::ProgressRing::new(0.72).size(28.0).no_label())
+                                .child(lw::ProgressRing::new(0.4).size(32.0).disabled(true))
+                                .child(lw::Spinner::default())
+                                .child(lw::Spinner::new(28.0)),
+                        ),
+                )
+                .child(
+                    row().gap(px(12.)).items_center()
+                        .child(lw::Skeleton::circle(28.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(lw::Skeleton::block(160.0, 10.0))
+                                .child(lw::Skeleton::block(110.0, 10.0))
+                                .child(lw::Skeleton::line(10.0)),
+                        ),
+                ),
+        );
+
+        let status = lw::GroupBox::new("Status, tags, avatars, links & toasts").child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    row().gap(px(14.))
+                        .child(lw::Badge::count(7).on(lw::Avatar::new("Lace Style")))
+                        .child(
+                            lw::Badge::dot()
+                                .tone(Tone::Success)
+                                .on(lw::Avatar::new("Gpui Kit").tone(Tone::Info)),
+                        )
+                        .child(
+                            lw::Badge::count(120)
+                                .max(99)
+                                .on(lw::Avatar::new("Weave").tone(Tone::Neutral)),
+                        )
+                        .child(lw::Avatar::new("Small").size(24.0).tone(Tone::Warning)),
+                )
+                .child(
+                    row().gap(px(6.))
+                        .child(lw::Tag::new("Accent").tone(Tone::Accent))
+                        .child(lw::Tag::new("Success").tone(Tone::Success))
+                        .child(lw::Tag::new("Warning").tone(Tone::Warning))
+                        .child(lw::Tag::new("Danger").tone(Tone::Danger))
+                        .child(lw::Tag::new("Info").tone(Tone::Info))
+                        .child(lw::Tag::new("Neutral").tone(Tone::Neutral).outline())
+                        .child(lw::Tag::new("Pill").pill())
+                        .child(lw::Tag::new("Disabled").disabled(true)),
+                )
+                .child(lw::Alert::new(Tone::Info, "Info alert: edits apply immediately."))
+                .child(
+                    lw::Alert::new(Tone::Success, "Success alert: theme published.")
+                        .title("Saved"),
+                )
+                .child(lw::Alert::new(Tone::Warning, "Warning alert: contrast was lifted."))
+                .child(lw::Alert::new(Tone::Danger, "Danger alert: invalid colour value."))
+                .child(
+                    row().gap(px(14.))
+                        .child(lw::Link::new("g-link", "A Lace link"))
+                        .child(
+                            div()
+                                .text_size(px(style.small_font_size))
+                                .text_color(muted(&style))
+                                .child("Muted placeholder-coloured text"),
+                        ),
+                )
+                .child(
+                    row().gap(px(8.))
+                        .child(
+                            lw::PushButton::new("g-toast-info", "Info toast").on_click(|window, cx| {
+                                window.push_notification(
+                                    Notification::info("Edits apply to every preview live.").title("Info"),
+                                    cx,
+                                );
+                            }),
+                        )
+                        .child(
+                            lw::PushButton::new("g-toast-ok", "Success toast").on_click(|window, cx| {
+                                window.push_notification(
+                                    Notification::success("Theme tokens rebuilt.").title("Applied"),
+                                    cx,
+                                );
+                            }),
+                        )
+                        .child(
+                            lw::PushButton::new("g-toast-err", "Error toast").on_click(|window, cx| {
+                                window.push_notification(
+                                    Notification::error("A token could not be resolved.")
+                                        .title("Something went wrong"),
+                                    cx,
+                                );
+                            }),
+                        ),
+                ),
+        );
+
+        let nav = lw::GroupBox::new("Navigation").child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(
+                    lw::Breadcrumb::new("g-crumbs", ["Home", "Projects", "Lace", "Theme Studio"]),
+                )
+                .child(
+                    lw::Pagination::new("g-pages", self.page, 9).on_select(on(
+                        &w,
+                        |g: &mut PreviewGallery, p: usize, _, _| g.page = p,
+                    )),
+                )
+                .child(
+                    lw::Stepper::new("g-steps", ["Seed", "Derive", "Enforce", "Publish"])
+                        .current(self.step)
+                        .on_select(on(&w, |g: &mut PreviewGallery, i: usize, _, _| {
+                            g.step = i
+                        })),
+                ),
+        );
+
+        let views = div()
+            .flex()
+            .gap(px(10.))
+            .h(px(205.))
+            .child(
+                div().flex_1().min_w_0().child(
+                    lw::GroupBox::new("ItemView · List mode")
+                        .child(div().flex_1().min_h_0().child(self.list.clone())),
+                ),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    lw::GroupBox::new("ItemView · Tree mode")
+                        .child(div().flex_1().min_h_0().child(self.tree.clone())),
+                ),
+            );
+
+        let scroll_lines = |prefix: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .p(px(4.))
+                .children((0..14).map(move |i| {
+                    div()
+                        .text_size(px(style.small_font_size))
+                        .child(format!("{prefix} row {i:02}"))
+                }))
+        };
+        let scrolls = lw::GroupBox::new("ScrollArea visibility").child(
+            row().items_start().gap(px(12.))
+                .child(
+                    div().flex().flex_col().gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(style.small_font_size))
+                                .text_color(muted(&style))
+                                .child("Always"),
+                        )
+                        .child(div().w(px(190.)).h(px(92.)).child(
+                            lw::ScrollArea::with(
+                                "g-scroll-always",
+                                scroll_lines("Always"),
+                            )
+                            .scrollbars(lw::ScrollbarVisibility::Always),
+                        )),
+                )
+                .child(
+                    div().flex().flex_col().gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(style.small_font_size))
+                                .text_color(muted(&style))
+                                .child("Scrolling"),
+                        )
+                        .child(div().w(px(190.)).h(px(92.)).child(
+                            lw::ScrollArea::with(
+                                "g-scroll-scrolling",
+                                scroll_lines("Scrolling"),
+                            )
+                            .scrollbars(lw::ScrollbarVisibility::Scrolling),
+                        )),
+                )
+                .child(
+                    div().flex().flex_col().gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(style.small_font_size))
+                                .text_color(muted(&style))
+                                .child("Hover"),
+                        )
+                        .child(div().w(px(190.)).h(px(92.)).child(
+                            lw::ScrollArea::with("g-scroll-hover", scroll_lines("Hover"))
+                                .scrollbars(lw::ScrollbarVisibility::Hover),
+                        )),
+                ),
+        );
+
+        let disabled_focused = lw::GroupBox::new("Disabled & focused states").child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    row()
+                        .child(lw::PushButton::new("g-focus-btn", "Focused").state(focused))
+                        .child(lw::PushButton::new("g-focus-dis", "Disabled").disabled(true))
+                        .child(lw::ToolButton::new("g-focus-tool", "Focused").state(focused))
+                        .child(lw::ToolButton::new("g-focus-tool-dis", "Disabled").disabled(true))
+                        .child(
+                            lw::CheckBox::new("g-focus-check")
+                                .label("Focused")
+                                .checked(true)
+                                .state(focused),
+                        )
+                        .child(
+                            lw::RadioButton::new("g-focus-radio")
+                                .label("Focused")
+                                .checked(true)
+                                .state(focused),
+                        )
+                        .child(
+                            lw::Switch::new("g-focus-switch")
+                                .label("Focused")
+                                .checked(true)
+                                .state(focused),
+                        ),
+                )
+                .child(
+                    row().items_end()
+                        .child(div().w(px(170.)).child(
+                            lw::LineEdit::new("g-focus-line", &self.line_focus).state(focused),
+                        ))
+                        .child(div().w(px(170.)).child(
+                            lw::ComboBox::new("g-focus-combo", ["Focused", "Other"])
+                                .selected(Some(0))
+                                .state(focused),
+                        ))
+                        .child(div().w(px(110.)).child(
+                            lw::SpinBox::new("g-focus-spin", self.spin)
+                                .range(0., 100.)
+                                .state(focused),
+                        ))
+                        .child(
+                            lw::Segmented::new("g-focus-seg", ["One", "Two"])
+                                .selected(Some(0))
+                                .state(focused),
+                        ),
+                )
+                .child(
+                    row().gap(px(12.))
+                        .child(
+                            div().flex_1().min_w_0()
+                                .child(lw::Slider::new("g-focus-slider", 50.0).state(focused)),
+                        )
+                        .child(div().flex_1().min_w_0().child(
+                            lw::Slider::new("g-focus-slider-dis", 50.0).disabled(true),
+                        ))
+                        .child(lw::Rating::new("g-focus-rating", 3).disabled(true))
+                        .child(
+                            lw::GroupBox::new("Disabled box")
+                                .disabled(true)
+                                .child(div().child("Disabled group box")),
+                        ),
+                ),
+        );
+
+        let kit_stock = lw::GroupBox::new("gpui-kit stock widgets").child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    row().gap(px(6.))
+                        .child(KitButton::new("g-kit-btn").label("Default"))
+                        .child(KitButton::new("g-kit-primary").label("Primary").primary())
+                        .child(KitButton::new("g-kit-danger").label("Danger").danger())
+                        .child(KitButton::new("g-kit-ghost").label("Ghost").ghost())
+                        .child(KitButton::new("g-kit-outline").label("Outline").outline())
+                        .child(KitButton::new("g-kit-small").label("Small").small())
+                        .child(KitButton::new("g-kit-large").label("Large").large())
+                        .child(KitButton::new("g-kit-dis").label("Disabled").disabled(true)),
+                )
+                .child(
+                    row().items_center().gap(px(12.))
+                        .child(div().w(px(190.)).child(KitInput::new(&self.stock_input)))
+                        .child(
+                            KitCheckbox::new("g-kit-check")
+                                .label("Checkbox")
+                                .checked(self.stock_check)
+                                .on_change(cx.listener(
+                                    |g: &mut PreviewGallery, checked: &bool, _, cx| {
+                                        g.stock_check = *checked;
+                                        cx.notify();
+                                    },
+                                )),
+                        )
+                        .child(KitCheckbox::new("g-kit-check-dis").label("Disabled").disabled(true))
+                        .child(
+                            KitSwitch::new("g-kit-switch")
+                                .label("Switch")
+                                .checked(self.stock_switch)
+                                .on_change(cx.listener(
+                                    |g: &mut PreviewGallery, checked: &bool, _, cx| {
+                                        g.stock_switch = *checked;
+                                        cx.notify();
+                                    },
+                                )),
+                        )
+                        .child(KitSwitch::new("g-kit-switch-dis").label("Disabled").disabled(true)),
+                )
+                .child(
+                    row().items_center().gap(px(12.))
+                        .child(
+                            div().w(px(220.)).child(
+                                KitSlider::new(&self.stock_slider).accessibility_label("Stock slider"),
+                            ),
+                        )
+                        .child(
+                            div().w(px(220.)).child(
+                                KitSlider::new(&self.stock_slider).disabled(true),
+                            ),
+                        ),
+                )
+                .child(KitTextarea::new(&self.stock_textarea).h(px(64.)))
+                .child(
+                    div()
+                        .border_1()
+                        .border_color(line)
+                        .rounded(px(style.frame_radius))
+                        .overflow_hidden()
+                        .child(
+                            KitListItem::new("g-kit-list-1")
+                                .selected(true)
+                                .px(px(8.))
+                                .py(px(6.))
+                                .child("Selected list item"),
+                        )
+                        .child(
+                            KitListItem::new("g-kit-list-2")
+                                .px(px(8.))
+                                .py(px(6.))
+                                .child("Plain list item"),
+                        )
+                        .child(
+                            KitListItem::new("g-kit-list-3")
+                                .disabled(true)
+                                .px(px(8.))
+                                .py(px(6.))
+                                .child("Disabled list item"),
+                        ),
+                ),
+        );
+
+        scroll_pane("pv-gallery-scroll", &style).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(natural(buttons))
+                .child(natural(containers))
+                .child(natural(tabs))
+                .child(natural(chrome))
+                .child(natural(menus))
+                .child(natural(inputs))
+                .child(natural(ranges))
+                .child(natural(status))
+                .child(natural(nav))
+                .child(views)
+                .child(natural(scrolls))
+                .child(natural(disabled_focused))
+                .child(natural(kit_stock)),
+        )
+    }
+}
+
 struct PalettePane {
     focus: FocusHandle,
 }
@@ -1018,11 +2152,12 @@ fn combo_row(
     w: &WeakEntity<Studio>,
     id: &'static str,
     label: &'static str,
+    setting: Setting,
     items: &[&'static str],
     selected: Option<usize>,
     set: impl Fn(&mut Studio, usize, &mut Context<Studio>) + 'static,
-) -> Div {
-    div()
+) -> impl IntoElement {
+    let row = div()
         .flex()
         .items_center()
         .gap(px(6.))
@@ -1033,22 +2168,25 @@ fn combo_row(
                     .selected(selected)
                     .on_select(on(w, move |s: &mut Studio, i: usize, _, cx| set(s, i, cx))),
             ),
-        )
+        );
+    setting_tip(format!("tip-{id}"), setting, row)
 }
 
 fn switch_row(
     w: &WeakEntity<Studio>,
     id: &'static str,
     label: &'static str,
+    setting: Setting,
     checked: bool,
     set: impl Fn(&mut Studio, bool, &mut Context<Studio>) + 'static,
-) -> Div {
-    div().flex().items_center().gap(px(6.)).child(
+) -> impl IntoElement {
+    let row = div().flex().items_center().gap(px(6.)).child(
         lw::Switch::new(id)
             .label(label)
             .checked(checked)
             .on_change(on(w, move |s: &mut Studio, v: bool, _, cx| set(s, v, cx))),
-    )
+    );
+    setting_tip(format!("tip-{id}"), setting, row)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1056,14 +2194,15 @@ fn spin_row(
     w: &WeakEntity<Studio>,
     id: &'static str,
     label: &'static str,
+    setting: Setting,
     value: f64,
     min: f64,
     max: f64,
     step: f64,
     decimals: usize,
     set: impl Fn(&mut Studio, f64, &mut Context<Studio>) + 'static,
-) -> Div {
-    div()
+) -> impl IntoElement {
+    let row = div()
         .flex()
         .items_center()
         .gap(px(6.))
@@ -1076,7 +2215,8 @@ fn spin_row(
                     .decimals(decimals)
                     .on_change(on(w, move |s: &mut Studio, v: f64, _, cx| set(s, v, cx))),
             ),
-        )
+        );
+    setting_tip(format!("tip-{id}"), setting, row)
 }
 
 /// A numeric override row: a checkbox switches the value on or off, and the
@@ -1087,6 +2227,7 @@ fn optional_number_row(
     w: &WeakEntity<Studio>,
     id: &'static str,
     label: &'static str,
+    setting: Setting,
     value: Option<f32>,
     fallback: f32,
     min: f64,
@@ -1094,7 +2235,7 @@ fn optional_number_row(
     step: f64,
     decimals: usize,
     set: impl Fn(&mut Studio, Option<f32>, &mut Context<Studio>) + Clone + 'static,
-) -> Div {
+) -> impl IntoElement {
     let w_check = w.clone();
     let set_check = set.clone();
     let check = lw::CheckBox::new(format!("{id}-on"))
@@ -1127,7 +2268,7 @@ fn optional_number_row(
                 .child("follows preset"),
         );
     }
-    row
+    setting_tip(format!("tip-{id}"), setting, row)
 }
 
 impl Studio {
@@ -1165,12 +2306,14 @@ impl Studio {
 
         let controls = cx.new(|cx| PreviewControls::new(window, cx));
         let data = cx.new(|cx| PreviewData::new(window, cx));
+        let gallery = cx.new(|cx| PreviewGallery::new(window, cx));
         let chart = cx.new(PreviewChart::new);
         let palette = cx.new(PalettePane::new);
 
         let left = DockLayout::tabs()
             .panel_view(panel_view(controls), cx)
             .panel_view(panel_view(data), cx)
+            .panel_view(panel_view(gallery), cx)
             .active_index(0);
         let right = DockLayout::tabs()
             .panel_view(panel_view(chart), cx)
@@ -1937,6 +3080,7 @@ impl Studio {
                         &w,
                         "ed-base",
                         "Start from",
+                        Setting::BaseFrom,
                         &THEMES.iter().map(|t| t.name).collect::<Vec<_>>(),
                         base_index,
                         |s, i, cx| {
@@ -1947,14 +3091,18 @@ impl Studio {
                     ))
                     .child(
                         row()
-                            .child(
+                            .child(setting_tip(
+                                "tip-ed-revert",
+                                Setting::BaseRevert,
                                 lw::PushButton::new("ed-revert", "Revert to base theme")
                                     .on_click(tap(&w, |s, _, cx| s.revert_to_base(cx))),
-                            )
-                            .child(
+                            ))
+                            .child(setting_tip(
+                                "tip-ed-reset-all",
+                                Setting::BaseResetAll,
                                 lw::PushButton::new("ed-reset-all", "Reset all")
                                     .on_click(tap(&w, |s, _, cx| s.reset_all(cx))),
-                            ),
+                            )),
                     )
                     .child(
                         div()
@@ -1992,7 +3140,13 @@ impl Studio {
             if let Some(tag) = low_contrast_tag(ratio_now, ratio) {
                 r = r.child(tag);
             }
-            palette_col = palette_col.child(r);
+            let setting =
+                help::spec_colour(key).expect("every seed colour has a tooltip setting");
+            palette_col = palette_col.child(setting_tip(
+                format!("tip-colour-{key}"),
+                setting,
+                r,
+            ));
         }
         palette_col = palette_col.child(
             div()
@@ -2043,13 +3197,21 @@ impl Studio {
                         .child("auto"),
                 );
             }
-            palette_col = palette_col.child(r);
+            let setting =
+                help::spec_colour(key).expect("every optional colour has a tooltip setting");
+            palette_col = palette_col.child(setting_tip(
+                format!("tip-colour-{key}"),
+                setting,
+                r,
+            ));
         }
         palette_col = palette_col.child(
-            row().child(
+            row().child(setting_tip(
+                "tip-ed-reset-palette",
+                Setting::PaletteReset,
                 lw::PushButton::new("ed-reset-palette", "Reset palette colours")
                     .on_click(tap(&w, |s, _, cx| s.reset_palette(cx))),
-            ),
+            )),
         );
         let palette_section =
             lw::CollapsibleGroupBox::new("sec-palette", "Palette · ThemeSpec colours")
@@ -2109,6 +3271,7 @@ impl Studio {
                         &w,
                         "ed-light",
                         "Light / dark",
+                        Setting::SpecIsLight,
                         &["Auto", "Light", "Dark"],
                         Some(is_light),
                         |s, i, cx| {
@@ -2120,6 +3283,7 @@ impl Studio {
                         &w,
                         "ed-contrast",
                         "Contrast",
+                        Setting::SpecContrast,
                         &["Low", "Normal", "High"],
                         Some(contrast_ix),
                         |s, i, cx| {
@@ -2131,6 +3295,7 @@ impl Studio {
                         &w,
                         "ed-depth",
                         "Depth",
+                        Setting::SpecDepth,
                         &["Flat", "Subtle", "Raised"],
                         Some(depth_ix),
                         |s, i, cx| {
@@ -2142,6 +3307,7 @@ impl Studio {
                         &w,
                         "ed-selection",
                         "Selection",
+                        Setting::SpecSelection,
                         &["Solid", "Tint"],
                         Some(selection_ix),
                         |s, i, cx| {
@@ -2157,6 +3323,7 @@ impl Studio {
                         &w,
                         "ed-scrollbar",
                         "Scrollbar look",
+                        Setting::SpecScrollbar,
                         &["Thin", "Expanding", "Fusion"],
                         Some(scrollbar_ix),
                         |s, i, cx| {
@@ -2169,6 +3336,7 @@ impl Studio {
                         &w,
                         "ed-title",
                         "Title mode",
+                        Setting::SpecTitleMode,
                         &["Darker", "Lighter"],
                         Some(title_ix),
                         |s, i, cx| {
@@ -2184,6 +3352,7 @@ impl Studio {
                         &w,
                         "ed-hover",
                         "Hover mode",
+                        Setting::SpecHoverMode,
                         &["Darker", "Lighter"],
                         Some(hover_ix),
                         |s, i, cx| {
@@ -2199,6 +3368,7 @@ impl Studio {
                         &w,
                         "ed-indicator",
                         "Tab indicator",
+                        Setting::SpecTabIndicator,
                         &["None", "Top", "Bottom"],
                         Some(tab_indicator_ix),
                         |s, i, cx| {
@@ -2211,6 +3381,7 @@ impl Studio {
                         &w,
                         "ed-sideflat",
                         "Sidebar flat edge",
+                        Setting::SpecSidebarTabFlat,
                         &["All", "None", "Outward", "Inward"],
                         Some(sidebar_flat_ix),
                         |s, i, cx| {
@@ -2227,6 +3398,7 @@ impl Studio {
                         &w,
                         "ed-tint",
                         "Keep hue tint",
+                        Setting::SpecKeepTint,
                         spec.keep_tint,
                         |s, v, cx| {
                             s.edit("spec.keep_tint", cx, |s| s.spec.keep_tint = v);
@@ -2236,6 +3408,7 @@ impl Studio {
                         &w,
                         "ed-dimming",
                         "Tab dimming",
+                        Setting::SpecTabDimming,
                         spec.tab_dimming,
                         |s, v, cx| {
                             s.edit("spec.tab_dimming", cx, |s| s.spec.tab_dimming = v);
@@ -2245,6 +3418,7 @@ impl Studio {
                         &w,
                         "ed-below",
                         "Frame below title",
+                        Setting::SpecBorderBelowTitle,
                         spec.border_below_title,
                         |s, v, cx| {
                             s.edit("spec.border_below_title", cx, |s| {
@@ -2252,7 +3426,9 @@ impl Studio {
                             });
                         },
                     ))
-                    .child(
+                    .child(setting_tip(
+                        "tip-ed-reset-theme-fields",
+                        Setting::SpecResetTheme,
                         lw::PushButton::new("ed-reset-theme-fields", "Reset theme spec to base")
                             .on_click(tap(&w, |s, _, cx| {
                                 let base = s.base_spec;
@@ -2260,7 +3436,7 @@ impl Studio {
                                     s.spec = base;
                                 });
                             })),
-                    ),
+                    )),
             );
 
         // Style / geometry section.
@@ -2276,6 +3452,7 @@ impl Studio {
                         &w,
                         "ed-control-r",
                         "Control radius",
+                        Setting::SpecControlRadius,
                         spec.control_radius,
                         0.,
                         24.,
@@ -2290,6 +3467,7 @@ impl Studio {
                         &w,
                         "ed-button-r",
                         "Button radius",
+                        Setting::SpecButtonRadius,
                         spec.button_radius.map(|v| v as f32),
                         spec.control_radius as f32,
                         0.,
@@ -2307,6 +3485,7 @@ impl Studio {
                         &w,
                         "ed-frame-r",
                         "Frame radius",
+                        Setting::SpecFrameRadius,
                         spec.frame_radius.map(|v| v as f32),
                         spec.control_radius as f32,
                         0.,
@@ -2323,6 +3502,7 @@ impl Studio {
                         &w,
                         "ed-corner-r",
                         "Card radius",
+                        Setting::SpecCornerRadius,
                         spec.corner_radius,
                         0.,
                         24.,
@@ -2336,6 +3516,7 @@ impl Studio {
                         &w,
                         "ed-tab-r",
                         "Tab radius",
+                        Setting::SpecTabRadius,
                         spec.tab_radius,
                         0.,
                         24.,
@@ -2349,6 +3530,7 @@ impl Studio {
                         &w,
                         "ed-border-w",
                         "Border width",
+                        Setting::SpecBorderWidth,
                         spec.border_width,
                         0.,
                         6.,
@@ -2362,6 +3544,7 @@ impl Studio {
                         &w,
                         "ed-outline",
                         "Outline strength",
+                        Setting::SpecOutlineStrength,
                         spec.outline_strength,
                         0.,
                         1.,
@@ -2375,6 +3558,7 @@ impl Studio {
                         &w,
                         "ed-focus-w",
                         "Focus width",
+                        Setting::SpecFocusWidth,
                         spec.focus_width,
                         0.,
                         8.,
@@ -2388,6 +3572,7 @@ impl Studio {
                         &w,
                         "ed-title-h",
                         "Title height",
+                        Setting::SpecTitleHeight,
                         spec.title_height,
                         16.,
                         60.,
@@ -2401,6 +3586,7 @@ impl Studio {
                         &w,
                         "ed-title-rule",
                         "Title rule",
+                        Setting::SpecTitleRule,
                         spec.title_rule,
                         0.,
                         6.,
@@ -2414,6 +3600,7 @@ impl Studio {
                         &w,
                         "ed-tab-outline",
                         "Tab outline",
+                        Setting::SpecTabOutline,
                         spec.tab_outline,
                         0.,
                         6.,
@@ -2427,6 +3614,7 @@ impl Studio {
                         &w,
                         "ed-indicator-w",
                         "Indicator width",
+                        Setting::SpecTabIndicatorWidth,
                         spec.tab_indicator_width,
                         0.,
                         6.,
@@ -2442,6 +3630,7 @@ impl Studio {
                         &w,
                         "ed-side-outline",
                         "Sidebar outline",
+                        Setting::SpecSidebarTabOutline,
                         spec.sidebar_tab_outline,
                         0.,
                         6.,
@@ -2464,6 +3653,7 @@ impl Studio {
                         &w,
                         "ed-font-scale",
                         "Font scale",
+                        Setting::StyleFontScale,
                         f64::from(self.style.font_scale),
                         0.75,
                         2.0,
@@ -2477,6 +3667,7 @@ impl Studio {
                         &w,
                         "ed-control-h",
                         "Control height",
+                        Setting::StyleControlHeight,
                         f64::from(self.style.control_height),
                         16.,
                         48.,
@@ -2492,6 +3683,7 @@ impl Studio {
                         &w,
                         "ed-splitter-l",
                         "Splitter grip",
+                        Setting::StyleSplitterLength,
                         f64::from(self.style.splitter_length),
                         10.,
                         150.,
@@ -2507,6 +3699,7 @@ impl Studio {
                         &w,
                         "ed-scroll-w",
                         "Scrollbar width",
+                        Setting::StyleScrollbarWidth,
                         f64::from(self.style.scrollbar_width),
                         6.,
                         24.,
@@ -2522,6 +3715,7 @@ impl Studio {
                         &w,
                         "ed-scroll-rest",
                         "Scrollbar rest",
+                        Setting::StyleScrollbarRest,
                         f64::from(self.style.scrollbar_rest),
                         1.,
                         10.,
@@ -2537,6 +3731,7 @@ impl Studio {
                         &w,
                         "ed-scroll-grow",
                         "Scrollbar grow ms",
+                        Setting::StyleScrollbarGrowMs,
                         f64::from(self.style.scrollbar_grow_ms),
                         0.,
                         1000.,
@@ -2552,6 +3747,7 @@ impl Studio {
                         &w,
                         "ed-field-outline",
                         "Field outline",
+                        Setting::StyleFieldOutline,
                         self.style.field_outline,
                         |s, v, cx| {
                             s.edit("style.field_outline", cx, |s| s.style.field_outline = v);
@@ -2561,6 +3757,7 @@ impl Studio {
                         &w,
                         "ed-scroll-overlay",
                         "Overlay scrollbars",
+                        Setting::StyleScrollbarOverlay,
                         self.style.scrollbar_overlay,
                         |s, v, cx| {
                             s.edit("style.scrollbar_overlay", cx, |s| {
@@ -2570,10 +3767,12 @@ impl Studio {
                     ))
                     .child(
                         row()
-                            .child(
+                            .child(setting_tip(
+                                "tip-ed-reset-style",
+                                Setting::StyleReset,
                                 lw::PushButton::new("ed-reset-style", "Reset style / geometry")
                                     .on_click(tap(&w, |s, _, cx| s.reset_style(cx))),
-                            )
+                            ))
                             .child(
                                 div()
                                     .text_size(px(11.))
@@ -2651,7 +3850,10 @@ impl Studio {
                         .child("—"),
                 );
             }
-            overrides_col = overrides_col.child(r);
+            let role_tip =
+                help::role_text(role).expect("every overridable role has a tooltip");
+            overrides_col =
+                overrides_col.child(with_tip(format!("tip-ov-{role}"), role_tip, r));
         }
         if let Some(error) = &self.override_error {
             overrides_col = overrides_col.child(lw::Alert::new(Tone::Danger, error.clone()));
@@ -2664,14 +3866,16 @@ impl Studio {
                 .child("Not overridable — Lace derives these from other roles:"),
         );
         for &(role, why) in lace_gpui::overrides::UNSUPPORTED {
-            overrides_col = overrides_col.child(
-                div()
-                    .flex()
-                    .gap(px(4.))
-                    .text_size(px(10.))
-                    .child(div().flex_none().child(format!("{role}:")))
-                    .child(div().text_color(muted(&style)).child(why)),
-            );
+            let tip = help::unsupported_text(role)
+                .expect("every unsupported role has a tooltip");
+            let row = div()
+                .flex()
+                .gap(px(4.))
+                .text_size(px(10.))
+                .child(div().flex_none().child(format!("{role}:")))
+                .child(div().text_color(muted(&style)).child(why));
+            overrides_col =
+                overrides_col.child(with_tip(format!("tip-unsup-{role}"), tip, row));
         }
         let overrides_section = lw::CollapsibleGroupBox::new("sec-overrides", "Role overrides")
             .default_open(false)
@@ -2690,10 +3894,12 @@ impl Studio {
                             ),
                     )
                     .child(overrides_col)
-                    .child(
+                    .child(setting_tip(
+                        "tip-ed-reset-overrides",
+                        Setting::OverridesReset,
                         lw::PushButton::new("ed-reset-overrides", "Reset overrides")
                             .on_click(tap(&w, |s, _, cx| s.reset_overrides(cx))),
-                    ),
+                    )),
             );
 
         // App profile section.
@@ -2723,6 +3929,7 @@ impl Studio {
                         &w,
                         "ed-modern",
                         "Modern look",
+                        Setting::AppModernLook,
                         self.app.modern_look,
                         |s, v, cx| {
                             s.edit("app.modern_look", cx, |s| s.app.modern_look = v);
@@ -2732,6 +3939,7 @@ impl Studio {
                         &w,
                         "ed-widget-style",
                         "gpui-kit widgets",
+                        Setting::AppWidgetStyle,
                         &["Theme only", "Lace style (LaceBase)"],
                         Some(widget_style_ix),
                         |s, i, cx| {
@@ -2747,6 +3955,7 @@ impl Studio {
                         &w,
                         "ed-dock-preset",
                         "Dock preset",
+                        Setting::AppDockPreset,
                         &DockPreset::ALL.iter().map(|p| p.label()).collect::<Vec<_>>(),
                         Some(preset_ix),
                         |s, i, cx| {
@@ -2759,6 +3968,7 @@ impl Studio {
                         &w,
                         "ed-dock-gap",
                         "Dock gap",
+                        Setting::AppDockGap,
                         self.app.dock.gap,
                         def_gap,
                         0.,
@@ -2772,6 +3982,7 @@ impl Studio {
                         &w,
                         "ed-dock-outer",
                         "Dock outer inset",
+                        Setting::AppDockGapOuter,
                         self.app.dock.gap_outer,
                         def_outer,
                         0.,
@@ -2785,6 +3996,7 @@ impl Studio {
                         &w,
                         "ed-dock-radius",
                         "Panel radius",
+                        Setting::AppDockPanelRadius,
                         self.app.dock.panel_radius,
                         def_radius,
                         0.,
@@ -2801,6 +4013,7 @@ impl Studio {
                         &w,
                         "ed-sidebar-focus",
                         "Sidebar focus",
+                        Setting::AppSidebarFocus,
                         &SidebarFocus::ALL.iter().map(|m| m.label()).collect::<Vec<_>>(),
                         Some(focus_ix),
                         |s, i, cx| {
@@ -2810,14 +4023,18 @@ impl Studio {
                     ))
                     .child(
                         row()
-                            .child(
+                            .child(setting_tip(
+                                "tip-ed-reset-app",
+                                Setting::AppResetProfile,
                                 lw::PushButton::new("ed-reset-app", "Reset app profile")
                                     .on_click(tap(&w, |s, _, cx| s.reset_app(cx))),
-                            )
-                            .child(
+                            ))
+                            .child(setting_tip(
+                                "tip-ed-reset-all-2",
+                                Setting::BaseResetAll,
                                 lw::PushButton::new("ed-reset-all-2", "Reset all")
                                     .on_click(tap(&w, |s, _, cx| s.reset_all(cx))),
-                            ),
+                            )),
                     )
                     .child(
                         div()
