@@ -335,8 +335,8 @@ impl BarUi {
         }
         let Some((from, _, t0)) = self.tween else { return false };
         let k = (t0.elapsed().as_secs_f32() * 1000.0 / ms).min(1.0);
-        // Ease out: quick to answer the pointer, soft to settle.
-        let e = 1.0 - (1.0 - k) * (1.0 - k);
+        // Ease out (cubic): quick to answer the pointer, soft to settle.
+        let e = 1.0 - (1.0 - k).powi(3);
         self.grow = from + (goal - from) * e;
         if k >= 1.0 {
             self.tween = None;

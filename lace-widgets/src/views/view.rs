@@ -539,6 +539,7 @@ pub struct ItemView {
     bar_visibility: ScrollbarVisibility,
     bar_last: (f32, f32),
     bar_moved: Option<std::time::Instant>,
+    bar_fade: crate::controls::scroll_area::BarFade,
     editor_margin: Margin,
     button_margin: Margin,
     id: ElementId,
@@ -593,6 +594,7 @@ impl ItemView {
             bar_visibility: ScrollbarVisibility::Always,
             bar_last: (0.0, 0.0),
             bar_moved: None,
+            bar_fade: Default::default(),
             editor_margin: Margin::all(1.0),
             button_margin: Margin::new(4.0, 2.0, 4.0, 2.0),
             id,
@@ -1843,6 +1845,17 @@ impl Render for ItemView {
                 self.bar_moved.is_some_and(|t| now.duration_since(t).as_millis() < u128::from(SCROLLING_LINGER_MS))
             }
         };
+        // Bars that come and go fade in and out.
+        let bar_opacity = if self.bar_visibility == ScrollbarVisibility::Scrolling {
+            let (op, running) = self.bar_fade.step(show_bars);
+            if running {
+                window.request_animation_frame();
+            }
+            op
+        } else {
+            1.0
+        };
+        let show_bars = bar_opacity > 0.0;
         let vbar = Scrollbar::new(
             ElementId::Name(format!("{}-vsb", self.id_name()).into()),
             f64::from(-f32::from(off.y)),
@@ -1888,6 +1901,7 @@ impl Render for ItemView {
                 .relative()
                 .flex_none()
                 .h(px(gutter))
+                .opacity(bar_opacity)
                 .child(div().absolute().left(px(left)).w(px(w))
                     .bottom_0().h(px(extent)).child(bar))
         });
@@ -1899,6 +1913,7 @@ impl Render for ItemView {
             .flex_none()
             .w(px(gutter))
             .h_full()
+            .opacity(bar_opacity)
             .child(div().absolute().top(px(edge)).bottom(px(vbar_bottom)).right_0().w(px(extent)).child(vbar));
 
         self.header_beside_lane = show_bars && self.needs_vbar();

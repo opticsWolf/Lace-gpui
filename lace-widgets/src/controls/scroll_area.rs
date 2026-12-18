@@ -31,8 +31,43 @@ pub enum ScrollbarVisibility {
 }
 
 /// How long a [`ScrollbarVisibility::Scrolling`] bar stays after the last
-/// scroll movement, ms.
-pub const SCROLLING_LINGER_MS: u64 = 900;
+/// scroll movement before it starts to fade, ms.
+pub const SCROLLING_LINGER_MS: u64 = 2000;
+/// How long a bar that comes and goes takes to fade in, ms.
+pub const BAR_FADE_IN_MS: f32 = 300.0;
+/// How long it takes to fade out, ms.
+pub const BAR_FADE_OUT_MS: f32 = 500.0;
+
+/// The opacity of bars that come and go: eases toward shown or hidden.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BarFade {
+    opacity: f32,
+    from: f32,
+    want: bool,
+    start: Option<std::time::Instant>,
+}
+
+impl BarFade {
+    /// Move toward `want`; the opacity now and whether it is still moving.
+    pub(crate) fn step(&mut self, want: bool) -> (f32, bool) {
+        let target = if want { 1.0 } else { 0.0 };
+        if want != self.want {
+            self.want = want;
+            self.from = self.opacity;
+            self.start = (self.opacity != target).then(std::time::Instant::now);
+        }
+        if let Some(t0) = self.start {
+            let ms = if want { BAR_FADE_IN_MS } else { BAR_FADE_OUT_MS };
+            let k = (t0.elapsed().as_secs_f32() * 1000.0 / ms).min(1.0);
+            let e = 1.0 - (1.0 - k).powi(3);
+            self.opacity = self.from + (target - self.from) * e;
+            if k >= 1.0 {
+                self.start = None;
+            }
+        }
+        (self.opacity, self.start.is_some())
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 struct AreaUi {
@@ -40,6 +75,7 @@ struct AreaUi {
     on_bar: bool,
     last_offset: (f32, f32),
     last_move: Option<std::time::Instant>,
+    fade: BarFade,
 }
 
 /// A scroll container with overlaid LaceStyle scrollbars.
@@ -136,8 +172,17 @@ impl RenderOnce for ScrollArea {
             }
             ScrollbarVisibility::Never => false,
         };
-        let show_v = show && vertical && f32::from(max.y) > 0.5;
-        let show_h = show && horizontal && f32::from(max.x) > 0.5;
+        let opacity = if self.visibility == ScrollbarVisibility::Always {
+            1.0
+        } else {
+            let (op, running) = ui.update(cx, |u, _| u.fade.step(show));
+            if running {
+                window.request_animation_frame();
+            }
+            op
+        };
+        let show_v = opacity > 0.0 && vertical && f32::from(max.y) > 0.5;
+        let show_h = opacity > 0.0 && horizontal && f32::from(max.x) > 0.5;
 
         // Keep the content clear of the vertical bar's lane (whether or not
         // it is showing right now, so nothing reflows when it appears).
@@ -172,6 +217,7 @@ impl RenderOnce for ScrollArea {
                 .right_0()
                 .bottom(px(if show_h { extent } else { 0.0 }))
                 .w(px(extent))
+                .opacity(opacity)
                 .child(
                     Scrollbar::new(
                         child_id(&self.id, "vbar"),
@@ -202,6 +248,7 @@ impl RenderOnce for ScrollArea {
                 .bottom_0()
                 .right(px(if show_v { extent } else { 0.0 }))
                 .h(px(extent))
+                .opacity(opacity)
                 .child(
                     Scrollbar::new(
                         child_id(&self.id, "hbar"),

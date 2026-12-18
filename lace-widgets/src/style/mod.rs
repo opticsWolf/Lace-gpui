@@ -244,7 +244,7 @@ impl LaceStyle {
             frame_radius: spec.frame_radius.unwrap_or(spec.control_radius).max(0.0) as f32,
             scrollbar_width: scrollbar.extent(),
             scrollbar_rest: rules::EXPANDING_REST,
-            scrollbar_grow_ms: 120.0,
+            scrollbar_grow_ms: 300.0,
             scrollbar_overlay: true,
             focus_width: spec.focus_width.max(0.0) as f32,
             outline_strength: spec.outline_strength,
