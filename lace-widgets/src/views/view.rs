@@ -1873,21 +1873,23 @@ impl Render for ItemView {
         });
         // Each bar sits in a strip as wide as its gutter, anchored to the
         // far edge and reaching back over the content as it grows.
-        // Bars keep an extra half corner radius off the frame edge.
+        // Bars sit in their lanes as before; along their length they keep
+        // half a corner radius clear of each rounded frame corner.
         let edge = (self.radius.unwrap_or(style.frame_radius) * 0.5).round();
-        let lane_extra = if gutter > 0.0 { edge } else { 0.0 };
+        let vbar_shown = show_bars && self.needs_vbar();
         let has_hbar = hbar.is_some();
         let hbar = hbar.map(|bar| {
             // Off the frame's left edge by `edge` too, unless pinned columns
             // already hold it away.
             let left = layout.left_width.max(edge);
-            let w = (layout.left_width + layout.center_width - left).max(0.0);
+            let right_end = layout.left_width + layout.center_width - if vbar_shown { 0.0 } else { edge };
+            let w = (right_end - left).max(0.0);
             div()
                 .relative()
                 .flex_none()
-                .h(px(gutter + lane_extra))
+                .h(px(gutter))
                 .child(div().absolute().left(px(left)).w(px(w))
-                    .bottom(px(edge)).h(px(extent)).child(bar))
+                    .bottom_0().h(px(extent)).child(bar))
         });
         // Above a horizontal bar the vertical one runs down to its strip, so
         // the corner gap matches the gaps along the frame.
@@ -1895,9 +1897,9 @@ impl Render for ItemView {
         let vbar = div()
             .relative()
             .flex_none()
-            .w(px(gutter + lane_extra))
+            .w(px(gutter))
             .h_full()
-            .child(div().absolute().top(px(edge)).bottom(px(vbar_bottom)).right(px(edge)).w(px(extent)).child(vbar));
+            .child(div().absolute().top(px(edge)).bottom(px(vbar_bottom)).right_0().w(px(extent)).child(vbar));
 
         self.header_beside_lane = show_bars && self.needs_vbar();
         let header = (self.header && self.mode != Mode::List)
