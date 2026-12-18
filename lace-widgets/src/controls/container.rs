@@ -521,12 +521,13 @@ pub(super) fn popup_shadow(style: &LaceStyle) -> Vec<BoxShadow> {
     if style.modern_look {
         return style.shadows(lace_gpui::modern::Elevation::Overlay);
     }
-    // The classic look takes the modern overlay shadow as its baseline,
-    // 10% fainter: a popup lifts off without a broad dark halo.
-    lace_gpui::modern::box_shadows(lace_gpui::modern::Elevation::Overlay, style.is_light)
-        .into_iter()
-        .map(|s| BoxShadow { color: s.color.opacity(0.9), ..s })
-        .collect()
+    vec![BoxShadow {
+        color: gpui_kit::gpui::black().opacity(0.28),
+        offset: gpui_kit::gpui::point(px(0.), px(3.)),
+        blur_radius: px(10.),
+        spread_radius: px(0.),
+        inset: false,
+    }]
 }
 
 /// A popup panel (menus, combo lists): window fill, outline, soft shadow.
