@@ -63,3 +63,10 @@ The change against the published crate is in
 The workspace enables it through the root `Cargo.toml` `[patch.crates-io]`
 entry; `lace-viz-gpui`'s `shared-texture` feature depends on the patched crate
 directly (under `cfg(windows)`).
+
+## gpui-base
+
+gpui-base 1.0.0 (crates.io) with one change in `src/scrollbar.rs` paint: the
+track is an 8 px pill inset evenly inside its lane, and the thumb is mapped
+onto the track so its end gaps match its side gaps, matching lace-widgets'
+`Scrollbar`. Hit testing is unchanged. Drop it if gpui-base gains a track inset.

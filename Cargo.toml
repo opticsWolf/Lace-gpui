@@ -98,6 +98,9 @@ gpui-fast-windows = { path = "patches/gpui-fast-windows" }
 # creates a SHARED_NTHANDLE dynamic texture and registers its SRV so the
 # D3D11 renderer samples a texture a wgpu DX12 device writes. See patches/README.md.
 gpui-fast-d3d11 = { path = "patches/gpui-fast-d3d11" }
+# gpui-base 1.0.0 with the scrollbar track inset inside its lane (round
+# ends, even gaps round the thumb) to match lace-widgets. See patches/README.md.
+gpui-base = { path = "patches/gpui-base" }
 
 [profile.release]
 opt-level = 2
