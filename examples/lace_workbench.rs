@@ -3533,6 +3533,7 @@ impl Render for Workbench {
                     .on_change(on(&w, |b: &mut Workbench, enabled, _, cx| {
                         skin::set_modern_look(enabled, cx);
                         b.skin.set_style(b.preset.style(cx), cx);
+                        lace_widgets::style::sync_kit_scrollbar(cx);
                     })),
             )
             .child(div().w(px(16.)))

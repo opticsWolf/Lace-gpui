@@ -1740,12 +1740,16 @@ impl Element for Scrollbar {
                         let (a0, alen) = if is_vertical { (t.origin.y, t.size.height) } else { (t.origin.x, t.size.width) };
                         let n0 = lo + (a0 - l0) * k;
                         let nlen = alen * k;
+                        // Centre the thumb across the lane, so it grows from
+                        // the middle on hover instead of from one edge.
                         if is_vertical {
                             t.origin.y = n0;
                             t.size.height = nlen;
+                            t.origin.x = lane_bounds.origin.x + (lane_bounds.size.width - thick) / 2.;
                         } else {
                             t.origin.x = n0;
                             t.size.width = nlen;
+                            t.origin.y = lane_bounds.origin.y + (lane_bounds.size.height - thick) / 2.;
                         }
                     }
                     let painted_track_bg = state.bg.opacity(visibility_opacity);

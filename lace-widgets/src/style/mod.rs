@@ -376,7 +376,35 @@ pub fn install(style: LaceStyle, cx: &mut App) {
     let style = style.scaled(scale);
     cx.set_global(ModernStyle(style.modernized()));
     cx.set_global(style);
+    sync_kit_scrollbar(cx);
     cx.refresh_windows();
+}
+
+/// Paint gpui-kit's stock scrollbar (text areas, kit lists) with the same
+/// colours and geometry as [`crate::controls::Scrollbar`]: a 14 px lane,
+/// a 4 px handle growing to 6 px, track and handle from `rules::scrollbar`.
+pub fn sync_kit_scrollbar(cx: &mut App) {
+    use gpui_kit::base;
+    use gpui_kit::gpui::px;
+    if !cx.has_global::<base::Theme>() || !cx.has_global::<LaceStyle>() {
+        return;
+    }
+    let st = cx.lace().clone();
+    let rest = rules::scrollbar(&st, State::NORMAL, false);
+    let hot = State { hovered: true, ..State::NORMAL };
+    let hover = rules::scrollbar(&st, hot, true);
+    let pressed = rules::scrollbar(&st, State { pressed: true, ..hot }, true);
+    let track = |c: &rules::ScrollbarColors| hsla(c.track.unwrap_or([0, 0, 0, 0]));
+    let w = px(14.);
+    let styles = base::ScrollbarStyles::default()
+        .track(|s| s.bg(track(&rest)).width(w))
+        .track_hover(|s| s.bg(track(&hover)).width(w))
+        .track_active(|s| s.bg(track(&pressed)).width(w))
+        .thumb(|s| s.bg(hsla(rest.handle)).width(px(4.)).inset(px(5.)).radius(px(2.)))
+        .thumb_hover(|s| s.bg(hsla(hover.handle)).width(px(6.)).inset(px(4.)).radius(px(3.)))
+        .thumb_active(|s| s.bg(hsla(pressed.handle)).width(px(6.)).inset(px(4.)).radius(px(3.)));
+    let b = base::Theme::global_mut(cx);
+    b.scrollbar = b.scrollbar.clone().with_styles(styles);
 }
 
 /// The smallest and largest central font scale.
