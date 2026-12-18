@@ -59,7 +59,7 @@ pub(crate) fn inner_shadow(style: &LaceStyle, radius: Option<f32>) -> Option<Div
     if !style.modern_look {
         return None;
     }
-    let a = if style.is_light { 0.10 } else { 0.22 };
+    let a = if style.is_light { 0.08 } else { 0.176 };
     let from = Hsla { h: 0.0, s: 0.0, l: 0.0, a };
     let to = Hsla { a: 0.0, ..from };
     let d = div().absolute().top_0().left_0().right_0().bottom_0()

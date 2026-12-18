@@ -532,6 +532,8 @@ pub struct ItemView {
     grid: bool,
     root_decorated: bool,
     radius: Option<f32>,
+    /// The vertical bar's lane sits beside the header: square its top-right.
+    header_beside_lane: bool,
     bar_width: Option<f32>,
     overlay: Option<bool>,
     bar_visibility: ScrollbarVisibility,
@@ -585,6 +587,7 @@ impl ItemView {
             grid: mode == Mode::Table,
             root_decorated: true,
             radius: None,
+            header_beside_lane: false,
             bar_width: None,
             overlay: None,
             bar_visibility: ScrollbarVisibility::Always,
@@ -1782,7 +1785,10 @@ impl ItemView {
         div().relative().w_full().h(px(style.control_height)).min_w_0().overflow_hidden().flex_none().flex()
             .id("header")
             .when(self.mode == Mode::Table, |d| d.role(Role::Row).aria_row_index(0))
-            .child(header_section(style, State::NORMAL, SharedString::default(), None).absolute().inset_0().rounded_t(px((self.radius.unwrap_or(style.frame_radius) - 1.0).max(0.0))))
+            .child(header_section(style, State::NORMAL, SharedString::default(), None).absolute().inset_0().map(|d| {
+                let r = px((self.radius.unwrap_or(style.frame_radius) - 1.0).max(0.0));
+                if self.header_beside_lane { d.rounded_tl(r) } else { d.rounded_t(r) }
+            }))
             .children(groups)
             .into_any_element()
     }
@@ -1867,25 +1873,28 @@ impl Render for ItemView {
         });
         // Each bar sits in a strip as wide as its gutter, anchored to the
         // far edge and reaching back over the content as it grows.
+        // Bars keep an extra half corner radius off the frame edge.
+        let edge = (self.radius.unwrap_or(style.frame_radius) * 0.5).round();
+        let lane_extra = if gutter > 0.0 { edge } else { 0.0 };
         let hbar = hbar.map(|bar| {
             div()
                 .relative()
                 .flex_none()
-                .h(px(gutter))
+                .h(px(gutter + lane_extra))
                 .child(div().absolute().left(px(layout.left_width)).w(px(layout.center_width))
-                    .bottom_0().h(px(extent)).child(bar))
+                    .bottom(px(edge)).h(px(extent)).child(bar))
         });
         let vbar = div()
             .relative()
             .flex_none()
-            .w(px(gutter))
+            .w(px(gutter + lane_extra))
             .h_full()
-            .child(div().absolute().top_0().bottom_0().right_0().w(px(extent)).child(vbar));
+            .child(div().absolute().top(px(edge)).bottom(px(edge)).right(px(edge)).w(px(extent)).child(vbar));
 
-        let inner_r = (self.radius.unwrap_or(style.frame_radius) - 1.0).max(0.0);
+        self.header_beside_lane = show_bars && self.needs_vbar();
         let header = (self.header && self.mode != Mode::List)
             .then(|| self.render_header(&style, window, cx))
-            .map(|h| div().w_full().flex_none().rounded_t(px(inner_r)).overflow_hidden().child(h));
+            .map(|h| div().w_full().flex_none().child(h));
         let measure = cx.entity().downgrade();
         // The list area no longer holds the bar lane: report the width with
         // the lane, as the viewport math expects.
