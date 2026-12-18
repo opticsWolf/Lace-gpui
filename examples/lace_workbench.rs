@@ -72,6 +72,7 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::theme::{ActiveTheme, Theme};
 use gpui_kit::component::Icon;
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder as _;
 
 use lace_gpui::dock_icons::tab_label;
 use lace_gpui::edge_bands::{BandEdge, DockBandsState};
@@ -1143,11 +1144,32 @@ fn retoken(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut LaceStyle)) {
     window.refresh();
 }
 
+/// Copy the app's pill settings onto the installed LaceStyle and reinstall it,
+/// so lace-widgets tab bars follow the dock skin's pill state.
+fn sync_pill_style(cx: &mut App) {
+    let mut style = cx.global::<LaceStyle>().clone();
+    style.pill_tabs = skin::pill_tabs(cx);
+    style.pill_radius = skin::pill_radius(cx).map(f32::from);
+    lace_widgets::style::install(style, cx);
+}
+
+fn apply_pill_tabs(enabled: bool, cx: &mut App) {
+    skin::set_pill_tabs(enabled, cx);
+    sync_pill_style(cx);
+}
+
+fn apply_pill_radius(radius: Option<Pixels>, cx: &mut App) {
+    skin::set_pill_radius(radius, cx);
+    sync_pill_style(cx);
+}
+
 impl Render for Appearance {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = cx.lace().clone();
         let w = cx.entity().downgrade();
         let pal = *style.pal(State::NORMAL);
+        let pill_radius = skin::pill_radius(cx);
+        let pill_default = f32::from(lace_gpui::edge_tabs::TabEdgeStyle::current(cx).radius);
         let swatches = [
             ("window", pal.window),
             ("text", pal.window_text),
@@ -1188,6 +1210,38 @@ impl Render for Appearance {
                                 a.close_buttons = v == CheckState::Checked;
                                 a.skin.set_close_button_visible(a.close_buttons, cx);
                             })),
+                    ))
+                    .child(field(
+                        "Pill radius",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                lw::CheckBox::new("ap-pill-auto")
+                                    .label("Theme default")
+                                    .checked(pill_radius.is_none())
+                                    .on_change(move |v: CheckState, _, cx| {
+                                        let radius = if v == CheckState::Checked {
+                                            None
+                                        } else {
+                                            Some(px(pill_default))
+                                        };
+                                        apply_pill_radius(radius, cx);
+                                    }),
+                            )
+                            .when_some(pill_radius, |this, radius| {
+                                this.child(
+                                    div().w(px(72.)).child(
+                                        lw::SpinBox::new("ap-pill-r", f64::from(radius))
+                                            .range(0., 24.)
+                                            .decimals(0)
+                                            .on_change(|v, _, cx| {
+                                                apply_pill_radius(Some(px(v as f32)), cx)
+                                            }),
+                                    ),
+                                )
+                            }),
                     )),
             )))
             .child(natural(lw::GroupBox::new(format!("Palette: {}", style.name)).child(
@@ -3390,6 +3444,7 @@ impl Workbench {
                     lace_widgets::style::LaceStyle::new(&published.spec, &published.tokens),
                     cx,
                 );
+                sync_pill_style(cx);
                 self.skin.set_style(self.preset.style(cx), cx);
                 let corrected = published.report.corrected();
                 self.status = format!(
@@ -3424,6 +3479,7 @@ impl Workbench {
         let name = THEMES[self.theme].name;
         skin::apply(name, cx);
         lace_widgets::install_preset(name, cx);
+        sync_pill_style(cx);
         // Explicit splitter colours are captured when the style is built.
         self.skin.set_style(self.preset.style(cx), cx);
         window.refresh();
@@ -3501,6 +3557,15 @@ impl Render for Workbench {
                         skin::set_modern_look(enabled, cx);
                         b.skin.set_style(b.preset.style(cx), cx);
                         lace_widgets::style::sync_kit_scrollbar(cx);
+                    })),
+            )
+            .child(
+                lw::Switch::new("wb-pill-tabs")
+                    .label("Pill tabs")
+                    .checked(skin::pill_tabs(cx))
+                    .on_change(on(&w, |b: &mut Workbench, enabled, _, cx| {
+                        apply_pill_tabs(enabled, cx);
+                        b.skin.set_style(b.preset.style(cx), cx);
                     })),
             )
             .child(div().w(px(16.)))

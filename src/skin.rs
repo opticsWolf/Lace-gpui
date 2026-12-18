@@ -12,7 +12,7 @@
 use gpui_kit::base::ScrollbarMode;
 use gpui_kit::component::dock::PanelStyle;
 use gpui_kit::component::theme::{Theme, ThemeTokens};
-use gpui_kit::gpui::{px, rgba, App, Global, Hsla};
+use gpui_kit::gpui::{px, rgba, App, Global, Hsla, Pixels};
 
 use crate::base_style::INDICATOR_FLOOR_SCALE;
 use crate::color::{self, Rgba as Lace};
@@ -371,6 +371,8 @@ struct Recipe {
 #[derive(Clone, Default)]
 struct Appearance {
     modern: bool,
+    pill_tabs: bool,
+    pill_radius: Option<Pixels>,
     applied: Option<Recipe>,
 }
 
@@ -397,6 +399,108 @@ pub fn set_modern_look(enabled: bool, cx: &mut App) {
         }
         None => cx.refresh_windows(),
     }
+}
+
+/// Whether dock tabs and sidebar rail buttons are drawn as pills. Independent
+/// of the modern look; defaults to off.
+pub fn pill_tabs(cx: &App) -> bool {
+    cx.try_global::<Appearance>().is_some_and(|settings| settings.pill_tabs)
+}
+
+/// Toggle pill tabs and refresh open windows. The choice carries over when
+/// applying another theme.
+pub fn set_pill_tabs(enabled: bool, cx: &mut App) {
+    let mut settings = cx.try_global::<Appearance>().cloned().unwrap_or_default();
+    if settings.pill_tabs == enabled {
+        return;
+    }
+    settings.pill_tabs = enabled;
+    let applied = settings.applied.clone();
+    cx.set_global(settings);
+    match applied {
+        Some(recipe) => {
+            apply_recipe(recipe, cx);
+        }
+        None => cx.refresh_windows(),
+    }
+}
+
+/// The optional pill-radius override in pixels. `None` follows the theme's
+/// own tab/control radius; only used while pill tabs are on.
+pub fn pill_radius(cx: &App) -> Option<Pixels> {
+    cx.try_global::<Appearance>().and_then(|settings| settings.pill_radius)
+}
+
+/// Set (or clear, with `None`) the pill-radius override and refresh open
+/// windows. The choice carries over when applying another theme.
+pub fn set_pill_radius(radius: Option<Pixels>, cx: &mut App) {
+    let radius = radius.map(|r| r.max(px(0.)));
+    let mut settings = cx.try_global::<Appearance>().cloned().unwrap_or_default();
+    if settings.pill_radius == radius {
+        return;
+    }
+    settings.pill_radius = radius;
+    let applied = settings.applied.clone();
+    cx.set_global(settings);
+    match applied {
+        Some(recipe) => {
+            apply_recipe(recipe, cx);
+        }
+        None => cx.refresh_windows(),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ShadowScale {
+    strength: f32,
+    blur: f32,
+}
+
+impl Default for ShadowScale {
+    fn default() -> Self {
+        Self {
+            strength: 1.0,
+            blur: 1.0,
+        }
+    }
+}
+
+impl Global for ShadowScale {}
+
+/// The global shadow opacity and blur multipliers from [`LaceStyle`]. The
+/// dock and sidebar shadows use these so they follow the same settings as
+/// the widgets.
+///
+/// [`LaceStyle`]: https://docs.rs/lace-widgets
+pub fn shadow_scale(cx: &App) -> (f32, f32) {
+    cx.try_global::<ShadowScale>()
+        .map_or((1.0, 1.0), |scale| (scale.strength, scale.blur))
+}
+
+/// Mirror [`LaceStyle`]'s `shadow_strength`/`shadow_blur` for the dock and
+/// sidebar shadows. `lace_widgets::style::install` calls this.
+///
+/// [`LaceStyle`]: https://docs.rs/lace-widgets
+pub fn set_shadow_scale(strength: f32, blur: f32, cx: &mut App) {
+    cx.set_global(ShadowScale {
+        strength: strength.max(0.0),
+        blur: blur.max(0.0),
+    });
+}
+
+/// Modern elevation shadows scaled by the app's global shadow settings, or
+/// empty when the modern look is off.
+pub fn elevation_shadows(
+    elevation: crate::modern::Elevation,
+    is_light: bool,
+    extra: f32,
+    cx: &App,
+) -> Vec<gpui_kit::gpui::BoxShadow> {
+    if !modern_look(cx) {
+        return Vec::new();
+    }
+    let (strength, blur) = shadow_scale(cx);
+    crate::modern::box_shadows_scaled(elevation, is_light, strength, blur, extra)
 }
 
 /// Build and apply a [`ThemeSpec`] with the chosen widget rendering.
@@ -480,16 +584,17 @@ pub fn apply_theme_json(
     Ok(published)
 }
 
-/// Build, resolve and publish one recipe, keeping it for the modern-look
-/// toggle.
+/// Build, resolve and publish one recipe, keeping it for the modern-look and
+/// pill-tab toggles.
 fn apply_recipe(recipe: Recipe, cx: &mut App) -> Published {
-    let modern = modern_look(cx);
-    cx.set_global(Appearance {
-        modern,
-        applied: Some(recipe.clone()),
-    });
+    let mut settings = cx.try_global::<Appearance>().cloned().unwrap_or_default();
+    settings.applied = Some(recipe.clone());
+    let modern = settings.modern;
+    let pill_tabs = settings.pill_tabs;
+    let pill_radius = settings.pill_radius;
+    cx.set_global(settings);
     let (spec, tokens, report) = resolve_recipe(&recipe, modern);
-    publish(&spec, &tokens, recipe.style, modern, cx);
+    publish(&spec, &tokens, recipe.style, modern, pill_tabs, pill_radius, cx);
     Published {
         spec,
         tokens,
@@ -514,7 +619,15 @@ fn resolve_recipe(
 }
 
 /// Paint an app with tokens that are already resolved.
-fn publish(spec: &ThemeSpec, tokens: &Tokens, style: WidgetStyle, modern: bool, cx: &mut App) {
+fn publish(
+    spec: &ThemeSpec,
+    tokens: &Tokens,
+    style: WidgetStyle,
+    modern: bool,
+    pill_tabs: bool,
+    pill_radius: Option<Pixels>,
+    cx: &mut App,
+) {
     {
         let theme = Theme::global_mut(cx);
         apply_tokens(theme, tokens);
@@ -534,8 +647,14 @@ fn publish(spec: &ThemeSpec, tokens: &Tokens, style: WidgetStyle, modern: bool, 
             }
         }
     }
-    crate::edge_tabs::TabEdgeStyle::install(tab_edges(tokens), cx);
-    crate::sidebar::SidebarStyle::install(sidebar_style(tokens), cx);
+    let mut edges = tab_edges(tokens);
+    edges.pill = pill_tabs;
+    edges.pill_radius = pill_radius;
+    crate::edge_tabs::TabEdgeStyle::install(edges, cx);
+    let mut sidebars = sidebar_style(tokens);
+    sidebars.pill = pill_tabs;
+    sidebars.pill_radius = pill_radius;
+    crate::sidebar::SidebarStyle::install(sidebars, cx);
     crate::floating::DropOverlayStyle::install(drop_overlay_style(tokens), cx);
     // Colors were edited through `global_mut`, which does not rebuild the
     // Base projection (the stock scrollbar and resize handles) on its own.
@@ -609,6 +728,8 @@ pub fn tab_edges(t: &Tokens) -> crate::edge_tabs::TabEdgeStyle {
         frame_width: px(t.border_width as f32),
         frame_radius: px(t.corner_radius as f32),
         panel_bg: Some(hsla(t.panel_bg)),
+        pill: false,
+        pill_radius: None,
     }
 }
 
@@ -640,6 +761,8 @@ pub fn sidebar_style(t: &Tokens) -> crate::sidebar::SidebarStyle {
         panel_radius: px(t.corner_radius as f32),
         title_text: hsla(t.sidepanel_title_text),
         title_height: px(30.),
+        pill: false,
+        pill_radius: None,
     }
 }
 

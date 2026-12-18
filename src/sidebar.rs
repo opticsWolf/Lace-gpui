@@ -62,6 +62,12 @@ const GRIP: Pixels = px(8.);
 const INSET: Pixels = px(2.);
 /// The space a centred tab leaves between itself and its rail's edge.
 const RAIL_SLACK: Pixels = px(1.);
+/// How far a pill rail tab is inset from both edges of its rail.
+const PILL_RAIL_INSET: Pixels = px(4.);
+/// Gap between pill rail tabs.
+const PILL_GAP: Pixels = px(4.);
+/// Opacity share of the raised shadow a hovered pill rail tab casts.
+const PILL_HOVER_SHADOW: f32 = 0.45;
 
 /// The dock's live spacing, for placing the slide-out panel like a pane.
 #[derive(Clone, Copy)]
@@ -341,6 +347,11 @@ pub struct SidebarStyle {
     pub title_text: Hsla,
     /// The title bar's height. Lace's `SIDEPANEL.height`.
     pub title_height: Pixels,
+    /// Draw each rail tab as a separate rounded pill inset from the rail.
+    pub pill: bool,
+    /// Pill corner radius override. `None` follows [`Self::tab_radius`]; a
+    /// value at least half the pill's cross-axis size gives fully round ends.
+    pub pill_radius: Option<Pixels>,
 }
 
 impl Default for SidebarStyle {
@@ -369,6 +380,8 @@ impl Default for SidebarStyle {
             panel_radius: px(4.),
             title_text: gray(0.95),
             title_height: px(30.),
+            pill: false,
+            pill_radius: None,
         }
     }
 }
@@ -1363,7 +1376,7 @@ impl Sidebars {
             .id(SharedString::from(format!("lace-sidebar-rail:{edge:?}")))
             .flex()
             .flex_none()
-            .gap(px(2.))
+            .gap(if style.pill { PILL_GAP } else { px(2.) })
             .bg(style.rail_bg)
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 this.over_rail = *hovered;
@@ -1412,7 +1425,7 @@ impl Sidebars {
         let text_color = if active { style.tab_text_active } else { style.tab_text };
         let name = panel_name(&pinned.view, cx);
         let icon = self.pinnable.get(&id).and_then(|p| p.icon.clone());
-        let thickness = style.rail - INSET;
+        let thickness = rail_tab_thickness(style);
 
         let text = window.text_style();
         let font_size = TEXT_SIZE;
@@ -1456,6 +1469,19 @@ impl Sidebars {
 
         let outline = style.outline_for(active, false);
         let hover_outline = style.outline_for(active, true);
+        let is_light = !cx.theme().mode.is_dark();
+        let level = crate::modern::Elevation::Raised;
+        let active_shadows = if style.pill {
+            crate::skin::elevation_shadows(level, is_light, 1.0, cx)
+        } else {
+            Vec::new()
+        };
+        let hover_shadows = if style.pill {
+            crate::skin::elevation_shadows(level, is_light, PILL_HOVER_SHADOW, cx)
+        } else {
+            Vec::new()
+        };
+        let hover_shadows_for_style = hover_shadows.clone();
         let mut tab = div()
             .id(SharedString::from(format!("lace-sidebar-tab:{}", id.as_u64())))
             .relative()
@@ -1465,23 +1491,30 @@ impl Sidebars {
             .justify_center()
             .gap(px(8.))
             .when(active, |this| this.bg(style.tab_bg_active))
+            .when(active && !active_shadows.is_empty(), |this| this.shadow(active_shadows.clone()))
             .when(style.outline > px(0.), |this| {
                 this.border(style.outline)
                     .border_color(outline.unwrap_or(gpui_kit::gpui::transparent_black()))
             })
-            // GPUI allows a single hover style per element, so the hover fill
-            // and the hover outline are set in one call.
+            // GPUI allows a single hover style per element, so the hover fill,
+            // outline and pill shadow are set in one call.
             .when(!active, |this| {
                 let hover_border = hover_outline.filter(|_| style.outline > px(0.));
+                let hover_shadow = hover_shadows_for_style.clone();
                 this.hover(move |s| {
                     let s = s.bg(linear_gradient(
                         90.,
                         linear_color_stop(style.tab_bg_hover, 0.),
                         linear_color_stop(style.tab_bg_hover_end, 1.),
                     ));
-                    match hover_border {
+                    let s = match hover_border {
                         Some(color) => s.border_color(color),
                         None => s,
+                    };
+                    if hover_shadow.is_empty() {
+                        s
+                    } else {
+                        s.shadow(hover_shadow.clone())
                     }
                 })
             });
@@ -1490,13 +1523,13 @@ impl Sidebars {
         } else {
             tab.h(thickness).flex_row().px(px(11.))
         };
-        tab = round_tab(tab, edge, style);
+        tab = round_tab(tab, edge, style, thickness);
 
         // Lace clips the indicator to the tab and strokes the outline over
         // it, so an outline at least as wide hides it; only the rounded
-        // outline shows then.
+        // outline shows then. A pill's fill already marks the active tab.
         let covered = outline.is_some() && style.indicator_width <= style.outline;
-        tab.when(active && !covered, |this| this.child(indicator(edge, style)))
+        tab.when(active && !covered && !style.pill, |this| this.child(indicator(edge, style)))
             .children(icon_el)
             .child(label)
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
@@ -1667,9 +1700,13 @@ impl Sidebars {
                     .border_color(outline.color.unwrap_or(cx.theme().border))
             })
             .map(|frame| {
-                let mut shadows = crate::modern::box_shadows(
+                let (strength, blur) = crate::skin::shadow_scale(cx);
+                let mut shadows = crate::modern::box_shadows_scaled(
                     crate::modern::Elevation::Overlay,
                     !cx.theme().mode.is_dark(),
+                    strength,
+                    blur,
+                    1.0,
                 );
                 for (index, shadow) in shadows.iter_mut().enumerate() {
                     let distance = if index == 0 { px(2.) } else { px(4.) };
@@ -1678,7 +1715,7 @@ impl Sidebars {
                         SideEdge::Right => gpui_kit::gpui::point(-distance, px(0.)),
                         SideEdge::Bottom => gpui_kit::gpui::point(px(0.), -distance),
                     };
-                    shadow.blur_radius = if index == 0 { px(6.) } else { px(16.) };
+                    shadow.blur_radius = (if index == 0 { px(6.) } else { px(16.) }) * blur;
                 }
                 frame.shadow(shadows)
             })
@@ -1847,7 +1884,7 @@ impl Sidebars {
             style.tab_text.opacity(0.7)
         };
         let name: SharedString = entry.key.clone().into();
-        let thickness = style.rail - INSET;
+        let thickness = rail_tab_thickness(style);
         let label: AnyElement = if edge.vertical() {
             let text = window.text_style();
             let family = svg_family(&text.font_family);
@@ -1891,6 +1928,17 @@ impl Sidebars {
                 .into_any_element()
         };
 
+        let active_shadows = if style.pill {
+            let is_light = !cx.theme().mode.is_dark();
+            crate::skin::elevation_shadows(
+                crate::modern::Elevation::Raised,
+                is_light,
+                1.0,
+                cx,
+            )
+        } else {
+            Vec::new()
+        };
         let mut tab = div()
             .id(SharedString::from(format!("lace-sidebar-missing:{index}")))
             .relative()
@@ -1900,13 +1948,14 @@ impl Sidebars {
             .justify_center()
             .gap(px(8.))
             .when(active, |this| this.bg(style.tab_bg_active))
+            .when(active && !active_shadows.is_empty(), |this| this.shadow(active_shadows.clone()))
             .child(label);
         tab = if edge.vertical() {
             tab.w(thickness).flex_col().py(px(11.))
         } else {
             tab.h(thickness).flex_row().px(px(11.))
         };
-        tab = round_tab(tab, edge, style);
+        tab = round_tab(tab, edge, style, thickness);
         tab.on_click(cx.listener(move |this, _, _, cx| {
             this.missing_open = Some(index);
             this.open = None;
@@ -2285,9 +2334,37 @@ fn indicator(edge: SideEdge, style: SidebarStyle) -> impl IntoElement {
     }
 }
 
+/// A sidebar tab's cross-axis size: the rail thickness minus its inset.
+fn rail_tab_thickness(style: SidebarStyle) -> Pixels {
+    if style.pill {
+        (style.rail - PILL_RAIL_INSET * 2.).max(px(0.))
+    } else {
+        style.rail - INSET
+    }
+}
+
+/// A pill sidebar tab's radius: the override if set, else the theme tab
+/// radius, held to half the tab's cross-axis size for fully round ends.
+fn pill_tab_radius(style: SidebarStyle, thickness: Pixels) -> Pixels {
+    crate::edge_tabs::pill_corner(
+        style.pill_radius.unwrap_or(style.tab_radius),
+        thickness,
+    )
+}
+
 /// Round a tab per Lace's `sidebar_tab_flat_edge`; the outward side is the
-/// one against the window edge.
-fn round_tab<E: gpui_kit::gpui::Styled>(tab: E, edge: SideEdge, style: SidebarStyle) -> E {
+/// one against the window edge. Pills are separate on all sides, with their
+/// radius following the pill override or the theme's tab radius and held to
+/// half the tab's cross-axis size so large values give fully round ends.
+fn round_tab<E: gpui_kit::gpui::Styled>(
+    tab: E,
+    edge: SideEdge,
+    style: SidebarStyle,
+    thickness: Pixels,
+) -> E {
+    if style.pill {
+        return tab.rounded(pill_tab_radius(style, thickness));
+    }
     let r = style.tab_radius;
     match (style.flat, edge) {
         (SideTabFlat::All, _) => tab,
@@ -2496,6 +2573,22 @@ mod tests {
         assert_eq!(nearest_edge(at(100., 300.), window), SideEdge::Left);
         assert_eq!(nearest_edge(at(900., 300.), window), SideEdge::Right);
         assert_eq!(nearest_edge(at(500., 750.), window), SideEdge::Bottom);
+    }
+
+    #[test]
+    fn pill_tabs_use_override_or_theme_radius_and_round_ends() {
+        let mut style = SidebarStyle {
+            tab_radius: px(6.),
+            ..SidebarStyle::default()
+        };
+        let thickness = rail_tab_thickness(style);
+        assert_eq!(pill_tab_radius(style, thickness), px(6.));
+        style.pill = true;
+        let thickness = rail_tab_thickness(style);
+        assert!(thickness < style.rail - INSET);
+        assert_eq!(pill_tab_radius(style, thickness), px(6.));
+        style.pill_radius = Some(px(100.));
+        assert_eq!(pill_tab_radius(style, thickness), thickness / 2.);
     }
 
     #[test]

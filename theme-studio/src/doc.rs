@@ -8,7 +8,7 @@
 //!   "theme": { ...existing theme JSON, see `lace_gpui::theme_json`... },
 //!   "overrides": { "accent": "#ff9a00" },
 //!   "style": { "font_scale": 1.0, ... },
-//!   "app": { "modern_look": false, "dock_preset": "flagship", ... }
+//!   "app": { "modern_look": false, "pill_tabs": false, "pill_radius": null, "dock_preset": "flagship", ... }
 //! }
 //! ```
 //!
@@ -208,6 +208,12 @@ pub struct DockGeometryDoc {
 pub struct AppDoc {
     /// Lace's optional modern look (`skin::set_modern_look`).
     pub modern_look: bool,
+    /// Pill tabs and sidebar rail buttons (`skin::set_pill_tabs`,
+    /// `LaceStyle::pill_tabs`). Independent of the modern look.
+    pub pill_tabs: bool,
+    /// Optional pill corner radius in px (`skin::set_pill_radius`,
+    /// `LaceStyle::pill_radius`); unticked / null follows the theme default.
+    pub pill_radius: Option<f32>,
     /// gpui-kit stock widgets: plain Theme or LaceBase.
     pub widget_style: WidgetStyleDoc,
     /// Dock geometry preset (`Flagship` / `Minimal` / `Stock`).
@@ -222,6 +228,8 @@ impl Default for AppDoc {
     fn default() -> Self {
         Self {
             modern_look: false,
+            pill_tabs: false,
+            pill_radius: None,
             widget_style: WidgetStyleDoc::Theme,
             dock_preset: DockPreset::Flagship,
             dock: DockGeometryDoc::default(),
@@ -613,6 +621,8 @@ mod tests {
         };
         let app = AppDoc {
             modern_look: true,
+            pill_tabs: true,
+            pill_radius: Some(12.0),
             widget_style: WidgetStyleDoc::LaceBase,
             dock_preset: DockPreset::Minimal,
             dock: DockGeometryDoc {
@@ -659,7 +669,21 @@ mod tests {
         let loaded = load_document(r#"{"app":{"modern_look":true}}"#).expect("app-only loads");
         assert_eq!(loaded.spec.name, DEFAULT_THEME);
         assert!(loaded.app.modern_look);
+        assert!(!loaded.app.pill_tabs);
+        assert_eq!(loaded.app.pill_radius, None);
         assert_eq!(loaded.app.dock_preset, DockPreset::Flagship);
+
+        let loaded = load_document(
+            r#"{"app":{"pill_tabs":true,"pill_radius":null}}"#,
+        )
+        .expect("pill-only loads");
+        assert!(loaded.app.pill_tabs);
+        assert_eq!(loaded.app.pill_radius, None);
+        let loaded = load_document(
+            r#"{"app":{"pill_tabs":true,"pill_radius":14}}"#,
+        )
+        .expect("pill radius loads");
+        assert_eq!(loaded.app.pill_radius, Some(14.0));
 
         let loaded = load_document(r#"{"style":{"font_scale":1.4}}"#).expect("style-only loads");
         assert_eq!(loaded.style.font_scale, 1.4);
@@ -708,6 +732,8 @@ mod tests {
         assert_eq!(defaults.scrollbar_grow_ms, style.scrollbar_grow_ms);
         assert_eq!(defaults.scrollbar_overlay, style.scrollbar_overlay);
         assert_eq!(defaults.font_scale, style.font_scale);
+        assert!(!style.pill_tabs);
+        assert_eq!(style.pill_radius, None);
     }
 
     #[test]

@@ -378,6 +378,7 @@ pub fn scroll_step(style: &LaceStyle, s: State, active: bool, at_end: bool) -> (
 pub const TAB_UNDERLINE: f32 = 2.0;
 const TAB_ACTIVE_WASH: f64 = 0.12;
 const TAB_ACTIVE_HOVER_WASH: f64 = 0.18;
+const TAB_PILL_ACTIVE_WASH: f64 = 0.22;
 const TAB_HOVER_STEP: f64 = 0.05;
 /// Hover wash of item-view rows: text over the surface.
 pub const HOVER_WASH: f64 = 0.06;
@@ -416,6 +417,28 @@ pub fn tab(style: &LaceStyle, s: State) -> Tab {
     });
     let ring = (s.has_focus() && style.focus_width > 0.0).then(|| p::focus_ring(style, s));
     Tab { fill, underline, text: pal.window_text, ring }
+}
+
+/// A pill tab in state `s`: the active pill is a filled capsule, inactive
+/// pills stay transparent until hovered, and the underline is omitted because
+/// the fill marks the selection.
+pub fn tab_pill(style: &LaceStyle, s: State) -> Tab {
+    let pal = style.pal(s);
+    let window = pal.window;
+    let hovered = s.active_hover();
+    let fill = if s.selected {
+        Some(p::mix(
+            window,
+            pal.accent,
+            if hovered { TAB_ACTIVE_HOVER_WASH } else { TAB_PILL_ACTIVE_WASH },
+        ))
+    } else if hovered {
+        Some(p::step(window, TAB_HOVER_STEP))
+    } else {
+        None
+    };
+    let ring = (s.has_focus() && style.focus_width > 0.0).then(|| p::focus_ring(style, s));
+    Tab { fill, underline: None, text: pal.window_text, ring }
 }
 
 /// A header section: fill, the bottom/separator line, and the sort arrow.
@@ -603,6 +626,20 @@ mod tests {
         let f = button_face(&st, State::NORMAL, ButtonKind::Flat);
         assert!(f.fill.is_none() && f.line.is_none());
         assert!(button_face(&st, State::hover(), ButtonKind::Flat).fill.is_some());
+    }
+
+    #[test]
+    fn pill_tab_fills_active_and_hovered_but_not_resting() {
+        for st in styles() {
+            let active = tab_pill(&st, State::NORMAL.with_selected(true));
+            assert!(active.fill.is_some(), "{}", st.name);
+            assert!(active.underline.is_none(), "{}", st.name);
+            let hovered = tab_pill(&st, State::hover().with_selected(true));
+            assert_ne!(active.fill, hovered.fill, "{}", st.name);
+            let resting = tab_pill(&st, State::NORMAL);
+            assert!(resting.fill.is_none(), "{}", st.name);
+            assert!(tab_pill(&st, State::hover()).fill.is_some(), "{}", st.name);
+        }
     }
 
     #[test]

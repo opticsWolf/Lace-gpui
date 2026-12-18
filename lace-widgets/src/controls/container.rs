@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, BoxShadow, Div, ElementId, Hsla, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::interaction::{child_id, Interaction};
@@ -44,8 +44,26 @@ impl TabPosition {
     }
 }
 
+/// Gap between pill tabs in a tab bar.
+const PILL_TAB_GAP: Pixels = px(4.);
+/// Padding around a pill tab bar, keeping pills inset from the pane and
+/// giving the modern shadow room.
+const PILL_BAR_PAD: Pixels = px(3.);
+/// Opacity share of the raised shadow a hovered pill casts.
+const PILL_HOVER_SHADOW: f32 = 0.45;
+
+/// A pill's corner radius, clamped to half its height so a value at least
+/// half the height gives fully round ends.
+pub(crate) fn pill_corner(requested: f32, height: Pixels) -> Pixels {
+    let half = f32::from(height) / 2.0;
+    px(requested.max(0.0).min(half.max(0.0)))
+}
+
 /// One tab, painted for `s` (`s.selected` marks the current tab).
 pub fn tab_div(style: &LaceStyle, s: State, pos: TabPosition) -> Div {
+    if style.pill_tabs {
+        return pill_tab_div(style, s, pos);
+    }
     let t = rules::tab(style, s);
     let r = px(style.control_radius);
     let el = div()
@@ -73,6 +91,46 @@ pub fn tab_div(style: &LaceStyle, s: State, pos: TabPosition) -> Div {
         (Some(u), TabPosition::West) => el.border_r(px(TAB_UNDERLINE)).border_color(hsla(u)),
         (Some(u), TabPosition::East) => el.border_l(px(TAB_UNDERLINE)).border_color(hsla(u)),
         (None, _) => el,
+    };
+    match t.ring {
+        Some(ring) => el.border(px(style.focus_width)).border_color(hsla(ring)).rounded(r),
+        None => el,
+    }
+}
+
+/// A pill tab: all four corners rounded, a filled active pill, transparent
+/// inactive pills until hovered, and a raised modern shadow when enabled.
+fn pill_tab_div(style: &LaceStyle, s: State, pos: TabPosition) -> Div {
+    let t = rules::tab_pill(style, s);
+    let height = px(style.control_height + 4.0);
+    let r = pill_corner(style.pill_radius.unwrap_or(style.control_radius), height);
+    let active_shadow = if style.modern_look && s.selected {
+        style.shadows(lace_gpui::modern::Elevation::Raised)
+    } else {
+        Vec::new()
+    };
+    let hover_shadow = if style.modern_look && s.hovered && !s.selected && !s.disabled {
+        style.scale_shadows(
+            lace_gpui::modern::box_shadows(lace_gpui::modern::Elevation::Raised, style.is_light),
+            PILL_HOVER_SHADOW,
+        )
+    } else {
+        Vec::new()
+    };
+    let el = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .text_size(px(style.font_size))
+        .text_color(hsla(t.text))
+        .rounded(r)
+        .when_some(t.fill, |d, f| d.bg(hsla(f)))
+        .when(!active_shadow.is_empty(), |d| d.shadow(active_shadow.clone()))
+        .when(!hover_shadow.is_empty(), |d| d.shadow(hover_shadow.clone()));
+    let el = match pos {
+        TabPosition::North | TabPosition::South => el.h(height).px(px(14.)),
+        _ => el.w_full().h(height).px(px(6.)),
     };
     match t.ring {
         Some(ring) => el.border(px(style.focus_width)).border_color(hsla(ring)).rounded(r),
@@ -159,6 +217,9 @@ impl RenderOnce for TabBar {
         let pos = self.position;
         let mut bar = div().flex().flex_none();
         bar = if pos.vertical() { bar.flex_col().w(px(48.)) } else { bar.flex_row() };
+        if style.pill_tabs {
+            bar = bar.gap(PILL_TAB_GAP).p(PILL_BAR_PAD);
+        }
         for (i, (label, enabled)) in self.tabs.into_iter().enumerate() {
             let tid = indexed(&self.id, "tab", i);
             let ix = Interaction::new(tid.clone(), window, cx).focusable(&tid, window, cx).force(self.forced);
@@ -1031,4 +1092,18 @@ impl RenderOnce for TabClose {
 /// `id` with an index, for list children.
 pub fn nth_id(id: &ElementId, i: usize) -> ElementId {
     indexed(id, "n", i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pill_corner;
+    use gpui_kit::gpui::px;
+
+    #[test]
+    fn pill_radius_caps_at_half_height() {
+        assert_eq!(pill_corner(8.0, px(24.)), px(8.));
+        assert_eq!(pill_corner(12.0, px(24.)), px(12.));
+        assert_eq!(pill_corner(40.0, px(24.)), px(12.));
+        assert_eq!(pill_corner(-3.0, px(24.)), px(0.));
+    }
 }

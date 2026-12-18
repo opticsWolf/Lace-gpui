@@ -761,7 +761,7 @@ impl DockAreaRenderer for GeometryDockSkin {
         let edges = crate::edge_tabs::TabEdgeStyle::current(cx);
         let rim = pane_outline(&style, &edges, false).map_or(px(0.), |o| o.width);
         self.closed_strip.set(
-            (edges.height + rim * 2. + dock_channel(&style, cx))
+            (edges.bar_height() + rim * 2. + dock_channel(&style, cx))
                 .max(gpui_kit::base::dock::CLOSED_BOTTOM_STRIP),
         );
         let frame = self
@@ -1375,7 +1375,7 @@ impl TabGroupRenderer for GeometryTabGroup {
         // The pin button lives in Lace's strip, so installed sidebars take
         // every theme onto it, the classic flat ones included.
         let pin = self.pin.borrow().clone();
-        let lace_strip = pin.is_some();
+        let lace_strip = pin.is_some() || edges.pill;
         if !edges.draws_tabs() && !edges.has_rule() && !lace_strip {
             return self.inner.render_tab_bar(group, window, cx);
         }

@@ -80,6 +80,12 @@ pub struct TabEdgeStyle {
     /// The pane body's fill (Lace's `PANEL.bg_normal`). `None` keeps the
     /// theme background.
     pub panel_bg: Option<Hsla>,
+    /// Draw each tab as a separate rounded pill instead of a classic tab
+    /// joined to its neighbours and the pane edge.
+    pub pill: bool,
+    /// Pill corner radius override. `None` follows [`Self::radius`]; a value
+    /// at least half the pill's height gives fully round ends.
+    pub pill_radius: Option<Pixels>,
 }
 
 impl Default for TabEdgeStyle {
@@ -103,6 +109,8 @@ impl Default for TabEdgeStyle {
             frame_width: px(0.),
             frame_radius: px(0.),
             panel_bg: None,
+            pill: false,
+            pill_radius: None,
         }
     }
 }
@@ -135,12 +143,22 @@ impl TabEdgeStyle {
 
     /// True when tabs need Lace's strip rather than the stock one.
     pub fn draws_tabs(&self) -> bool {
-        self.outline > px(0.) || self.indicator != TabIndicator::None
+        self.pill || self.outline > px(0.) || self.indicator != TabIndicator::None
     }
 
     /// True when the strip carries a rule.
     pub fn has_rule(&self) -> bool {
         self.rule > px(0.)
+    }
+
+    /// The strip's rendered height: the theme's tab-strip height, plus the
+    /// vertical padding pill mode adds for shadow room.
+    pub fn bar_height(&self) -> Pixels {
+        if self.pill {
+            self.height + PILL_BAR_PAD * 2.
+        } else {
+            self.height
+        }
     }
 
     /// The strip rule's colour (Lace's `resolve_title_bar_border_color`):
@@ -213,6 +231,22 @@ const TAB_BEFORE_CLOSE: Pixels = px(4.);
 const TAB_TAIL: Pixels = px(5.);
 /// Lace's tab bar spacing between tabs (`TAB.margin`).
 const TAB_SPACING: Pixels = px(3.);
+/// Gap between pill tabs.
+const PILL_GAP: Pixels = px(4.);
+/// Extra height the pill strip adds above and below the theme's title height,
+/// leaving room for the active pill's modern shadow inside the scroll row
+/// (which clips its children vertically).
+const PILL_BAR_PAD: Pixels = px(6.);
+/// How much shorter a pill is than the strip's title height.
+const PILL_HEIGHT_TRIM: Pixels = px(6.);
+/// Opacity share of the raised shadow a hovered pill casts.
+const PILL_HOVER_SHADOW: f32 = 0.45;
+
+/// A pill's corner radius, clamped to half the pill's height so a value at
+/// least half the height gives fully round ends.
+pub(crate) fn pill_corner(requested: Pixels, height: Pixels) -> Pixels {
+    requested.max(px(0.)).min((height / 2.).max(px(0.)))
+}
 /// The ‹ › pair's share of the strip: its 4px lead, two title buttons and
 /// the 2px between them.
 const TAB_ARROWS_WIDTH: Pixels = px(4. + 22. + 2. + 22.);
@@ -674,8 +708,29 @@ impl EdgeTabBar {
         let indicator_color = edges.indicator_for(focused, tab_active_bg);
         let bar = edges.indicator_width.max(px(1.));
         let corner = opts.corner.max(px(0.));
+        let pill = edges.pill;
+        // Pills are inset from the strip and need vertical room for a modern
+        // shadow; the scroll row clips its children, so the bar grows by
+        // `PILL_BAR_PAD` on each side around the shorter pill.
+        let bar_height = edges.bar_height();
+        let pill_height = (edges.height - PILL_HEIGHT_TRIM).max(px(0.));
+        let pill_radius = pill_corner(edges.pill_radius.unwrap_or(edges.radius), pill_height);
+        let controls_h = bar_height - rule;
+        let is_light = !cx.theme().mode.is_dark();
+        let level = crate::modern::Elevation::Raised;
+        let pill_shadows = if pill {
+            crate::skin::elevation_shadows(level, is_light, 1.0, cx)
+        } else {
+            Vec::new()
+        };
+        let pill_hover_shadows = if pill {
+            crate::skin::elevation_shadows(level, is_light, PILL_HOVER_SHADOW, cx)
+        } else {
+            Vec::new()
+        };
         // A tab sitting in the frame's top-left corner follows its curve.
-        let flush_left = left.is_none()
+        let flush_left = !pill
+            && left.is_none()
             && bottom.is_none()
             && (!outlined || edges.below_title)
             && corner > edges.radius;
@@ -689,7 +744,7 @@ impl EdgeTabBar {
         // title, then spacing, the 24px close box and 4/3·spacing after it
         // (spacing = a quarter of the font height). The close box here is
         // 18px, so its 3px a side go into the margins around it.
-        let border = if outlined { outline } else { px(0.) };
+        let border = if outlined && !pill { outline } else { px(0.) };
         let lead = TAB_LEAD - border;
         let close_box_pad = (px(24.) - TAB_CLOSE_BUTTON) / 2.;
         let tail = TAB_TAIL - border;
@@ -748,12 +803,36 @@ impl EdgeTabBar {
                 .pr(pad_right)
                 .text_sm()
                 .whitespace_nowrap()
-                .cursor_pointer()
+                .cursor_pointer();
+            let tab = if pill {
+                let hover_shadows = pill_hover_shadows.clone();
+                let active_shadows = pill_shadows.clone();
+                tab.h(pill_height)
+                    .rounded(pill_radius)
+                    .map(|this| match selected {
+                        true => {
+                            let this = this.bg(tab_active_bg).text_color(fg_active);
+                            if active_shadows.is_empty() {
+                                this
+                            } else {
+                                this.shadow(active_shadows)
+                            }
+                        }
+                        false => this.text_color(fg).hover(move |this| {
+                            let this = this.bg(hover_bg).text_color(fg_active);
+                            if hover_shadows.is_empty() {
+                                this
+                            } else {
+                                this.shadow(hover_shadows.clone())
+                            }
+                        }),
+                    })
+            } else {
                 // Tabs reach the strip's top edge, as Lace's title bar has no
                 // top padding. The active tab also reaches its bottom and
                 // covers the rule there, opening into its panel; the others
                 // stop on it.
-                .map(|this| match selected {
+                tab.map(|this| match selected {
                     true => this
                         .h(edges.height)
                         .bg(tab_active_bg)
@@ -804,6 +883,8 @@ impl EdgeTabBar {
                             .bg(indicator_color),
                     )
                 })
+            };
+            let tab = tab
                 // The title elides (`…`) as the tab shrinks.
                 .child(
                     div()
@@ -951,7 +1032,7 @@ impl EdgeTabBar {
                 .items_center()
                 .gap(px(2.))
                 .pl(px(4.))
-                .h(edges.height - rule)
+                .h(controls_h)
                 .child(arrow("lace-tab-scroll-left", DockIcon::ChevronLeft, "Scroll tabs left", overflow.left, true))
                 .child(arrow("lace-tab-scroll-right", DockIcon::ChevronRight, "Scroll tabs right", overflow.right, false))
         });
@@ -974,7 +1055,7 @@ impl EdgeTabBar {
                 .gap(TITLE_BUTTON_GAP)
                 .pl_2()
                 .pr(px(6.))
-                .h(edges.height - rule)
+                .h(controls_h)
                 .children(suffix)
                 .child(toolbar)
                 .children(right)
@@ -987,7 +1068,7 @@ impl EdgeTabBar {
             .flex_row()
             .flex_none()
             .w_full()
-            .h(edges.height)
+            .h(bar_height)
             .bg(strip_bg)
             .when(corner > px(0.), |this| this.rounded_t(corner))
             // First, so tabs paint over it: the active one hides it.
@@ -1000,7 +1081,7 @@ impl EdgeTabBar {
                         .items_center()
                         .gap_1()
                         .px_2()
-                        .h(edges.height - rule)
+                        .h(controls_h)
                         .children(left)
                         .children(bottom),
                 )
@@ -1013,12 +1094,14 @@ impl EdgeTabBar {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .items_end()
+                    .when(pill, |this| this.items_center().px(px(3.)))
+                    .when(!pill, |this| this.items_end())
                     // Under `below_title` the first tab's outline is the
                     // frame's side carried up, so it sits flush left.
                     // Lace's tab bar spaces outlined tabs by `TAB.margin`.
-                    .when(outlined, |this| this.gap(TAB_SPACING))
-                    .when(outlined && !edges.below_title, |this| this.pl(px(4.)))
+                    .when(pill, |this| this.gap(PILL_GAP))
+                    .when(!pill && outlined, |this| this.gap(TAB_SPACING))
+                    .when(!pill && outlined && !edges.below_title, |this| this.pl(px(4.)))
                     .overflow_x_scroll()
                     .track_scroll(&self.scroll)
                     .children(tabs),
@@ -1036,7 +1119,7 @@ impl EdgeTabBar {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .h(edges.height - rule)
+                    .h(controls_h)
                     .when(crowded, |this| {
                         // The theme's tab corner, held to the panel's: a
                         // square dock (the Minimal preset) keeps it square.
@@ -1118,6 +1201,21 @@ const CARD_SHADE_ALPHA: f32 = 0.18;
 mod tests {
     use super::TabOverflow;
     use gpui_kit::gpui::px;
+
+    #[test]
+    fn pill_radius_follows_override_and_caps_at_half_height() {
+        use super::{pill_corner, TabEdgeStyle};
+        use gpui_kit::gpui::px;
+        assert_eq!(pill_corner(px(8.), px(24.)), px(8.));
+        assert_eq!(pill_corner(px(12.), px(24.)), px(12.));
+        assert_eq!(pill_corner(px(30.), px(24.)), px(12.));
+        assert_eq!(pill_corner(px(-4.), px(24.)), px(0.));
+        let mut edges = TabEdgeStyle::default();
+        assert!(!edges.draws_tabs());
+        edges.pill = true;
+        assert!(edges.draws_tabs());
+        assert_eq!(edges.bar_height(), edges.height + super::PILL_BAR_PAD * 2.);
+    }
 
     #[test]
     fn arrows_follow_lace_overflow_rules() {

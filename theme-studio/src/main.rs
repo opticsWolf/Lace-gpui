@@ -1,8 +1,8 @@
 //! Lace Theme Studio: build a custom Lace theme live.
 //!
 //! Left: an editor for every `ThemeSpec` field, the overridable colour
-//! roles, LaceStyle geometry and the app profile (modern look, dock
-//! geometry, sidebar focus). Right: a live Lace dock preview.
+//! roles, LaceStyle geometry and the app profile (modern look, pill tabs,
+//! dock geometry, sidebar focus). Right: a live Lace dock preview.
 //!
 //! ```sh
 //! cargo run -p lace-theme-studio
@@ -1858,6 +1858,17 @@ impl Render for PalettePane {
                         if skin::modern_look(cx) { "on" } else { "off" }.into(),
                     ))
                     .child(info(
+                        "Pill tabs",
+                        if skin::pill_tabs(cx) { "on" } else { "off" }.into(),
+                    ))
+                    .child(info(
+                        "Pill radius",
+                        match skin::pill_radius(cx) {
+                            Some(r) => format!("{:.0} px", f32::from(r)),
+                            None => "theme default".into(),
+                        },
+                    ))
+                    .child(info(
                         "Font scale",
                         format!("{:.2}", lace_widgets::font_scale(cx)),
                     ))
@@ -2230,6 +2241,7 @@ fn optional_number_row(
     setting: Setting,
     value: Option<f32>,
     fallback: f32,
+    note: &'static str,
     min: f64,
     max: f64,
     step: f64,
@@ -2265,7 +2277,7 @@ fn optional_number_row(
             div()
                 .text_size(px(11.))
                 .text_color(muted(style))
-                .child("follows preset"),
+                .child(note),
         );
     }
     setting_tip(format!("tip-{id}"), setting, row)
@@ -2390,6 +2402,8 @@ impl Studio {
 
     fn apply_all(&mut self, cx: &mut App) {
         skin::set_modern_look(self.app.modern_look, cx);
+        skin::set_pill_tabs(self.app.pill_tabs, cx);
+        skin::set_pill_radius(self.app.pill_radius.map(px), cx);
         lace_widgets::set_font_scale(self.style.font_scale, cx);
         let overrides = match doc::theme_overrides(&self.overrides) {
             Ok(overrides) => {
@@ -2409,6 +2423,8 @@ impl Studio {
         );
         let mut lace = LaceStyle::new(&published.spec, &published.tokens);
         self.style.apply_to(&mut lace);
+        lace.pill_tabs = self.app.pill_tabs;
+        lace.pill_radius = self.app.pill_radius;
         lace_widgets::install(lace, cx);
         self.tokens = published.tokens;
         self.report = published.report;
@@ -2965,6 +2981,9 @@ impl Studio {
                         lw::MenuAction::new("Modern look").checked(self.app.modern_look),
                     ),
                     lw::MenuEntry::action(
+                        lw::MenuAction::new("Pill tabs").checked(self.app.pill_tabs),
+                    ),
+                    lw::MenuEntry::action(
                         lw::MenuAction::new("Lace-style gpui-kit widgets (LaceBase)")
                             .checked(matches!(self.app.widget_style, WidgetStyleDoc::LaceBase)),
                     ),
@@ -3040,6 +3059,10 @@ impl Studio {
                 self.edit("app.modern_look", cx, |s| s.app.modern_look = next);
             }
             (MenuKind::View, [1]) => {
+                let next = !self.app.pill_tabs;
+                self.edit("app.pill_tabs", cx, |s| s.app.pill_tabs = next);
+            }
+            (MenuKind::View, [2]) => {
                 let next = if matches!(self.app.widget_style, WidgetStyleDoc::LaceBase) {
                     WidgetStyleDoc::Theme
                 } else {
@@ -3047,8 +3070,8 @@ impl Studio {
                 };
                 self.edit("app.widget_style", cx, |s| s.app.widget_style = next);
             }
-            (MenuKind::View, [i @ 3..=5]) => {
-                let preset = DockPreset::ALL[i - 3];
+            (MenuKind::View, [i @ 4..=6]) => {
+                let preset = DockPreset::ALL[i - 4];
                 self.edit("app.dock_preset", cx, |s| s.app.dock_preset = preset);
             }
             _ => {}
@@ -3470,6 +3493,7 @@ impl Studio {
                         Setting::SpecButtonRadius,
                         spec.button_radius.map(|v| v as f32),
                         spec.control_radius as f32,
+                        "follows control radius",
                         0.,
                         24.,
                         1.,
@@ -3488,6 +3512,7 @@ impl Studio {
                         Setting::SpecFrameRadius,
                         spec.frame_radius.map(|v| v as f32),
                         spec.control_radius as f32,
+                        "follows control radius",
                         0.,
                         24.,
                         1.,
@@ -3979,6 +4004,33 @@ impl Studio {
                             s.edit("app.modern_look", cx, |s| s.app.modern_look = v);
                         },
                     ))
+                    .child(switch_row(
+                        &w,
+                        "ed-pill-tabs",
+                        "Pill tabs",
+                        Setting::AppPillTabs,
+                        self.app.pill_tabs,
+                        |s, v, cx| {
+                            s.edit("app.pill_tabs", cx, |s| s.app.pill_tabs = v);
+                        },
+                    ))
+                    .child(optional_number_row(
+                        &style,
+                        &w,
+                        "ed-pill-radius",
+                        "Pill radius",
+                        Setting::AppPillRadius,
+                        self.app.pill_radius,
+                        spec.tab_radius as f32,
+                        "follows theme default",
+                        0.,
+                        24.,
+                        1.,
+                        0,
+                        |s, v, cx| {
+                            s.edit("app.pill_radius", cx, |s| s.app.pill_radius = v);
+                        },
+                    ))
                     .child(combo_row(
                         &w,
                         "ed-widget-style",
@@ -4015,6 +4067,7 @@ impl Studio {
                         Setting::AppDockGap,
                         self.app.dock.gap,
                         def_gap,
+                        "follows preset",
                         0.,
                         24.,
                         1.,
@@ -4029,6 +4082,7 @@ impl Studio {
                         Setting::AppDockGapOuter,
                         self.app.dock.gap_outer,
                         def_outer,
+                        "follows preset",
                         0.,
                         24.,
                         1.,
@@ -4043,6 +4097,7 @@ impl Studio {
                         Setting::AppDockPanelRadius,
                         self.app.dock.panel_radius,
                         def_radius,
+                        "follows preset",
                         0.,
                         24.,
                         1.,

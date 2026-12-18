@@ -181,6 +181,10 @@ settings! {
     // -- App profile --------------------------------------------------------
     AppModernLook => "app.modern_look",
         "Toggle Lace's optional modern look: slightly stronger text and border contrast, a touch more vibrant accents, a light sheen on raised controls and soft shadows and focus glows.";
+    AppPillTabs => "app.pill_tabs",
+        "Draw dock tab bars, sidebar rail buttons and LaceStyle tab bars as separate rounded pills: inset with a small gap, the active tab filled and inactive tabs transparent until hovered. Independent of the modern look.";
+    AppPillRadius => "app.pill_radius",
+        "Optional pill corner radius in px, 0–24; untick to follow the theme's own tab/control radius. Values at least half the pill height give fully round ends.";
     AppWidgetStyle => "app.widget_style",
         "How gpui-kit's stock widgets are painted: Theme only uses the plain palette, while Lace style (LaceBase) adds Lace's flat outlines, state steps, focus ring, scrollbar and slider mixes plus a shallow depth pass.";
     AppDockPreset => "app.dock_preset",
@@ -194,7 +198,7 @@ settings! {
     AppSidebarFocus => "app.sidebar_focus",
         "What a sidebar does with keyboard focus when it opens: take focus and restore it on close, take focus only, or leave focus where it was.";
     AppResetProfile => "app.reset_profile",
-        "Reset modern look, gpui-kit widget style, dock preset/geometry and sidebar focus to their defaults.";
+        "Reset modern look, pill tabs and radius, gpui-kit widget style, dock preset/geometry and sidebar focus to their defaults.";
 }
 
 /// Every `ThemeSpec` colour field name, matching `doc::spec_colour`.

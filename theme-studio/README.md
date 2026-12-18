@@ -36,11 +36,11 @@ The window is split in two:
     field. A role Lace moves to hold contrast shows `→ #rrggbb` with the
     published colour. Roles Lace cannot override (`overrides::UNSUPPORTED`)
     are listed with Lace's reason.
-  - **App profile** — modern look, gpui-kit widget style (`Theme only` vs
-    `LaceBase`), dock geometry preset (`Flagship` / `Minimal` / `Stock`,
-    with optional individual gap / outer inset / panel radius numbers), and
-    sidebar focus mode (`Take Focus & Restore`, `Take Focus Only`,
-    `No Transfer`).
+  - **App profile** — modern look, pill tabs (with an optional pill radius
+    override), gpui-kit widget style (`Theme only` vs `LaceBase`), dock
+    geometry preset (`Flagship` / `Minimal` / `Stock`, with optional
+    individual gap / outer inset / panel radius numbers), and sidebar focus
+    mode (`Take Focus & Restore`, `Take Focus Only`, `No Transfer`).
   - Per-section resets, `Revert to base theme`, `Reset all`, and Undo/Redo
     (`Ctrl+Z` / `Ctrl+Y`, also in the Edit menu). A burst of changes to the
     same field coalesces into one undo step.
@@ -91,6 +91,8 @@ A studio file is one JSON object; see
   },
   "app": {
     "modern_look": true,
+    "pill_tabs": true,
+    "pill_radius": 12.0,
     "widget_style": "lace_base",
     "dock_preset": "flagship",
     "dock": { "gap": null, "gap_outer": null, "panel_radius": null },
@@ -111,6 +113,14 @@ A studio file is one JSON object; see
   `LaceStyle::new` derives them from the spec.
 - `app` — app-side profile, all optional with defaults:
   - `modern_look` (bool, default `false`) → `skin::set_modern_look`;
+  - `pill_tabs` (bool, default `false`) → `skin::set_pill_tabs` and
+    `LaceStyle::pill_tabs`: draws dock tab bars, sidebar rail buttons and
+    LaceStyle tab bars as separate rounded pills. Independent of
+    `modern_look`; with both on, active and hovered pills cast soft shadows;
+  - `pill_radius` (px number or `null`, default `null`) →
+    `skin::set_pill_radius` and `LaceStyle::pill_radius`: overrides the
+    theme's tab/control radius only in pill mode. `null` uses the theme
+    default; a value at least half the pill height gives fully round ends;
   - `widget_style` (`"theme"` | `"lace_base"`, default `"theme"`) →
     `skin::WidgetStyle`;
   - `dock_preset` (`"flagship"` | `"minimal"` | `"stock"`, default
@@ -124,8 +134,9 @@ file (the palette-only format) loads as palette + default overrides/style/app.
 
 ### Why app profile is not in the theme
 
-Modern look, the dock geometry preset and sidebar focus are *how an
-application presents* the palette, not colours of the palette itself. A
+Modern look, pill tabs and their radius, the dock geometry preset and sidebar
+focus are *how an application presents* the palette, not colours of the
+palette itself. A
 different host may want its own dock geometry or focus policy, so the theme
 stays palette-only: `theme` is the same JSON `skin::apply_theme_json` already
 reads, and the profile lives in the optional `app` section of the studio
@@ -135,8 +146,12 @@ widgets always use the installed LaceStyle.
 
 ## Library changes
 
-None. The studio builds on the existing public API (`skin::apply_overrides_styled`,
-`skin::set_modern_look`, `lace_widgets::install`, `set_font_scale`,
+The studio builds on the public API (`skin::apply_overrides_styled`,
+`skin::set_modern_look`, `skin::set_pill_tabs`, `skin::set_pill_radius`,
+`skin::set_shadow_scale`, `lace_widgets::install`, `set_font_scale`,
 `GeometryDockSkin::set_style`, `Sidebars::set_focus_behavior`,
-`overrides::{UNSUPPORTED, resolve}`, `theme_json::*`). The only workspace
-change is adding `theme-studio` to the root `members` list.
+`overrides::{UNSUPPORTED, resolve}`, `theme_json::*`). Pill tabs added
+`pill_tabs` / `pill_radius` to `LaceStyle`, `TabEdgeStyle` and
+`SidebarStyle`, with the app-level toggle and radius in `skin`. The only
+workspace membership change was adding `theme-studio` to the root `members`
+list.

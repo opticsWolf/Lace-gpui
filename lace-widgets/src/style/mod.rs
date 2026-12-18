@@ -162,6 +162,13 @@ pub struct LaceStyle {
     pub is_light: bool,
     /// Whether this style draws with the optional modern look.
     pub modern_look: bool,
+    /// Whether tab bars draw each tab as a separate rounded pill, independent
+    /// of the modern look.
+    pub pill_tabs: bool,
+    /// Pill corner radius override in px. `None` follows the theme's
+    /// `control_radius`; a value at least half the pill height gives fully
+    /// round ends.
+    pub pill_radius: Option<f32>,
     /// The active colour group.
     pub active: Palette,
     /// The disabled colour group.
@@ -246,6 +253,8 @@ impl LaceStyle {
         Self {
             name: spec.name,
             modern_look: false,
+            pill_tabs: false,
+            pill_radius: None,
             is_light: t.is_light,
             active,
             disabled,
@@ -407,6 +416,7 @@ impl LaceStyle {
 pub fn install(style: LaceStyle, cx: &mut App) {
     let scale = font_scale(cx);
     let style = style.scaled(scale);
+    skin::set_shadow_scale(style.shadow_strength, style.shadow_blur, cx);
     cx.set_global(ModernStyle(style.modernized()));
     cx.set_global(style);
     sync_kit_scrollbar(cx);
@@ -472,6 +482,7 @@ pub fn set_font_scale(scale: f32, cx: &mut App) {
     }
     if cx.has_global::<LaceStyle>() {
         let style = cx.global::<LaceStyle>().scaled(scale);
+        skin::set_shadow_scale(style.shadow_strength, style.shadow_blur, cx);
         cx.set_global(ModernStyle(style.modernized()));
         cx.set_global(style);
     }

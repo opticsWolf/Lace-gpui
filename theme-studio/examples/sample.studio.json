@@ -29,6 +29,8 @@
   },
   "app": {
     "modern_look": true,
+    "pill_tabs": true,
+    "pill_radius": null,
     "widget_style": "lace_base",
     "dock_preset": "flagship",
     "dock": {

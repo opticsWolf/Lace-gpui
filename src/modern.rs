@@ -121,14 +121,32 @@ pub fn shadow(level: Elevation, is_light: bool) -> [Shadow; 2] {
 
 /// Convert the elevation layers to GPUI shadows.
 pub fn box_shadows(level: Elevation, is_light: bool) -> Vec<gpui_kit::gpui::BoxShadow> {
+    box_shadows_scaled(level, is_light, 1.0, 1.0, 1.0)
+}
+
+/// Convert the elevation layers to GPUI shadows, applying a global opacity
+/// multiplier `strength`, a blur multiplier `blur`, and an extra opacity
+/// factor `extra`.
+pub fn box_shadows_scaled(
+    level: Elevation,
+    is_light: bool,
+    strength: f32,
+    blur: f32,
+    extra: f32,
+) -> Vec<gpui_kit::gpui::BoxShadow> {
     use gpui_kit::gpui::{point, px, BoxShadow};
 
+    let k = (strength * extra).max(0.0);
+    let b = blur.max(0.0);
     shadow(level, is_light)
         .into_iter()
         .map(|layer| BoxShadow {
-            color: crate::skin::hsla(layer.color),
+            color: gpui_kit::gpui::Hsla {
+                a: (crate::skin::hsla(layer.color).a * k).min(1.0),
+                ..crate::skin::hsla(layer.color)
+            },
             offset: point(px(0.), px(layer.offset_y)),
-            blur_radius: px(layer.blur),
+            blur_radius: px(layer.blur) * b,
             spread_radius: px(layer.spread),
             inset: false,
         })
