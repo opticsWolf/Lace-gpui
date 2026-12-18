@@ -37,7 +37,9 @@ pub const HOVER_STEP: f64 = 0.04;
 pub const PRESS_STEP: f64 = 0.08;
 /// Share of text mixed over the window for a resting scrollbar thumb
 /// (lace-widgets `rules::scrollbar`).
-pub const SCROLLBAR_REST: f64 = 0.30;
+pub const SCROLLBAR_REST: f64 = 0.27;
+/// Share of the accent mixed into the resting thumb, so it sits in tone.
+pub const SCROLLBAR_THUMB_TINT: f64 = 0.15;
 /// Further share of text mixed into the resting thumb when hovered.
 pub const SCROLLBAR_HOVER: f64 = 0.25;
 /// Share of text mixed over the window for a dragged scrollbar thumb.
@@ -357,8 +359,12 @@ impl BaseStyle {
                 let [r, g, b, _] = color::mix(mix_text(SCROLLBAR_TRACK), accent, SCROLLBAR_TRACK_TINT);
                 [r, g, b, SCROLLBAR_TRACK_ALPHA]
             },
-            scrollbar_thumb: mix_text(SCROLLBAR_REST),
-            scrollbar_thumb_hover: color::mix(mix_text(SCROLLBAR_REST), t.text, SCROLLBAR_HOVER),
+            scrollbar_thumb: color::mix(mix_text(SCROLLBAR_REST), accent, SCROLLBAR_THUMB_TINT),
+            scrollbar_thumb_hover: color::mix(
+                color::mix(mix_text(SCROLLBAR_REST), accent, SCROLLBAR_THUMB_TINT),
+                t.text,
+                SCROLLBAR_HOVER,
+            ),
             slider_thumb: button,
         }
     }

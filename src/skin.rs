@@ -540,7 +540,29 @@ fn publish(spec: &ThemeSpec, tokens: &Tokens, style: WidgetStyle, modern: bool, 
     // Colors were edited through `global_mut`, which does not rebuild the
     // Base projection (the stock scrollbar and resize handles) on its own.
     Theme::sync_base(cx);
+    lace_scrollbar_shape(cx);
     cx.refresh_windows();
+}
+
+/// Give gpui-kit's stock scrollbar (text areas, lists) lace-widgets'
+/// geometry: a 14 px lane with a slim 4 px pill that grows to 6 px, centred.
+fn lace_scrollbar_shape(cx: &mut App) {
+    use gpui_kit::base;
+    use gpui_kit::gpui::px;
+    let (track, thumb, hover) = {
+        let t = Theme::global(cx);
+        (t.colors.scrollbar, t.tokens.scrollbar_thumb.background, t.tokens.scrollbar_thumb_hover.background)
+    };
+    let track_hover = gpui_kit::gpui::Hsla { a: (track.a * 187.0 / 129.0).min(1.0), ..track };
+    let styles = base::ScrollbarStyles::default()
+        .track(|s| s.bg(track).width(px(14.)))
+        .track_hover(|s| s.bg(track_hover).width(px(14.)))
+        .track_active(|s| s.bg(track_hover).width(px(14.)))
+        .thumb(|s| s.bg(thumb).width(px(4.)).inset(px(5.)).radius(px(2.)))
+        .thumb_hover(|s| s.bg(hover).width(px(6.)).inset(px(4.)).radius(px(3.)))
+        .thumb_active(|s| s.bg(hover).width(px(6.)).inset(px(4.)).radius(px(3.)));
+    let b = base::Theme::global_mut(cx);
+    b.scrollbar = b.scrollbar.clone().with_styles(styles);
 }
 
 /// Cycle to the next curated theme (Lace's dark-to-light order). Returns the

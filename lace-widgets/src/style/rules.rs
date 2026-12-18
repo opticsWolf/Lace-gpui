@@ -338,7 +338,8 @@ pub fn scrollbar(style: &LaceStyle, s: State, on_handle: bool) -> ScrollbarColor
         p::mix(pal.window, pal.text, 0.16)
     } else {
         // Low contrast at rest (a quiet hint), clearer on the handle.
-        let rest = p::mix(pal.window, pal.text, 0.30);
+        // Tinted toward the accent so it sits in the theme's tone.
+        let rest = p::mix(p::mix(pal.window, pal.text, 0.27), pal.accent, 0.15);
         if s.pressed && on_handle {
             p::mix(rest, pal.text, 0.40)
         } else if s.hovered && on_handle {

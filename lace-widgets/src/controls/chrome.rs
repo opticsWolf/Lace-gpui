@@ -506,7 +506,8 @@ impl RenderOnce for Scrollbar {
                 }
                 let thumb_width = thumb_d / sf;
                 let cross = m + (track_d - thumb_d) * 0.5 / sf;
-                let pad = 1.0_f32;
+                // The same gap at the ends as on the sides.
+                let pad = (track_t - thumb_width) * 0.5;
                 let thumb_length = handle_len - 2.0 * pad;
                 let start = m + pos + pad;
                 if max > 0.0 && thumb_length > 0.0 {
