@@ -3743,6 +3743,50 @@ impl Studio {
                             });
                         },
                     ))
+                    .child(spin_row(
+                        &w,
+                        "ed-shadow-strength",
+                        "Shadow strength",
+                        Setting::StyleShadowStrength,
+                        f64::from(self.style.shadow_strength),
+                        0.,
+                        3.,
+                        0.05,
+                        2,
+                        |s, v, cx| {
+                            s.edit("style.shadow_strength", cx, |s| {
+                                s.style.shadow_strength = v as f32
+                            });
+                        },
+                    ))
+                    .child(spin_row(
+                        &w,
+                        "ed-shadow-blur",
+                        "Shadow blur",
+                        Setting::StyleShadowBlur,
+                        f64::from(self.style.shadow_blur),
+                        0.,
+                        3.,
+                        0.05,
+                        2,
+                        |s, v, cx| {
+                            s.edit("style.shadow_blur", cx, |s| s.style.shadow_blur = v as f32);
+                        },
+                    ))
+                    .child(spin_row(
+                        &w,
+                        "ed-popup-shadow",
+                        "Popup shadow",
+                        Setting::StylePopupShadow,
+                        f64::from(self.style.popup_shadow),
+                        0.,
+                        3.,
+                        0.05,
+                        2,
+                        |s, v, cx| {
+                            s.edit("style.popup_shadow", cx, |s| s.style.popup_shadow = v as f32);
+                        },
+                    ))
                     .child(switch_row(
                         &w,
                         "ed-field-outline",

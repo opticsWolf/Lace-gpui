@@ -211,12 +211,23 @@ pub struct LaceStyle {
     /// The font scale the three sizes above are at: 1 is Fusion's 9 pt.
     /// [`LaceStyle::scaled`] moves them to another.
     pub font_scale: f32,
+    /// Opacity multiplier for every shadow the style paints; 1 is the base.
+    pub shadow_strength: f32,
+    /// Blur radius multiplier for every shadow the style paints; 1 is the base.
+    pub shadow_blur: f32,
+    /// Extra opacity multiplier for the popup panel shadow (menus, combo
+    /// lists), on top of `shadow_strength`. The modern look multiplies it
+    /// further by [`MODERN_POPUP_SHADOW`].
+    pub popup_shadow: f32,
 }
 
 impl Global for LaceStyle {}
 
 /// `_BASIC_CLASSIC_OUTLINE`: at or below this strength outlines use the low floor.
 const CLASSIC_OUTLINE_STRENGTH: f64 = 0.1;
+
+/// Popup shadow strength in the modern look: popups stand out further.
+pub const MODERN_POPUP_SHADOW: f32 = 1.8;
 
 impl LaceStyle {
     /// LaceStyle for a built theme.
@@ -257,6 +268,9 @@ impl LaceStyle {
             small_font_size: 11.0,
             control_height: 24.0,
             font_scale: 1.0,
+            shadow_strength: 1.0,
+            shadow_blur: 1.0,
+            popup_shadow: 1.0,
         }
     }
 
@@ -280,10 +294,29 @@ impl LaceStyle {
     /// The soft drop shadow for this elevation when the modern look is enabled.
     pub(crate) fn shadows(&self, elevation: modern::Elevation) -> Vec<gpui_kit::gpui::BoxShadow> {
         if self.modern_look {
-            modern::box_shadows(elevation, self.is_light)
+            self.scale_shadows(modern::box_shadows(elevation, self.is_light), 1.0)
         } else {
             Vec::new()
         }
+    }
+
+    /// *shadows* at this style's global strength and blur, with an extra
+    /// opacity factor *extra*.
+    pub(crate) fn scale_shadows(
+        &self,
+        shadows: Vec<gpui_kit::gpui::BoxShadow>,
+        extra: f32,
+    ) -> Vec<gpui_kit::gpui::BoxShadow> {
+        let k = (self.shadow_strength * extra).max(0.0);
+        let b = self.shadow_blur.max(0.0);
+        shadows
+            .into_iter()
+            .map(|s| gpui_kit::gpui::BoxShadow {
+                color: gpui_kit::gpui::Hsla { a: (s.color.a * k).min(1.0), ..s.color },
+                blur_radius: s.blur_radius * b,
+                ..s
+            })
+            .collect()
     }
 
     /// This style at font scale *scale*: its font sizes and control height

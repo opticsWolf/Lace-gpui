@@ -517,17 +517,23 @@ pub fn item_row_div(style: &LaceStyle, s: State) -> Div {
     }
 }
 
+/// Popup shadow strength in the standard (non-modern) look.
+const CLASSIC_POPUP_SHADOW: f32 = 0.8;
+
 pub(super) fn popup_shadow(style: &LaceStyle) -> Vec<BoxShadow> {
-    if style.modern_look {
-        return style.shadows(lace_gpui::modern::Elevation::Overlay);
-    }
-    vec![BoxShadow {
-        color: gpui_kit::gpui::black().opacity(0.28),
-        offset: gpui_kit::gpui::point(px(0.), px(3.)),
-        blur_radius: px(10.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
+    let base = if style.modern_look {
+        lace_gpui::modern::box_shadows(lace_gpui::modern::Elevation::Overlay, style.is_light)
+    } else {
+        vec![BoxShadow {
+            color: gpui_kit::gpui::black().opacity(0.28),
+            offset: gpui_kit::gpui::point(px(0.), px(3.)),
+            blur_radius: px(10.),
+            spread_radius: px(0.),
+            inset: false,
+        }]
+    };
+    let modern = if style.modern_look { crate::style::MODERN_POPUP_SHADOW } else { CLASSIC_POPUP_SHADOW };
+    style.scale_shadows(base, style.popup_shadow * modern)
 }
 
 /// A popup panel (menus, combo lists): window fill, outline, soft shadow.

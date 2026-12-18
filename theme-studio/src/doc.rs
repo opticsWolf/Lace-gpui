@@ -58,6 +58,12 @@ pub struct StyleDoc {
     pub scrollbar_grow_ms: f32,
     /// Whether item views overlay their scrollbars on the content.
     pub scrollbar_overlay: bool,
+    /// Opacity multiplier for every shadow.
+    pub shadow_strength: f32,
+    /// Blur radius multiplier for every shadow.
+    pub shadow_blur: f32,
+    /// Extra opacity multiplier for the popup panel shadow.
+    pub popup_shadow: f32,
 }
 
 impl Default for StyleDoc {
@@ -71,6 +77,9 @@ impl Default for StyleDoc {
             scrollbar_rest: 4.0,
             scrollbar_grow_ms: 300.0,
             scrollbar_overlay: true,
+            shadow_strength: 1.0,
+            shadow_blur: 1.0,
+            popup_shadow: 1.0,
         }
     }
 }
@@ -89,6 +98,9 @@ impl StyleDoc {
         style.scrollbar_rest = self.scrollbar_rest.max(1.0);
         style.scrollbar_grow_ms = self.scrollbar_grow_ms.max(0.0);
         style.scrollbar_overlay = self.scrollbar_overlay;
+        style.shadow_strength = self.shadow_strength.max(0.0);
+        style.shadow_blur = self.shadow_blur.max(0.0);
+        style.popup_shadow = self.popup_shadow.max(0.0);
     }
 }
 
@@ -595,6 +607,9 @@ mod tests {
             scrollbar_rest: 5.0,
             scrollbar_grow_ms: 250.0,
             scrollbar_overlay: false,
+            shadow_strength: 1.25,
+            shadow_blur: 0.8,
+            popup_shadow: 1.5,
         };
         let app = AppDoc {
             modern_look: true,

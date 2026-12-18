@@ -161,6 +161,12 @@ settings! {
         "Handle thickness of an expanding scrollbar at rest in px, 1–10; it grows on hover.";
     StyleScrollbarGrowMs => "style.scrollbar_grow_ms",
         "Time an expanding scrollbar handle takes to grow or shrink in ms, 0–1000; 0 snaps.";
+    StyleShadowStrength => "style.shadow_strength",
+        "Opacity of every shadow (buttons, popups, menus, tooltips), as a multiplier; 0 removes them, 1 is the default.";
+    StyleShadowBlur => "style.shadow_blur",
+        "Blur radius of every shadow, as a multiplier; higher is softer and wider, 1 is the default.";
+    StylePopupShadow => "style.popup_shadow",
+        "Extra opacity for the popup panel shadow only (menus, combo lists), on top of the global shadow strength. The look adds its own factor on top: 0.8× in the standard look, 1.8× in the modern look.";
     StyleFieldOutline => "style.field_outline",
         "Whether fields and views draw their 1 px outline; off leaves them flat against the surface.";
     StyleScrollbarOverlay => "style.scrollbar_overlay",
