@@ -37,7 +37,7 @@ use gpui_kit::gpui::{
 
 use crate::dock_icons::DockIcon;
 use crate::engine::TabIndicator;
-use crate::sidebar::TEXT_SIZE;
+use crate::typography::TEXT_SIZE;
 
 /// The tab-strip edge geometry of the installed theme.
 ///

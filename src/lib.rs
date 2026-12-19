@@ -108,6 +108,9 @@ pub mod floating;
 #[cfg(feature = "gpui-kit")]
 pub mod restore;
 
+#[cfg(feature = "gpui-kit")]
+mod typography;
+
 /// The Lace release this crate was ported from.
 pub const LACE_VERSION: &str = "0.9.7";
 

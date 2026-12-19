@@ -30,10 +30,10 @@ use gpui_kit::base::Placement;
 use gpui_kit::component::Icon;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::gpui::{
-    canvas, div, font, prelude::FluentBuilder as _, px, rems, svg, AnyElement, App, AppContext as _,
+    canvas, div, font, prelude::FluentBuilder as _, px, svg, AnyElement, App, AppContext as _,
     Bounds, Context, Entity, FocusHandle, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement,
     KeyDownEvent, linear_color_stop, linear_gradient, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Render, Rems, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     TextRun, WeakEntity, Window,
 };
 
@@ -43,6 +43,7 @@ use crate::restore::DockSpot;
 
 use crate::dock_icons::DockIcon;
 use crate::edge_tabs::{chrome_button, PinTarget, TITLE_BUTTON, TITLE_BUTTON_GAP};
+use crate::typography::TEXT_SIZE;
 use crate::engine::SideTabFlat;
 use crate::geometry::GeometryDockSkin;
 
@@ -76,15 +77,6 @@ struct DockSpacing {
     /// Inset from the rail: the same padding the dock frame keeps there.
     side: Pixels,
 }
-/// A point size in rems, so it follows the kit's theme font size (and Lace's
-/// central font scale). The kit's default rem is 16px = 12pt at 96 dpi.
-pub(crate) const fn pt(points: f32) -> Rems {
-    rems(points / 12.0)
-}
-
-/// Lace's 10pt UI font: sidebar and side-panel titles and dock tabs.
-pub(crate) const TEXT_SIZE: Rems = pt(10.0);
-
 /// Which window edge a sidebar runs along.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

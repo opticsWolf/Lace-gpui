@@ -45,6 +45,7 @@ use gpui_kit::gpui::{
 use crate::edge_tabs::{chrome_button, panel_title, TabEdgeStyle, TITLE_BUTTON, TITLE_BUTTON_GAP};
 use crate::engine::TabIndicator;
 use crate::sidebar::{PanelResolver, RestoreReport, Sidebars};
+use crate::typography::TEXT_SIZE;
 
 /// The drop overlay colours of the installed theme: Lace's `OVERLAY`
 /// category. [`crate::skin`] installs it with every theme.
@@ -156,7 +157,7 @@ impl Render for FloatingPane {
             .pl(px(8.) - outline)
             .pr(px(9.) - outline)
             .h_full()
-            .text_sm()
+            .text_size(TEXT_SIZE)
             .whitespace_nowrap()
             .bg(theme.tab_active)
             .text_color(theme.tab_active_foreground)
@@ -731,7 +732,7 @@ impl FloatingLayer {
                     .min_w_0()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_sm()
+                    .text_size(TEXT_SIZE)
                     .text_color(text)
                     .child(key.clone()),
             )
@@ -813,7 +814,7 @@ impl Render for FloatingLayer {
                             .min_w_0()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_sm()
+                            .text_size(TEXT_SIZE)
                             .text_color(text)
                             .child(key.clone()),
                     )
