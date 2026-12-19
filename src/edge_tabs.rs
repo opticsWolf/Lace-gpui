@@ -295,7 +295,8 @@ fn tab_text_width(text: SharedString, window: &Window) -> Pixels {
         underline: None,
         strikethrough: None,
     };
-    window.text_system().shape_line(text, TEXT_SIZE, &[run], None).width
+    let size = TEXT_SIZE.to_pixels(window.rem_size());
+    window.text_system().shape_line(text, size, &[run], None).width
 }
 
 /// The narrowest a tab's title may get, as Lace's cramped minimum: `factor`

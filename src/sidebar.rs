@@ -30,10 +30,10 @@ use gpui_kit::base::Placement;
 use gpui_kit::component::Icon;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::gpui::{
-    canvas, div, font, prelude::FluentBuilder as _, px, svg, AnyElement, App, AppContext as _,
+    canvas, div, font, prelude::FluentBuilder as _, px, rems, svg, AnyElement, App, AppContext as _,
     Bounds, Context, Entity, FocusHandle, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement,
     KeyDownEvent, linear_color_stop, linear_gradient, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    Render, Rems, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     TextRun, WeakEntity, Window,
 };
 
@@ -76,8 +76,14 @@ struct DockSpacing {
     /// Inset from the rail: the same padding the dock frame keeps there.
     side: Pixels,
 }
+/// A point size in rems, so it follows the kit's theme font size (and Lace's
+/// central font scale). The kit's default rem is 16px = 12pt at 96 dpi.
+pub(crate) const fn pt(points: f32) -> Rems {
+    rems(points / 12.0)
+}
+
 /// Lace's 10pt UI font: sidebar and side-panel titles and dock tabs.
-pub(crate) const TEXT_SIZE: Pixels = px(13.33);
+pub(crate) const TEXT_SIZE: Rems = pt(10.0);
 
 /// Which window edge a sidebar runs along.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -1476,7 +1482,7 @@ impl Sidebars {
         let thickness = rail_tab_thickness(style);
 
         let text = window.text_style();
-        let font_size = TEXT_SIZE;
+        let font_size = TEXT_SIZE.to_pixels(window.rem_size());
         let family = svg_family(&text.font_family);
         let width = window
             .text_system()
@@ -1510,7 +1516,7 @@ impl Sidebars {
             div()
                 .text_color(text_color)
                 .whitespace_nowrap()
-                .text_size(TEXT_SIZE)
+                .text_size(font_size)
                 .child(name.clone())
                 .into_any_element()
         };
@@ -1942,6 +1948,7 @@ impl Sidebars {
         };
         let name: SharedString = entry.key.clone().into();
         let thickness = rail_tab_thickness(style);
+        let font_size = TEXT_SIZE.to_pixels(window.rem_size());
         let label: AnyElement = if edge.vertical() {
             let text = window.text_style();
             let family = svg_family(&text.font_family);
@@ -1949,7 +1956,7 @@ impl Sidebars {
                 .text_system()
                 .shape_line(
                     name.clone(),
-                    TEXT_SIZE,
+                    font_size,
                     &[TextRun {
                         len: name.len(),
                         font: font(family.clone()),
@@ -1967,7 +1974,7 @@ impl Sidebars {
                 .data(&vertical_label(
                     &name,
                     &family,
-                    f32::from(TEXT_SIZE),
+                    f32::from(font_size),
                     f32::from(thickness),
                     f32::from(length),
                 ))
@@ -1980,7 +1987,7 @@ impl Sidebars {
             div()
                 .text_color(text_color)
                 .whitespace_nowrap()
-                .text_size(TEXT_SIZE)
+                .text_size(font_size)
                 .child(name.clone())
                 .into_any_element()
         };
