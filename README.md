@@ -1,6 +1,6 @@
 # lace-gpui
 
-[![Version](https://img.shields.io/badge/version-0.4.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.2-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/github/license/opticsWolf/Lace-gpui)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.100%2B-orange?logo=rust)](rust-toolchain.toml)
 [![Edition](https://img.shields.io/badge/edition-2024-orange)](Cargo.toml)

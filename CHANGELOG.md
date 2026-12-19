@@ -6,6 +6,19 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-19
+
+### Changed
+
+- Dock tabs (regular and pill), sidebar rail tabs/buttons and floating pane
+  tabs now share Lace's 10 pt UI font with sidebar titles, expressed through
+  a shared rem-based `typography::TEXT_SIZE` so they follow the kit's theme
+  font size, Lace's central font scale and Windows DPI scaling. Tab labels
+  drop from the stock 14 px `.text_sm()` to 13.33 px at the default rem.
+- Pill tabs trim 6 px from the strip's title height instead of 8 px, giving
+  a 24 px pill in a 30 px strip (26 px for 32 px title-height themes) and
+  bringing the label-to-capsule ratio closer to regular tabs.
+
 ## [0.4.1] - 2026-12-18
 
 ### Added

@@ -3751,7 +3751,7 @@ dependencies = [
 
 [[package]]
 name = "lace-gpui"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "gpui-kit",
  "lace-viz",
