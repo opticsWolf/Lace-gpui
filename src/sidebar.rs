@@ -76,8 +76,8 @@ struct DockSpacing {
     /// Inset from the rail: the same padding the dock frame keeps there.
     side: Pixels,
 }
-/// Lace's sidebar and side-panel title font: 10pt.
-const TEXT_SIZE: Pixels = px(13.33);
+/// Lace's 10pt UI font: sidebar and side-panel titles and dock tabs.
+pub(crate) const TEXT_SIZE: Pixels = px(13.33);
 
 /// Which window edge a sidebar runs along.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

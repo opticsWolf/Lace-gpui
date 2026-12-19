@@ -37,6 +37,7 @@ use gpui_kit::gpui::{
 
 use crate::dock_icons::DockIcon;
 use crate::engine::TabIndicator;
+use crate::sidebar::TEXT_SIZE;
 
 /// The tab-strip edge geometry of the installed theme.
 ///
@@ -261,7 +262,7 @@ const TAB_SPACING: Pixels = px(3.);
 const PILL_GAP: Pixels = px(4.);
 /// How much shorter a pill is than the strip's title height, leaving room
 /// above and below for its outline and the top of its modern shadow.
-const PILL_HEIGHT_TRIM: Pixels = px(8.);
+const PILL_HEIGHT_TRIM: Pixels = px(6.);
 /// Opacity share of the raised shadow a hovered pill casts.
 const PILL_HOVER_SHADOW: f32 = 0.45;
 
@@ -283,7 +284,7 @@ const CRAMPED_FACTOR: f32 = 2.0;
 /// (16px and the 6px gap), kept by titles that come as elements.
 const TAB_ICON_ROOM: Pixels = px(16. + 6.);
 
-/// How wide `text` sets in the strip's tab font (`text_sm`).
+/// How wide `text` sets in the strip's tab font ([`TEXT_SIZE`]).
 fn tab_text_width(text: SharedString, window: &Window) -> Pixels {
     let style = window.text_style();
     let run = TextRun {
@@ -294,8 +295,7 @@ fn tab_text_width(text: SharedString, window: &Window) -> Pixels {
         underline: None,
         strikethrough: None,
     };
-    let size = window.rem_size() * 0.875;
-    window.text_system().shape_line(text, size, &[run], None).width
+    window.text_system().shape_line(text, TEXT_SIZE, &[run], None).width
 }
 
 /// The narrowest a tab's title may get, as Lace's cramped minimum: `factor`
@@ -846,7 +846,7 @@ impl EdgeTabBar {
                 .items_center()
                 .pl(lead)
                 .pr(pad_right)
-                .text_sm()
+                .text_size(TEXT_SIZE)
                 .whitespace_nowrap()
                 .cursor_pointer();
             let tab = if pill {
