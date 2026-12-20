@@ -1631,3 +1631,251 @@ fn table_ranges_include_header_delimiter_and_body_rows() {
     };
     assert_exact_span(table.span, quoted, "> | a | b |\n> | - | - |");
 }
+
+fn code_segment_tuples(code_block: &CodeBlock) -> Vec<(Range<usize>, Range<usize>, bool)> {
+    code_block
+        .source_segments
+        .iter()
+        .map(|segment| (segment.rendered.clone(), segment.source.clone(), segment.linear))
+        .collect()
+}
+
+fn inline_segment_tuples(node: &InlineNode) -> Vec<(Range<usize>, Range<usize>, bool)> {
+    node.source_segments
+        .iter()
+        .map(|segment| (segment.rendered.clone(), segment.source.clone(), segment.linear))
+        .collect()
+}
+
+#[test]
+fn tab_indented_code_blocks_map_padding_spaces_to_source() {
+    let options = MordantOptions::default();
+
+    // List item with two leading tabs: the parser renders two virtual padding
+    // spaces produced by the tab columns consumed by list/code indentation.
+    let list_source = "- foo\n\n\t\tbar\n";
+    let document = parse_doc(list_source, &options);
+    validate_document(list_source, 0, &document);
+    let mut code_blocks = Vec::new();
+    collect_code_blocks(&document.blocks, &mut code_blocks);
+    assert_eq!(code_blocks.len(), 1);
+    assert_eq!(code_blocks[0].code(), "  bar\n");
+    assert_eq!(
+        code_segment_tuples(code_blocks[0]),
+        vec![
+            (0..2, 7..9, false),
+            (2..6, 9..13, true),
+        ]
+    );
+
+    let blockquote_source = ">\t\tfoo\n";
+    let document = parse_doc(blockquote_source, &options);
+    validate_document(blockquote_source, 0, &document);
+    let mut code_blocks = Vec::new();
+    collect_code_blocks(&document.blocks, &mut code_blocks);
+    assert_eq!(code_blocks.len(), 1);
+    assert_eq!(code_blocks[0].code(), "  foo\n");
+    assert_eq!(
+        code_segment_tuples(code_blocks[0]),
+        vec![
+            (0..2, 0..3, false),
+            (2..6, 3..7, true),
+        ]
+    );
+
+    let list_marker_source = "-\t\tfoo\n";
+    let document = parse_doc(list_marker_source, &options);
+    validate_document(list_marker_source, 0, &document);
+    let mut code_blocks = Vec::new();
+    collect_code_blocks(&document.blocks, &mut code_blocks);
+    assert_eq!(code_blocks.len(), 1);
+    assert_eq!(code_blocks[0].code(), "  foo\n");
+    assert_eq!(
+        code_segment_tuples(code_blocks[0]),
+        vec![
+            (0..2, 0..3, false),
+            (2..6, 3..7, true),
+        ]
+    );
+
+    // Multi-line definition with nested tab padding and trailing newline.
+    let nested = "- item\n\n\t\tline one\n\t\tline two\n";
+    let document = parse_doc(nested, &options);
+    validate_document(nested, 0, &document);
+    let mut code_blocks = Vec::new();
+    collect_code_blocks(&document.blocks, &mut code_blocks);
+    assert_eq!(code_blocks.len(), 1);
+    assert_eq!(code_blocks[0].code(), "  line one\n  line two\n");
+}
+
+#[test]
+fn definitions_do_not_shift_following_paragraphs_or_sibling_items() {
+    let options = MordantOptions::default();
+
+    let multiline_label = "[\nfoo\n]: /url\nbar\n";
+    let document = parse_doc(multiline_label, &options);
+    validate_document(multiline_label, 0, &document);
+    let BlockNode::Definition { span, .. } = &document.blocks[0] else {
+        panic!("expected multiline definition");
+    };
+    assert_exact_span(*span, multiline_label, "[\nfoo\n]: /url");
+    let paragraph = paragraph_of(&document.blocks[1]);
+    assert_exact_span(paragraph.span, multiline_label, "bar");
+
+    let definition_before_title_text = "[foo]: /url\n\"title\" ok\n";
+    let document = parse_doc(definition_before_title_text, &options);
+    validate_document(definition_before_title_text, 0, &document);
+    let BlockNode::Definition { span, .. } = &document.blocks[0] else {
+        panic!("expected definition");
+    };
+    assert_exact_span(*span, definition_before_title_text, "[foo]: /url");
+    let paragraph = paragraph_of(&document.blocks[1]);
+    assert_exact_span(paragraph.span, definition_before_title_text, "\"title\" ok");
+
+    let list_with_definition = "- a\n- b\n\n  [ref]: /url\n- d\n";
+    let document = parse_doc(list_with_definition, &options);
+    validate_document(list_with_definition, 0, &document);
+    let BlockNode::List { children, .. } = &document.blocks[0] else {
+        panic!("expected list");
+    };
+    assert_eq!(children.len(), 3);
+    let BlockNode::ListItem {
+        children: second,
+        span: second_span,
+        ..
+    } = &children[1]
+    else {
+        panic!("expected second list item");
+    };
+    let BlockNode::Definition { span, .. } = &second[1] else {
+        panic!("expected definition inside second list item");
+    };
+    assert_exact_span(*span, list_with_definition, "  [ref]: /url");
+    assert_eq!(
+        second_span.unwrap().start..second_span.unwrap().end,
+        list_with_definition.find("- b").unwrap()
+            ..list_with_definition.find("- d").unwrap()
+    );
+    assert!(
+        !list_with_definition
+            [second_span.unwrap().start..second_span.unwrap().end]
+            .contains("- d")
+    );
+
+    // Multiline title and CRLF definitions keep exact ranges.
+    let multiline_title = "[ref]: /url\n  \"multi\n  line title\"\nAfter\n";
+    let document = parse_doc(multiline_title, &options);
+    validate_document(multiline_title, 0, &document);
+    let BlockNode::Definition { span, title, .. } = &document.blocks[0] else {
+        panic!("expected definition with multiline title");
+    };
+    assert_exact_span(
+        *span,
+        multiline_title,
+        "[ref]: /url\n  \"multi\n  line title\"",
+    );
+    assert!(title.as_deref().is_some_and(|title| title.contains("line title")));
+    let paragraph = paragraph_of(&document.blocks[1]);
+    assert_exact_span(paragraph.span, multiline_title, "After");
+
+    let crlf = "[ref]: /url\r\n\r\nAfter\r\n";
+    let document = parse_doc(crlf, &options);
+    validate_document(crlf, 0, &document);
+    let BlockNode::Definition { span, .. } = &document.blocks[0] else {
+        panic!("expected CRLF definition");
+    };
+    assert_exact_span(*span, crlf, "[ref]: /url");
+    let paragraph = paragraph_of(&document.blocks[1]);
+    assert_exact_span(paragraph.span, crlf, "After");
+
+    // Blockquote-contained definition followed by a paragraph.
+    let quoted = "> [ref]: /url\n>\n> After\n";
+    let document = parse_doc(quoted, &options);
+    validate_document(quoted, 0, &document);
+    let BlockNode::Blockquote { children, .. } = &document.blocks[0] else {
+        panic!("expected blockquote");
+    };
+    let BlockNode::Definition { span, .. } = &children[0] else {
+        panic!("expected quoted definition");
+    };
+    assert_exact_span(*span, quoted, "> [ref]: /url");
+    let paragraph = paragraph_of(&children[1]);
+    assert_exact_span(paragraph.span, quoted, "> After");
+}
+
+#[test]
+fn multiline_code_spans_cover_normalized_rendered_text() {
+    let options = MordantOptions::default();
+    let cases = [
+        (
+            "``\nfoo\nbar  \nbaz\n``\n",
+            "foo bar   baz",
+            vec![
+                (0..3, 3..6, true),
+                (3..4, 6..7, false),
+                (4..9, 7..12, true),
+                (9..10, 12..13, false),
+                (10..13, 13..16, true),
+            ],
+        ),
+        (
+            "`foo   bar \nbaz`\n",
+            "foo   bar  baz",
+            vec![
+                (0..10, 1..11, true),
+                (10..11, 11..12, false),
+                (11..14, 12..15, true),
+            ],
+        ),
+        (
+            "`code  \nspan`\n",
+            "code   span",
+            vec![
+                (0..6, 1..7, true),
+                (6..7, 7..8, false),
+                (7..11, 8..12, true),
+            ],
+        ),
+    ];
+    for (source, expected_text, expected_segments) in cases {
+        let document = parse_doc(source, &options);
+        validate_document(source, 0, &document);
+        let paragraph = paragraph_of(&document.blocks[0]);
+        assert_eq!(paragraph.text(), expected_text);
+        let node = &paragraph.children[0];
+        assert_eq!(inline_segment_tuples(node), expected_segments);
+    }
+
+    // CRLF line endings are normalized the same way Mordant renders them.
+    let crlf = "`code\r\nspan`\r\n";
+    let document = parse_doc(crlf, &options);
+    validate_document(crlf, 0, &document);
+    let paragraph = paragraph_of(&document.blocks[0]);
+    assert_eq!(paragraph.text(), "code\r span");
+    assert_eq!(
+        inline_segment_tuples(&paragraph.children[0]),
+        vec![
+            (0..5, 1..6, true),
+            (5..6, 6..7, false),
+            (6..10, 7..11, true),
+        ]
+    );
+
+    // A multiline code span inside a blockquote skips continuation prefixes.
+    let quoted = "> `foo\n> bar`\n";
+    let document = parse_doc(quoted, &options);
+    validate_document(quoted, 0, &document);
+    let BlockNode::Blockquote { children, .. } = &document.blocks[0] else {
+        panic!("expected blockquote");
+    };
+    let paragraph = paragraph_of(&children[0]);
+    assert_eq!(paragraph.text(), "foo bar");
+    assert_eq!(
+        inline_segment_tuples(&paragraph.children[0]),
+        vec![
+            (0..3, 3..6, true),
+            (3..4, 6..7, false),
+            (4..7, 9..12, true),
+        ]
+    );
+}

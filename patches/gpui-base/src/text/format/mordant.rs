@@ -21,7 +21,7 @@ use mordant::{
     footnote, math, meta,
     parser::{self, GfmOptions, LinkifyOptions, Parser, ParserExtension as _},
     text::{BasicReader, Lines},
-    util::tab_width,
+    util::{is_blank, tab_width},
 };
 
 use crate::text::{
@@ -699,6 +699,22 @@ fn collect_plain_text(arena: &Arena, node_ref: NodeRef, source: &str, out: &mut 
     }
 }
 
+fn value_source_stop(value: &mordant::text::Value) -> Option<usize> {
+    match value {
+        mordant::text::Value::Index(index) => Some(index.stop()),
+        _ => None,
+    }
+}
+
+fn multiline_value_source_stop(value: &mordant::text::MultilineValue) -> Option<usize> {
+    match value {
+        mordant::text::MultilineValue::Indices(indices) => {
+            indices.iter().map(|index| index.stop()).max()
+        }
+        _ => None,
+    }
+}
+
 fn convert_alignment(alignment: ast::TableCellAlignment) -> ColumnumnAlign {
     match alignment {
         ast::TableCellAlignment::Left => ColumnumnAlign::Left,
@@ -732,12 +748,32 @@ impl<'a> Converter<'a> {
         for (ix, &child) in children.iter().enumerate() {
             let next_start = children[ix + 1..]
                 .iter()
-                .find_map(|&node| self.local_node_pos(node));
+                .find_map(|&node| self.block_content_start_local(node));
             if let Some(block) = self.convert_block(child, next_start) {
                 blocks.push(block);
             }
         }
         blocks
+    }
+
+    /// The first source byte belonging to a block's visible content.
+    ///
+    /// A paragraph's node position survives its paragraph transformers, so a
+    /// link reference definition extracted from the start of a paragraph
+    /// leaves `pos()` on the definition line. The paragraph block's remaining
+    /// source lines carry the real first content line instead.
+    fn block_content_start_local(&self, node_ref: NodeRef) -> Option<usize> {
+        let node = &self.arena[node_ref];
+        if matches!(node.kind_data(), KindData::Paragraph(_))
+            && let TypeData::Block(block) = node.type_data()
+            && let Some(first) = block.source().first()
+        {
+            return Some(first.start());
+        }
+        node.pos().or_else(|| {
+            node.children(self.arena)
+                .find_map(|child| self.block_content_start_local(child))
+        })
     }
 
     fn convert_block(&mut self, node_ref: NodeRef, next_start: Option<usize>) -> Option<BlockNode> {
@@ -761,7 +797,7 @@ impl<'a> Converter<'a> {
             }
         }
 
-        let raw_start = node.pos().or_else(|| self.children(node_ref).first().and_then(|&c| self.local_node_pos(c))).unwrap_or(0);
+        let raw_start = self.block_content_start_local(node_ref).unwrap_or(0);
         let start = self.line_start(raw_start);
 
         match kind {
@@ -911,7 +947,7 @@ impl<'a> Converter<'a> {
                 }
             }
             KindData::LinkReferenceDefinition(definition) => {
-                let end = self.definition_block_end(start, next_start);
+                let end = self.definition_block_end(node_ref, start, next_start);
                 let identifier = definition.label_str(source).to_string();
                 let url = definition.destination_str(source).to_string();
                 let title = definition
@@ -1202,7 +1238,30 @@ impl<'a> Converter<'a> {
         None
     }
 
-    fn definition_block_end(&self, start: usize, next_start: Option<usize>) -> usize {
+    fn definition_block_end(
+        &self,
+        node_ref: NodeRef,
+        start: usize,
+        next_start: Option<usize>,
+    ) -> usize {
+        // Derive the definition's span from the AST's own label, destination
+        // and title indices. Greedily consuming following nonblank lines would
+        // absorb a following paragraph, title line, or sibling list item.
+        if let KindData::LinkReferenceDefinition(definition) = self.arena[node_ref].kind_data()
+            && let Some(last_stop) = [
+                multiline_value_source_stop(definition.label()),
+                value_source_stop(definition.destination()),
+                definition
+                    .title()
+                    .and_then(multiline_value_source_stop),
+            ]
+            .into_iter()
+            .flatten()
+            .max()
+        {
+            let probe = last_stop.saturating_sub(1).max(start);
+            return self.line_content_end(probe).max(start).min(self.source.len());
+        }
         let limit = next_start
             .map(|next| self.line_start(next).max(start))
             .unwrap_or(self.source.len());
@@ -1450,45 +1509,89 @@ impl<'a> Converter<'a> {
     }
 
     fn code_segments(&self, lines: &Lines) -> Vec<SourceSegment> {
-        match lines {
-            Lines::Segments(segments) => {
-                let mut out = Vec::new();
-                let mut rendered_offset = 0;
-                let bytes_match = |rendered: &str, raw: &str| {
-                    rendered.as_bytes()[..raw.len().min(rendered.len())]
-                        == raw.as_bytes()[..raw.len().min(rendered.len())]
-                };
-                for segment in segments {
-                    let rendered_line = segment.str(self.source);
-                    let len = rendered_line.len();
-                    let local_start = segment.start();
-                    let local_stop = segment.stop().min(self.source.len());
-                    if local_start <= local_stop {
-                        let raw = &self.source[local_start..local_stop];
-                        let pad = segment.padding().min(len);
-                        let suffix = &rendered_line[pad..];
-                        if bytes_match(suffix, raw) {
-                            let map_len = raw.len().min(suffix.len());
-                            if map_len > 0 {
-                                push_source_segment(
-                                    &mut out,
-                                    SourceSegment {
-                                        rendered: rendered_offset + pad
-                                            ..rendered_offset + pad + map_len,
-                                        source: self.offset + local_start
-                                            ..self.offset + local_start + map_len,
-                                        linear: true,
-                                    },
-                                );
-                            }
-                        }
-                    }
+        let Lines::Segments(segments) = lines else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut rendered_offset = 0;
+        for segment in segments {
+            let rendered_line = segment.str(self.source);
+            let len = rendered_line.len();
+            let local_start = segment.start();
+            let local_stop = segment.stop().min(self.source.len());
+            let pad = segment.padding().min(len);
+            if pad > 0 {
+                // `Segment::padding` renders spaces produced when a tab is
+                // partially consumed by container indentation and the code
+                // block's own four-column indent. Map those virtual columns
+                // back to the source prefix and indentation bytes on the line.
+                let line_start = self.line_start(local_start).min(local_start);
+                if line_start < local_start {
+                    push_source_segment(
+                        &mut out,
+                        SourceSegment {
+                            rendered: rendered_offset..rendered_offset + pad,
+                            source: self.offset + line_start..self.offset + local_start,
+                            linear: false,
+                        },
+                    );
+                } else if len > 0 && local_start < local_stop {
+                    push_source_segment(
+                        &mut out,
+                        SourceSegment {
+                            rendered: rendered_offset..rendered_offset + len,
+                            source: self.offset + local_start..self.offset + local_stop,
+                            linear: false,
+                        },
+                    );
                     rendered_offset += len;
+                    continue;
                 }
-                out
             }
-            _ => Vec::new(),
+            if local_start <= local_stop && len >= pad {
+                let raw = &self.source[local_start..local_stop];
+                let suffix = &rendered_line[pad..];
+                if !suffix.is_empty() {
+                    if suffix.as_bytes() == raw.as_bytes() {
+                        push_source_segment(
+                            &mut out,
+                            SourceSegment {
+                                rendered: rendered_offset + pad..rendered_offset + len,
+                                source: self.offset + local_start..self.offset + local_stop,
+                                linear: true,
+                            },
+                        );
+                    } else if local_stop > local_start {
+                        // `Segment::str` may append a synthetic newline that
+                        // is not in the source slice; map the whole rendered
+                        // suffix to the line's source range.
+                        push_source_segment(
+                            &mut out,
+                            SourceSegment {
+                                rendered: rendered_offset + pad..rendered_offset + len,
+                                source: self.offset + local_start..self.offset + local_stop,
+                                linear: false,
+                            },
+                        );
+                    } else if let Some(replacement) =
+                        self.source[local_start..].find('\n').map(|rel| {
+                            self.offset + local_start + rel..self.offset + local_start + rel + 1
+                        })
+                    {
+                        push_source_segment(
+                            &mut out,
+                            SourceSegment {
+                                rendered: rendered_offset + pad..rendered_offset + len,
+                                source: replacement,
+                                linear: false,
+                            },
+                        );
+                    }
+                }
+            }
+            rendered_offset += len;
         }
+        out
     }
 
     fn literal_paragraph(&self, range: Range<usize>) -> Paragraph {
@@ -2217,7 +2320,7 @@ impl<'a> Converter<'a> {
                 let range = self.inline_range_local(node_ref);
                 let mut mark = inherited.clone();
                 mark.code = true;
-                let segments = self.inline_code_segments(&text, range);
+                let segments = self.inline_code_segments(node_ref, &text, range);
                 if !text.is_empty() {
                     out.push(InlinePiece::Text(InlineTextPiece {
                         text,
@@ -2420,10 +2523,20 @@ impl<'a> Converter<'a> {
         }
     }
 
-    fn inline_code_segments(&self, rendered: &str, range: Range<usize>) -> Vec<SourceSegment> {
+    fn inline_code_segments(
+        &self,
+        node_ref: NodeRef,
+        rendered: &str,
+        range: Range<usize>,
+    ) -> Vec<SourceSegment> {
         let raw = &self.source[range.clone()];
         let backticks = raw.bytes().take_while(|&byte| byte == b'`').count();
-        if backticks == 0 || raw.len() < backticks * 2 {
+        if backticks == 0
+            || raw.len() < backticks * 2
+            || !raw[raw.len() - backticks..]
+                .bytes()
+                .all(|byte| byte == b'`')
+        {
             return aligned_source_segments(
                 raw,
                 rendered,
@@ -2432,13 +2545,126 @@ impl<'a> Converter<'a> {
                 false,
             );
         }
-        let body = &raw[backticks..raw.len() - backticks];
-        let body_offset = self.offset + range.start + backticks;
-        let mut segments = aligned_source_segments(body, rendered, body_offset, false, false);
-        // CommonMark strips one leading/trailing space when both exist and the
-        // content is not all spaces; `aligned_source_segments` already skips
-        // unmatched source characters, so only trim rendered offsets.
-        let _ = &mut segments;
+        let body_start = range.start + backticks;
+        let body_end = range.end - backticks;
+        if body_start > body_end {
+            return aligned_source_segments(
+                raw,
+                rendered,
+                self.offset + range.start,
+                false,
+                false,
+            );
+        }
+
+        // Reconstruct the per-line source slices Mordant fed to its code span
+        // parser. Continuation lines exclude container prefixes and paragraph
+        // leading indentation, and each non-final line includes its line
+        // ending so the parser's trimming/newline rules can be mirrored.
+        let mut chunks: Vec<Range<usize>> = Vec::new();
+        if body_start < body_end {
+            let first_line = self.line_at(body_start).index;
+            let last_line = self.line_at(body_end - 1).index;
+            for ix in first_line..=last_line {
+                let line = self.line_index.lines[ix];
+                let chunk_start = if ix == first_line {
+                    body_start.clamp(body_start, body_end)
+                } else {
+                    let line_bytes = &self.source.as_bytes()[line.start..line.content_end];
+                    let cursor = self
+                        .strip_ancestor_prefixes(node_ref, line_bytes, LineCursor::new())
+                        .unwrap_or_else(LineCursor::new);
+                    let mut byte = cursor.byte.min(line_bytes.len());
+                    while byte < line_bytes.len()
+                        && matches!(line_bytes[byte], b' ' | b'\t')
+                    {
+                        byte += 1;
+                    }
+                    (line.start + byte).clamp(body_start, body_end)
+                };
+                let line_limit = if ix == last_line {
+                    body_end
+                } else {
+                    line.end.min(body_end)
+                };
+                let chunk_end = line_limit.max(chunk_start).min(body_end);
+                if chunk_start < chunk_end {
+                    chunks.push(chunk_start..chunk_end);
+                }
+            }
+        }
+
+        // CommonMark code span normalization: if the content is not all
+        // whitespace and both begins and ends with a space or line ending,
+        // strip one of each. Mordant trims the first and last parsed segment
+        // by one byte under the same rule.
+        let blank = chunks
+            .iter()
+            .all(|chunk| is_blank(&self.source.as_bytes()[chunk.clone()]));
+        if !blank && !chunks.is_empty() {
+            let first_start = chunks[0].start;
+            let last_ix = chunks.len() - 1;
+            let last_stop = chunks[last_ix].end;
+            let trims_first = matches!(self.source.as_bytes()[first_start], b' ' | b'\n');
+            let trims_last =
+                matches!(self.source.as_bytes()[last_stop - 1], b' ' | b'\n');
+            if trims_first && trims_last {
+                chunks[0].start += 1;
+                chunks[last_ix].end -= 1;
+                if chunks[last_ix].end < chunks[last_ix].start {
+                    chunks[last_ix].end = chunks[last_ix].start;
+                }
+            }
+        }
+
+        let mut normalized = String::with_capacity(rendered.len());
+        for chunk in &chunks {
+            for ch in self.source[chunk.clone()].chars() {
+                normalized.push(if ch == '\n' { ' ' } else { ch });
+            }
+        }
+        if normalized != rendered {
+            return aligned_source_segments(
+                &self.source[body_start..body_end],
+                rendered,
+                self.offset + body_start,
+                false,
+                false,
+            );
+        }
+
+        let mut segments = Vec::new();
+        let mut rendered_cursor = 0;
+        for chunk in chunks {
+            let text = &self.source[chunk.clone()];
+            for (relative, ch) in text.char_indices() {
+                let source_start = chunk.start + relative;
+                let source_end = source_start + ch.len_utf8();
+                if ch == '\n' {
+                    push_source_segment(
+                        &mut segments,
+                        SourceSegment {
+                            rendered: rendered_cursor..rendered_cursor + 1,
+                            source: self.offset + source_start..self.offset + source_end,
+                            linear: false,
+                        },
+                    );
+                    rendered_cursor += 1;
+                } else {
+                    let len = ch.len_utf8();
+                    push_source_segment(
+                        &mut segments,
+                        SourceSegment {
+                            rendered: rendered_cursor..rendered_cursor + len,
+                            source: self.offset + source_start..self.offset + source_end,
+                            linear: true,
+                        },
+                    );
+                    rendered_cursor += len;
+                }
+            }
+        }
+        debug_assert_eq!(rendered_cursor, rendered.len());
         segments
     }
 
