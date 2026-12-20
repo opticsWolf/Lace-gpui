@@ -28,6 +28,8 @@
 //! constructible from outside `gpui-component`.
 
 pub mod config;
+pub mod policy;
+mod source;
 pub mod theme;
 
 #[cfg(feature = "html-export")]
@@ -39,28 +41,30 @@ pub mod harness;
 #[cfg(feature = "mermaid")]
 pub mod mermaid;
 
-pub use config::MarkdownFeatures;
-pub use theme::mapping::{RoleMapping, MAPPINGS};
+pub use config::{
+    FrontmatterCandidate, FrontmatterScan, MarkdownFeatures, has_closed_frontmatter,
+    scan_frontmatter,
+};
+pub use policy::MediaPolicy;
+pub use theme::mapping::{MAPPINGS, RoleMapping};
 pub use theme::palette::{
     Color, EditorColors, FontStyle, RoleStyle, StatusColors, SyntaxColors, SyntaxPalette,
     SyntaxRole,
 };
-pub use theme::report::{
-    ConversionReport, DroppedTokenBackground, InferredRole, WeightCollapse,
-};
+pub use theme::report::{ConversionReport, DroppedTokenBackground, InferredRole, WeightCollapse};
 pub use theme::zed::{
     Appearance, HighlightTheme, HighlightThemeStyle, ZedJsonError, ZedStatusColors,
     ZedSyntaxColors, ZedThemeStyle,
 };
 
-#[cfg(any(feature = "outline", feature = "lint", feature = "chunker"))]
-pub use harness::{HarnessError, HarnessErrorKind};
 #[cfg(feature = "html-export")]
 pub use export::{
     ExportError, ExportErrorKind, HtmlExportOptions, LineBreakStrategy, RawHtmlPolicy, render_html,
 };
 #[cfg(feature = "chunker")]
 pub use harness::{ChunkKind, ChunkerOptions, MarkdownChunk, chunk};
+#[cfg(any(feature = "outline", feature = "lint", feature = "chunker"))]
+pub use harness::{HarnessError, HarnessErrorKind};
 #[cfg(feature = "lint")]
 pub use harness::{LintFixResult, LintOptions, LintSeverity, LintViolation, fix_lint, lint};
 #[cfg(feature = "outline")]

@@ -2,8 +2,8 @@
 
 use lace_markdown::theme::palette::{Color, RoleStyle, SyntaxPalette};
 use lace_markdown::{
-    ExportErrorKind, HtmlExportOptions, LineBreakStrategy, MarkdownFeatures, RawHtmlPolicy,
-    render_html,
+    ExportErrorKind, HtmlExportOptions, LineBreakStrategy, MarkdownFeatures, MediaPolicy,
+    RawHtmlPolicy, render_html,
 };
 
 fn palette_a() -> SyntaxPalette {
@@ -149,7 +149,23 @@ fn raw_html_is_escaped_by_default_and_unsafe_is_explicit_opt_in() {
         html_unsafe.contains(r#"<div onclick="evil()">block</div>"#),
         "{html_unsafe}"
     );
-    assert!(html_unsafe.contains("javascript:"), "{html_unsafe}");
+    // RawHtmlPolicy::AllowUnsafe does not silently bypass MediaPolicy for
+    // parsed Markdown links; the `javascript:` Markdown link stays neutralized.
+    assert!(
+        !html_unsafe.contains(r#"href="javascript:"#),
+        "{html_unsafe}"
+    );
+    assert!(html_unsafe.contains("bad"), "{html_unsafe}");
+
+    // Explicit trusted media policy is required to emit the Markdown link.
+    let trusted_unsafe = HtmlExportOptions::default()
+        .with_raw_html(RawHtmlPolicy::AllowUnsafe)
+        .with_media_policy(MediaPolicy::trusted());
+    let html_trusted_unsafe = render_html(source, &palette_a(), &trusted_unsafe).unwrap();
+    assert!(
+        html_trusted_unsafe.contains(r#"href="javascript:"#),
+        "{html_trusted_unsafe}"
+    );
 }
 
 #[test]
@@ -368,6 +384,199 @@ fn invalid_and_edge_inputs_do_not_panic() {
             .kind(),
         ExportErrorKind::Limit
     );
+}
+
+#[test]
+fn media_policy_default_blocks_unsafe_links_and_images() {
+    let source = "[web](https://example.com) [http](http://example.com/a) [mail](mailto:user@example.com) [sec](#section) [rel](docs/guide.md) [ftp](ftp://example.com/archive) [js](javascript:alert(1)) [jsent](java&#x73;cript:alert(1)) [data](data:text/html,hi) [file](file:///secret.txt)\n\n![ok](https://example.com/a.png) ![http](http://example.com/a.png) ![relimg](images/a.png) ![ftpimg](ftp://example.com/a.png) ![dataimg](data:image/png;base64,AAAA) ![fileimg](file:///secret.png)\n";
+    let html = render_default(source);
+    assert!(
+        html.contains(r#"<a href="https://example.com">web</a>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<a href="http://example.com/a">http</a>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<a href="mailto:user@example.com">mail</a>"#),
+        "{html}"
+    );
+    assert!(html.contains(r##"<a href="#section">sec</a>"##), "{html}");
+    assert!(
+        html.contains(r#"<img src="https://example.com/a.png" alt="ok""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<img src="http://example.com/a.png" alt="http""#),
+        "{html}"
+    );
+    assert!(!html.contains(r#"<a href="">"#), "{html}");
+    for blocked in [
+        "docs/guide.md",
+        "ftp://",
+        "javascript:",
+        "data:",
+        "file:///secret",
+        "images/a.png",
+    ] {
+        assert!(
+            !html.contains(blocked),
+            "blocked destination `{blocked}` leaked into HTML:\n{html}"
+        );
+    }
+    // Link text and image alt text remain visible when destinations are
+    // neutralized.
+    for text in [
+        "rel", "ftp", "js", "jsent", "data", "file", "relimg", "ftpimg", "dataimg", "fileimg",
+    ] {
+        assert!(
+            html.contains(text),
+            "expected visible text `{text}`:\n{html}"
+        );
+    }
+}
+
+#[test]
+fn media_policy_custom_and_trusted_allow_selected_destinations() {
+    let source = "[ftp](ftp://example.com/archive) [rel](docs/guide.md) ![data](data:image/png;base64,AAAA) ![relimg](images/a.png)\n";
+    let custom = MediaPolicy::default()
+        .allow_link_scheme("ftp")
+        .allow_relative_links(true)
+        .allow_image_scheme("data")
+        .allow_relative_images(true);
+    let html = render_html(
+        source,
+        &palette_a(),
+        &HtmlExportOptions::default().with_media_policy(custom),
+    )
+    .unwrap();
+    assert!(
+        html.contains(r#"<a href="ftp://example.com/archive">ftp</a>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<a href="docs/guide.md">rel</a>"#),
+        "{html}"
+    );
+    assert!(html.contains(r#"<img src="data:image/"#), "{html}");
+    assert!(html.contains(r#"<img src="images/a.png""#), "{html}");
+
+    let trusted = render_html(
+        source,
+        &palette_a(),
+        &HtmlExportOptions::default().with_trusted_media(true),
+    )
+    .unwrap();
+    assert!(trusted.contains(r#"<a href="ftp://example.com/archive">ftp</a>"#));
+    assert!(trusted.contains(r#"<a href="docs/guide.md">rel</a>"#));
+    assert!(trusted.contains(r#"<img src="data:image/"#));
+    assert!(trusted.contains(r#"<img src="images/a.png""#));
+
+    // The same policy also applies to reference links, autolinks and GFM
+    // linkify links.
+    let reference =
+        "[ref][id] <ftp://example.com/x> <https://example.com/y>\n\n[id]: ftp://example.com/ref\n";
+    let html = render_default(reference);
+    assert!(!html.contains(r#"href="ftp"#), "{html}");
+    assert!(
+        html.contains(r#"<a href="https://example.com/y">https://example.com/y</a>"#),
+        "{html}"
+    );
+    assert!(html.contains("ref"), "{html}");
+    assert!(html.contains("ftp://example.com/x"), "{html}");
+}
+
+#[test]
+fn unclosed_frontmatter_preserves_document_body() {
+    let unclosed = "---\ntitle: Draft\n\n# Body\n\nparagraph\n";
+    let html = render_default(unclosed);
+    assert!(html.contains("<h1>Body</h1>"), "{html}");
+    assert!(html.contains("paragraph"), "{html}");
+    assert!(html.contains("title: Draft"), "{html}");
+    assert!(!html.contains("Error parsing YAML"), "{html}");
+
+    // With frontmatter disabled the same body is preserved too.
+    let disabled = render_html(
+        unclosed,
+        &palette_a(),
+        &HtmlExportOptions::default()
+            .with_features(MarkdownFeatures::default().with_frontmatter(false)),
+    )
+    .unwrap();
+    assert!(disabled.contains("<h1>Body</h1>"), "{disabled}");
+    assert!(disabled.contains("paragraph"), "{disabled}");
+
+    // No closing delimiter variant as well.
+    let no_close = "---\ntitle: Draft\n# Body\n";
+    let html = render_default(no_close);
+    assert!(html.contains("<h1>Body</h1>"), "{html}");
+    assert!(html.contains("title: Draft"), "{html}");
+
+    // CRLF variants.
+    let crlf_unclosed = "---\r\ntitle: Draft\r\n\r\n# Body\r\n\r\nparagraph\r\n";
+    let html = render_default(crlf_unclosed);
+    assert!(html.contains("<h1>Body</h1>"), "{html}");
+    assert!(html.contains("paragraph"), "{html}");
+    assert!(html.contains("title: Draft"), "{html}");
+}
+
+#[test]
+fn closed_frontmatter_behaviour_matches_native_eligibility() {
+    // Valid closed frontmatter is consumed and hidden.
+    let closed = "---\ntitle: Demo\n---\n\n# Body\n\nparagraph\n";
+    let html = render_default(closed);
+    assert!(html.contains("<h1>Body</h1>"), "{html}");
+    assert!(html.contains("paragraph"), "{html}");
+    assert!(!html.contains("title: Demo"), "{html}");
+
+    // Frontmatter disabled preserves the source as ordinary Markdown.
+    let disabled = render_html(
+        closed,
+        &palette_a(),
+        &HtmlExportOptions::default()
+            .with_features(MarkdownFeatures::default().with_frontmatter(false)),
+    )
+    .unwrap();
+    assert!(disabled.contains("title: Demo"), "{disabled}");
+    assert!(disabled.contains("Body"), "{disabled}");
+
+    // CRLF valid closed frontmatter is also consumed.
+    let closed_crlf = "---\r\ntitle: Demo\r\n---\r\n\r\n# Body\r\n";
+    let html = render_default(closed_crlf);
+    assert!(html.contains("<h1>Body</h1>"), "{html}");
+    assert!(!html.contains("title: Demo"), "{html}");
+
+    // Empty, degenerate and non-YAML closed blocks do not register metadata;
+    // the body survives in each case.
+    for source in [
+        "---\n\n---\n\n# Body\n\nparagraph\n",
+        "---\n---\n\n# Body\n\nparagraph\n",
+        "---\nplain text\n---\n\n# Body\n\nparagraph\n",
+    ] {
+        let html = render_default(source);
+        assert!(html.contains("<h1>Body</h1>"), "{source:?} => {html}");
+        assert!(html.contains("paragraph"), "{source:?} => {html}");
+        assert!(
+            !html.contains("Error parsing YAML metadata"),
+            "{source:?} => {html}"
+        );
+    }
+    let non_yaml = render_default("---\nplain text\n---\n\n# Body\n");
+    assert!(non_yaml.contains("plain text"), "{non_yaml}");
+
+    // Closed but invalid frontmatter (YAML that is not a mapping) is still
+    // consumed as frontmatter; the body is preserved and the synthetic error
+    // comment is escaped.
+    let invalid_closed = "---\n- item\n---\n\n# Body\n\nparagraph\n";
+    let html = render_default(invalid_closed);
+    assert!(html.contains("<h1>Body</h1>"), "{html}");
+    assert!(html.contains("paragraph"), "{html}");
+    assert!(
+        html.contains("&lt;!-- YAML metadata must be a mapping"),
+        "{html}"
+    );
+    assert!(!html.contains("- item"), "{html}");
 }
 
 #[test]

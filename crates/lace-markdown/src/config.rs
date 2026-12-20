@@ -5,6 +5,34 @@
 //! footnotes, YAML frontmatter and math are enabled; bare-URL GFM linkify is
 //! disabled unless explicitly opted into. Deferred extensions (emoji,
 //! definition lists, fenced divs, link attributes) are never enabled here.
+//!
+//! # Frontmatter eligibility
+//!
+//! Mordant's `meta` parser consumes everything from an opening `---` line to
+//! EOF when no closing delimiter exists, which drops the rest of an unfinished
+//! document. Lace therefore registers the `meta` parser extension only when
+//! [`scan_frontmatter`] finds the same valid, *closed* candidate the native
+//! GPUI adapter accepts:
+//!
+//! - the `---` opener must be on the first line at absolute byte 0;
+//! - the next line (trimmed) must look like YAML: it contains `:`, or starts
+//!   with `- `, `|`, `>`, `---` or `...`; empty, whitespace-only and bare `---`
+//!   lines are not frontmatter;
+//! - a later line must start with `---` (the closing delimiter).
+//!
+//! Unclosed frontmatter (`---` with no later closing line), empty frontmatter,
+//! and non-YAML/degenerate closed blocks are parsed as ordinary Markdown, so
+//! the document body and headings are preserved. A closed, YAML-looking block
+//! is consumed as frontmatter even if its YAML is syntactically invalid:
+//! export may surface Mordant's synthetic YAML error comment (escaped under the
+//! default raw HTML policy), while the body after the closing delimiter is
+//! still rendered. Outline, lint and chunk skip the metadata node itself.
+//! The behavior matches the native adapter's `scan_frontmatter` for streaming
+//! (`open`) and closed metadata detection.
+
+use std::ops::Range;
+
+use crate::source::LineIndex;
 
 /// Parser features shared by HTML export and headless harness helpers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +98,125 @@ impl MarkdownFeatures {
         self.math = enabled;
         self
     }
+}
+
+/// A closed YAML frontmatter candidate spanning the opening through closing
+/// delimiter lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrontmatterCandidate {
+    /// Source byte range `0..closing_line_content_end` covering the opening
+    /// line, YAML body and closing delimiter line (excluding the closing
+    /// line's terminator).
+    pub range: Range<usize>,
+    /// Source byte range of the YAML body between the opening and closing
+    /// delimiter lines.
+    pub yaml: Range<usize>,
+}
+
+/// Result of scanning source for a YAML frontmatter candidate at byte 0.
+///
+/// Mirrors the native GPUI adapter's `scan_frontmatter` rules and is shared
+/// with export, outline, lint and chunk parsing.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct FrontmatterScan {
+    /// Valid, YAML-looking and closed frontmatter candidate, if any.
+    pub block: Option<FrontmatterCandidate>,
+    /// True when the source begins with a frontmatter opener (`---` first
+    /// line) that has not yet been closed, including `---` without a line
+    /// ending. Streaming callers can use this to wait for more input; closed
+    /// eligibility is [`Self::is_closed`].
+    pub open: bool,
+}
+
+impl FrontmatterScan {
+    /// Whether a closed, valid-looking frontmatter block may register
+    /// Mordant's `meta` parser extension.
+    pub fn is_closed(&self) -> bool {
+        self.block.is_some()
+    }
+}
+
+/// Scan `source` for a closed YAML frontmatter candidate at absolute byte 0.
+///
+/// Only [`FrontmatterScan::is_closed`] sources should register the `meta`
+/// parser extension; unclosed or non-YAML input must be parsed as ordinary
+/// Markdown so the body is preserved.
+pub fn scan_frontmatter(source: &str) -> FrontmatterScan {
+    let lines = LineIndex::new(source);
+    let first = lines.lines.first().copied().unwrap_or(crate::source::Line {
+        index: 0,
+        start: 0,
+        content_end: 0,
+        end: 0,
+    });
+    if first.start != 0 || !source[..first.content_end].starts_with("---") {
+        return FrontmatterScan::default();
+    }
+    if first.end == first.content_end {
+        // `---` without a line ending: could still become frontmatter when
+        // the streamed newline and body arrive.
+        return FrontmatterScan {
+            block: None,
+            open: true,
+        };
+    }
+    let content_start = first.end;
+    if content_start >= source.len() {
+        return FrontmatterScan {
+            block: None,
+            open: true,
+        };
+    }
+    // Mirror Mordant's meta parser: it only opens on a `---` first line, then
+    // looks at the next line's trimmed text to avoid stealing setext headings.
+    let content_line = lines.lines[lines
+        .line_at(content_start)
+        .index
+        .min(lines.lines.len() - 1)];
+    let content = source[content_line.start..content_line.content_end].trim();
+    let looks_yaml = content.contains(':')
+        || content.starts_with("- ")
+        || content.starts_with('|')
+        || content.starts_with('>')
+        || content.starts_with("---")
+        || content.starts_with("...");
+    if content.is_empty() || content == "---" || !looks_yaml {
+        return FrontmatterScan::default();
+    }
+
+    // Mordant's cont() closes on the first following line that starts with
+    // `---`, including a line that starts with it on the first content line.
+    // Such an empty frontmatter is not registered so its lines are parsed
+    // normally rather than hidden.
+    let mut closing = None;
+    for line in lines.lines.iter().skip(content_line.index) {
+        let text = &source[line.start..line.content_end];
+        if text.starts_with("---") {
+            closing = Some(*line);
+            break;
+        }
+    }
+    match closing {
+        Some(close_line) if close_line.index > content_line.index => {
+            let range = 0..close_line.content_end;
+            let yaml = first.end..close_line.start;
+            FrontmatterScan {
+                block: Some(FrontmatterCandidate { range, yaml }),
+                open: false,
+            }
+        }
+        Some(_) => FrontmatterScan::default(),
+        None => FrontmatterScan {
+            block: None,
+            open: true,
+        },
+    }
+}
+
+/// Convenience wrapper returning whether [`scan_frontmatter`] found a closed
+/// candidate that may register Mordant's `meta` parser extension.
+pub fn has_closed_frontmatter(source: &str) -> bool {
+    scan_frontmatter(source).is_closed()
 }
 
 #[cfg(any(feature = "html-export", feature = "outline"))]
@@ -142,14 +289,21 @@ pub(crate) fn exceeds_block_nesting_depth(source: &str) -> bool {
 }
 
 #[cfg(any(feature = "html-export", feature = "outline"))]
-pub(crate) fn build_parser(features: &MarkdownFeatures, diagrams: bool) -> mordant::parser::Parser {
+pub(crate) fn build_parser(
+    features: &MarkdownFeatures,
+    diagrams: bool,
+    source: &str,
+) -> mordant::parser::Parser {
     use mordant::parser;
 
     let features = features.clone();
+    // Unclosed frontmatter must not register Meta: Mordant consumes through
+    // EOF when the closing delimiter is missing, dropping the document body.
+    let register_meta = features.frontmatter && has_closed_frontmatter(source);
     parser::Parser::with_extensions(
         parser::Options::default(),
         parser::parser_extension(move |p: &mut parser::Parser| {
-            apply_parser_extensions(p, &features, diagrams);
+            apply_parser_extensions(p, &features, diagrams, register_meta);
         }),
     )
 }
@@ -159,6 +313,7 @@ fn apply_parser_extensions(
     p: &mut mordant::parser::Parser,
     features: &MarkdownFeatures,
     diagrams: bool,
+    register_meta: bool,
 ) {
     use mordant::parser::{self, ParserExtension as _};
 
@@ -182,7 +337,7 @@ fn apply_parser_extensions(
                 .apply(p);
         }
     }
-    if features.frontmatter {
+    if register_meta {
         mordant::meta::meta_parser_extension(mordant::meta::MetaParserOptions::default()).apply(p);
     }
     if features.footnotes {
@@ -233,5 +388,83 @@ mod tests {
         assert!(!features.footnotes);
         assert!(!features.frontmatter);
         assert!(!features.math);
+    }
+
+    #[test]
+    fn scan_frontmatter_accepts_only_closed_yaml_candidates() {
+        let closed = scan_frontmatter("---\ntitle: Draft\n---\n\n# Body\n");
+        assert!(closed.is_closed());
+        assert!(!closed.open);
+        let block = closed.block.expect("closed frontmatter candidate");
+        assert_eq!(
+            &"---\ntitle: Draft\n---\n\n# Body\n"[block.range.clone()],
+            "---\ntitle: Draft\n---"
+        );
+        assert_eq!(
+            &"---\ntitle: Draft\n---\n\n# Body\n"[block.yaml.clone()],
+            "title: Draft\n"
+        );
+
+        let closed_crlf_source = "---\r\ntitle: Draft\r\n---\r\n# Body\r\n";
+        let closed_crlf = scan_frontmatter(closed_crlf_source);
+        assert!(closed_crlf.is_closed());
+        let crlf_block = closed_crlf.block.unwrap();
+        assert_eq!(
+            &closed_crlf_source[crlf_block.range],
+            "---\r\ntitle: Draft\r\n---"
+        );
+
+        // Unclosed frontmatter is "open", never closed.
+        for source in [
+            "---\ntitle: Draft\n\n# Body\n\nparagraph\n",
+            "---",
+            "---\n",
+            "---\ntitle: Draft\n",
+            "---\r\ntitle: Draft\r\n\r\n# Body\r\n",
+        ] {
+            let scan = scan_frontmatter(source);
+            assert!(
+                !scan.is_closed(),
+                "expected no closed candidate for {source:?}"
+            );
+            assert!(scan.open, "expected open scan for {source:?}");
+        }
+
+        // Empty, non-YAML and degenerate closed blocks are not frontmatter.
+        for source in [
+            "---\n\n---\n# Body\n",
+            "---\n---\n# Body\n",
+            "---\nplain text\n---\n# Body\n",
+            "---\n# Heading\n---\n",
+            "not---\ntitle: Draft\n---\n",
+            "---\ntitle: Draft\n",
+        ] {
+            let scan = scan_frontmatter(source);
+            assert!(
+                !scan.is_closed(),
+                "expected no closed candidate for {source:?}: {scan:?}"
+            );
+        }
+
+        // YAML-looking list/block scalars and partial delimiters.
+        for source in [
+            "---\n- item\n---\n",
+            "---\n| block\n---\n",
+            "---\n> quote\n---\n",
+            "---\n...\n---\n",
+            "---\ntitle: Draft\n--- extra\n",
+        ] {
+            assert!(
+                scan_frontmatter(source).is_closed(),
+                "expected closed candidate for {source:?}"
+            );
+        }
+
+        // A head line that starts with `---` is treated as degenerate; like
+        // the native adapter and Mordant's meta parser, longer dash runs whose
+        // first bytes are `---` still open a candidate.
+        assert!(!scan_frontmatter("--- foo\n---\n").is_closed());
+        assert!(!has_closed_frontmatter("---\ntitle: Draft\n"));
+        assert!(has_closed_frontmatter("----\ntitle: Draft\n---\n"));
     }
 }

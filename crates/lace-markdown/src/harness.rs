@@ -8,8 +8,14 @@
 //!
 //! The outline parser uses the same core/GFM/footnotes/frontmatter/math policy
 //! as HTML export and the GPUI first iteration ([`crate::config::MarkdownFeatures`]).
-//! The linter and chunker wrappers delegate parsing and rule/chunk logic to
-//! published Mordant 0.12 while exposing only Lace-owned option/result types.
+//! Outline, lint and chunk all share [`crate::config::build_parser`], including
+//! the closed-frontmatter eligibility check: unclosed or non-YAML frontmatter
+//! is parsed as ordinary Markdown so headings and body chunks are preserved,
+//! while a valid closed frontmatter block is consumed. The linter delegates
+//! rule/fix logic to published Mordant 0.12 while exposing only Lace-owned
+//! option/result types; the chunker drives top-level block classification from
+//! Lace's configured Mordant AST (see [`chunker`] docs) instead of published
+//! `MarkdownChunker`, whose GFM table parser is unconditional.
 
 use std::fmt;
 
@@ -61,21 +67,25 @@ pub mod outline {
     use std::ops::Range;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    use mordant::ast::{Arena, KindData, NodeRef, TypeData};
+    use mordant::ast::{Arena, HeadingKind, KindData, NodeRef, TextQualifier, TypeData};
     use mordant::text::BasicReader;
 
     use super::{HarnessError, HarnessErrorKind};
     use crate::config::{self, MarkdownFeatures};
+    use crate::source::LineIndex;
 
     /// A heading extracted from a Markdown document.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct OutlineItem {
         /// Heading level (`1`..=`6`).
         pub level: u8,
-        /// Plain-text heading title (inline Markdown formatting stripped).
+        /// Visible plain-text heading title: inline Markdown formatting is
+        /// stripped, entities and backslash escapes are decoded, and soft line
+        /// breaks (for example in multiline setext headings) become spaces.
         pub title: String,
-        /// Byte range in the source covering the heading block, when the
-        /// Mordant parser records it.
+        /// Byte range in the source covering the full heading source span
+        /// (ATX line from marker through content, or setext content lines plus
+        /// the underline), excluding the final line terminator.
         pub range: Option<Range<usize>>,
     }
 
@@ -107,7 +117,9 @@ pub mod outline {
     ///
     /// Uses the same core/GFM/footnotes/frontmatter/math parser configuration
     /// as HTML export and the GPUI first iteration. Frontmatter is consumed
-    /// when `features.frontmatter` is enabled.
+    /// when `features.frontmatter` is enabled and a valid closed frontmatter
+    /// block exists at byte 0; unclosed or non-YAML leading `---` blocks are
+    /// parsed as ordinary Markdown so headings in the body are preserved.
     pub fn outline(
         source: &str,
         options: &OutlineOptions,
@@ -123,7 +135,7 @@ pub mod outline {
         }
         let features = options.features.clone();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let parser = config::build_parser(&features, false);
+            let parser = config::build_parser(&features, false, source);
             let mut reader = BasicReader::new(source);
             let (arena, document_ref) = parser.parse(&mut reader);
             let mut items = Vec::new();
@@ -165,43 +177,85 @@ pub mod outline {
     fn collect_heading_text(arena: &Arena, node_ref: NodeRef, source: &str, out: &mut String) {
         for child_ref in arena[node_ref].children(arena) {
             match arena[child_ref].kind_data() {
-                KindData::Text(text) => out.push_str(text.str(source)),
-                KindData::CodeSpan(code) => out.push_str(&code.str(source)),
-                // Markup is not plain title text; extension nodes (math,
-                // footnotes) have no plain-text equivalent in this minimal
-                // outline extractor.
-                KindData::RawHtml(_) | KindData::Extension(_) => {}
+                KindData::Text(text) => {
+                    out.push_str(&decode_inline_text(text.str(source)));
+                    if text.has_qualifiers(TextQualifier::SOFT_LINE_BREAK)
+                        || text.has_qualifiers(TextQualifier::HARD_LINE_BREAK)
+                    {
+                        out.push(' ');
+                    }
+                }
+                KindData::CodeSpan(code) => out.push_str(code.str(source).as_ref()),
+                // Raw HTML is literal text in Lace's default raw-HTML
+                // policy, matching the native adapter's plain-text helper.
+                KindData::RawHtml(html) => out.push_str(html.str(source).as_ref()),
+                // Extension nodes (math, footnotes) have no plain-text
+                // equivalent in this minimal outline extractor.
+                KindData::Extension(_) => {}
                 _ => collect_heading_text(arena, child_ref, source, out),
             }
         }
     }
 
-    fn heading_range(arena: &Arena, node_ref: NodeRef, source: &str) -> Option<Range<usize>> {
-        if let TypeData::Block(block) = arena[node_ref].type_data() {
-            let segments = block.source();
-            if let (Some(first), Some(last)) = (segments.first(), segments.last()) {
-                let start = first.start();
-                let end = last.stop();
-                if start <= end
-                    && end <= source.len()
-                    && source.is_char_boundary(start)
-                    && source.is_char_boundary(end)
-                {
-                    return Some(start..end);
-                }
-            }
+    /// Decode backslash escapes and HTML character references in a raw text
+    /// node into the visible text Mordant would render, using Mordant's own
+    /// entity tables (the `html-entities` feature is enabled for `outline`).
+    fn decode_inline_text(raw: &str) -> String {
+        if !raw.contains(['\\', '&']) {
+            return raw.to_string();
         }
-        arena[node_ref].pos().and_then(|pos| {
-            if pos <= source.len() && source.is_char_boundary(pos) {
-                let end = source[pos..]
-                    .find('\n')
-                    .map(|offset| pos + offset + 1)
-                    .unwrap_or(source.len());
-                Some(pos..end)
-            } else {
-                None
-            }
-        })
+        let unescaped = mordant::util::unescape_puncts(raw.as_bytes().to_vec(), false);
+        let numeric = mordant::util::resolve_numeric_references(unescaped);
+        let resolved = mordant::util::resolve_entity_references(numeric);
+        String::from_utf8_lossy(&resolved).into_owned()
+    }
+
+    fn heading_range(arena: &Arena, node_ref: NodeRef, source: &str) -> Option<Range<usize>> {
+        let lines = LineIndex::new(source);
+        let segments = match arena[node_ref].type_data() {
+            TypeData::Block(block) => block.source(),
+            _ => &[],
+        };
+        let raw_start = arena[node_ref]
+            .pos()
+            .or_else(|| segments.first().map(|segment| segment.start()))
+            .or_else(|| {
+                arena[node_ref]
+                    .children(arena)
+                    .next()
+                    .and_then(|child| arena[child].pos())
+            })
+            .unwrap_or(0)
+            .min(source.len());
+        let start = lines.line_start(raw_start);
+        let end = match arena[node_ref].kind_data() {
+            KindData::Heading(heading) => match heading.heading_kind() {
+                HeadingKind::Setext => {
+                    // Block source contains the heading content lines; the
+                    // setext underline is the line immediately after the last
+                    // content line (including multiline setext headings).
+                    let last_content_end = segments
+                        .last()
+                        .map(|segment| segment.stop())
+                        .unwrap_or(raw_start);
+                    let probe = last_content_end.saturating_sub(1).max(start);
+                    let content_line = lines.line_at(probe.min(source.len()));
+                    lines
+                        .lines
+                        .get(content_line.index + 1)
+                        .map(|underline| underline.content_end)
+                        .unwrap_or(content_line.content_end)
+                }
+                _ => lines.line_content_end(raw_start),
+            },
+            _ => lines.line_content_end(raw_start),
+        };
+        let end = end.clamp(start, source.len());
+        if start <= end && source.is_char_boundary(start) && source.is_char_boundary(end) {
+            Some(start..end)
+        } else {
+            None
+        }
     }
 }
 
@@ -350,7 +404,7 @@ pub mod lint {
         let features = options.features.clone();
         let config = options.to_mordant_config();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let parser = config::build_parser(&features, false);
+            let parser = config::build_parser(&features, false, source);
             let mut reader = BasicReader::new(source);
             let (arena, root) = parser.parse(&mut reader);
             mordant::linter::run_lint(source, &arena, root, &config)
@@ -389,7 +443,7 @@ pub mod lint {
         let config = options.to_mordant_config();
         let default_language = default_language.map(str::to_string);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let parser = config::build_parser(&features, false);
+            let parser = config::build_parser(&features, false, source);
             let outcome = mordant::linter::run_fix_with_parser_and_params(
                 source,
                 &parser,
@@ -418,11 +472,11 @@ pub mod chunker {
     use std::ops::Range;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    use mordant::chunker::{BlockType, MarkdownChunker};
-    use mordant::{Engine, Engines};
+    use mordant::ast::{Arena, KindData, NodeRef};
+    use mordant::text::BasicReader;
 
     use super::{HarnessError, HarnessErrorKind};
-    use crate::config::MarkdownFeatures;
+    use crate::config::{self, MarkdownFeatures};
 
     /// Lace-owned block kind for a chunk.
     #[non_exhaustive]
@@ -434,6 +488,9 @@ pub mod chunker {
         List,
         Table,
         Blockquote,
+        /// Reserved for Mermaid diagram extension nodes. Lace never registers
+        /// the diagram parser extension in the chunker path, so Mermaid fences
+        /// remain [`ChunkKind::CodeBlock`] chunks.
         Diagram,
         Other,
     }
@@ -453,16 +510,17 @@ pub mod chunker {
         }
     }
 
-    fn map_kind(kind: BlockType) -> ChunkKind {
-        match kind {
-            BlockType::Heading => ChunkKind::Heading,
-            BlockType::Paragraph => ChunkKind::Paragraph,
-            BlockType::CodeBlock => ChunkKind::CodeBlock,
-            BlockType::List => ChunkKind::List,
-            BlockType::Table => ChunkKind::Table,
-            BlockType::Blockquote => ChunkKind::Blockquote,
-            BlockType::Diagram => ChunkKind::Diagram,
-            BlockType::Other => ChunkKind::Other,
+    fn classify_node(arena: &Arena, node_ref: NodeRef) -> ChunkKind {
+        match arena[node_ref].kind_data() {
+            KindData::Heading(_) => ChunkKind::Heading,
+            KindData::Paragraph(_) => ChunkKind::Paragraph,
+            KindData::CodeBlock(_) => ChunkKind::CodeBlock,
+            KindData::List(_) => ChunkKind::List,
+            KindData::Table(_) => ChunkKind::Table,
+            KindData::Blockquote(_) => ChunkKind::Blockquote,
+            // Extension nodes (math, footnotes, etc.) are non-content for
+            // chunking, matching Mordant's chunker classification.
+            _ => ChunkKind::Other,
         }
     }
 
@@ -470,14 +528,14 @@ pub mod chunker {
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct MarkdownChunk {
         /// Raw block text without any heading prefix (trailing whitespace
-        /// trimmed by Mordant's chunker).
+        /// trimmed).
         pub text: String,
         /// The chunk text prefixed with the current heading context, matching
         /// Mordant's `get_chunks_with_context` formatting.
         pub context_text: String,
         /// The most recent top-level heading before this chunk, if any.
         pub header: Option<String>,
-        /// Block kind classified by Mordant's chunker.
+        /// Block kind classified from Lace's configured parser AST.
         pub kind: ChunkKind,
         /// Byte range in the original source.
         pub range: Range<usize>,
@@ -488,14 +546,12 @@ pub mod chunker {
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct ChunkerOptions {
         /// Parser feature policy shared with HTML export / GPUI first
-        /// iteration. Drives meta/footnotes/math parser extensions.
-        ///
-        /// Mordant's chunker always enables GFM table classification
-        /// internally and does not apply GFM linkify/strikethrough/task-list
-        /// extensions itself; those inline options do not affect top-level
-        /// chunk boundaries here. Mermaid fences remain `CodeBlock` chunks
-        /// unless the diagram engine is enabled inside Mordant (Lace leaves it
-        /// off to match the native parser path).
+        /// iteration. All parsed features apply: with `gfm` disabled a GFM
+        /// table is classified as ordinary paragraph content, not
+        /// [`ChunkKind::Table`]; frontmatter only registers for a valid closed
+        /// block at byte 0; footnotes/math use the same extensions as export
+        /// and outline; GFM linkify/strikethrough/task-list affect inline
+        /// parsing only and do not change top-level chunk boundaries.
         pub features: MarkdownFeatures,
     }
 
@@ -514,44 +570,82 @@ pub mod chunker {
         }
     }
 
-    fn chunk_engines(features: &MarkdownFeatures) -> Engines {
-        let mut engines = Engines::none();
-        engines.set(Engine::Meta, features.frontmatter);
-        engines.set(Engine::Footnotes, features.footnotes);
-        engines.set(Engine::Math, features.math);
-        engines
+    struct RawChunk {
+        kind: ChunkKind,
+        text: String,
+        range: Range<usize>,
+    }
+
+    fn raw_chunks(source: &str, arena: &Arena, document_ref: NodeRef) -> Vec<RawChunk> {
+        let mut starts: Vec<(ChunkKind, usize)> = Vec::new();
+        let mut child = arena[document_ref].first_child();
+        while let Some(child_ref) = child {
+            if let Some(start) = arena[child_ref].pos() {
+                starts.push((classify_node(arena, child_ref), start));
+            }
+            child = arena[child_ref].next_sibling();
+        }
+        starts.retain(|&(_, start)| start <= source.len() && source.is_char_boundary(start));
+        starts.sort_by_key(|&(_, start)| start);
+
+        let mut chunks = Vec::with_capacity(starts.len());
+        for (index, (kind, start)) in starts.iter().copied().enumerate() {
+            let end = starts
+                .get(index + 1)
+                .map(|&(_, next_start)| next_start)
+                .unwrap_or(source.len());
+            let raw = source
+                .get(start..end.max(start).min(source.len()))
+                .unwrap_or("")
+                .trim_end();
+            chunks.push(RawChunk {
+                kind,
+                text: raw.to_string(),
+                range: start..start + raw.len(),
+            });
+        }
+        chunks
     }
 
     /// Split `source` into top-level bounded content chunks with heading
     /// context and source byte ranges.
     ///
-    /// This wraps `mordant::chunker::MarkdownChunker::get_all_chunks`. Like
-    /// Mordant's chunker, headings are treated as context (not yielded as
-    /// body chunks) and non-content blocks such as thematic breaks or raw HTML
-    /// blocks are skipped. An empty or malformed document returns `Ok` with an
-    /// empty or partial chunk list; panics are caught as [`HarnessError`].
+    /// Chunk boundaries and kinds are derived from Lace's configured Mordant
+    /// parser AST (the same core/GFM/footnotes/frontmatter/math policy used by
+    /// HTML export and outline) rather than published Mordant 0.12's
+    /// `MarkdownChunker`, whose GFM table parser is unconditional. Headings
+    /// are treated as context (not yielded as body chunks) and non-content
+    /// blocks such as thematic breaks, raw HTML blocks, link reference
+    /// definitions and extension nodes are skipped. An empty or malformed
+    /// document returns `Ok` with an empty or partial chunk list; panics are
+    /// caught as [`HarnessError`].
     pub fn chunk(
         source: &str,
         options: &ChunkerOptions,
     ) -> Result<Vec<MarkdownChunk>, HarnessError> {
-        if crate::config::exceeds_block_nesting_depth(source) {
+        if config::exceeds_block_nesting_depth(source) {
             return Err(HarnessError::new(
                 HarnessErrorKind::Limit,
                 format!(
                     "Markdown source exceeds the maximum supported block nesting depth of {}",
-                    crate::config::MAX_BLOCK_NESTING_DEPTH
+                    config::MAX_BLOCK_NESTING_DEPTH
                 ),
             ));
         }
-        let engines = chunk_engines(&options.features);
+        let features = options.features.clone();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let mut chunker = MarkdownChunker::with_engines(source.to_string(), engines);
-            let raw_chunks = chunker.get_all_chunks();
+            let parser = config::build_parser(&features, false, source);
+            let mut reader = BasicReader::new(source);
+            let (arena, document_ref) = parser.parse(&mut reader);
+            let raw_chunks = raw_chunks(source, &arena, document_ref);
             let mut header: Option<String> = None;
             let mut chunks = Vec::new();
             for raw in raw_chunks {
-                if raw.block_type == BlockType::Heading {
+                if raw.kind == ChunkKind::Heading {
                     header = Some(raw.text);
+                    continue;
+                }
+                if raw.kind == ChunkKind::Other {
                     continue;
                 }
                 let context_text = match &header {
@@ -562,8 +656,8 @@ pub mod chunker {
                     text: raw.text,
                     context_text,
                     header: header.clone(),
-                    kind: map_kind(raw.block_type),
-                    range: raw.start_offset..raw.end_offset,
+                    kind: raw.kind,
+                    range: raw.range,
                 });
             }
             chunks

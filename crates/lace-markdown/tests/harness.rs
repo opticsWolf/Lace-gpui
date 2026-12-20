@@ -45,6 +45,108 @@ mod outline {
     }
 
     #[test]
+    fn unclosed_frontmatter_preserves_headings() {
+        for source in [
+            "---\ntitle: Draft\n\n# Body\n\nparagraph\n",
+            "---\ntitle: Draft\n# Body\n",
+            "---\r\ntitle: Draft\r\n\r\n# Body\r\n",
+        ] {
+            let items = outline(source, &OutlineOptions::default()).unwrap();
+            assert_eq!(items.len(), 1, "{source:?} => {items:?}");
+            assert_eq!(items[0].title, "Body", "{source:?} => {items:?}");
+        }
+
+        // Closed but invalid (non-mapping) frontmatter is consumed; the body
+        // heading is still extracted.
+        let invalid_closed = "---\n- item\n---\n\n# Body\n\nsecond\nline\n===\n";
+        let items = outline(invalid_closed, &OutlineOptions::default()).unwrap();
+        let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(titles, vec!["Body", "second line"], "{items:?}");
+    }
+
+    #[test]
+    fn headings_decode_entities_and_soft_breaks_with_full_ranges() {
+        let source = "# Hello &amp; world\n\nsecond\nline\n===\n";
+        let items = outline(source, &OutlineOptions::default()).unwrap();
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items[0].level, 1);
+        assert_eq!(items[0].title, "Hello & world");
+        assert_eq!(items[1].level, 1);
+        assert_eq!(items[1].title, "second line");
+        let first = items[0].range.clone().expect("atx range");
+        assert_eq!(&source[first.clone()], "# Hello &amp; world");
+        assert_eq!(first, 0..source.find('\n').unwrap());
+        let second = items[1].range.clone().expect("setext range");
+        assert_eq!(&source[second.clone()], "second\nline\n===");
+        assert_eq!(second.end, source.len() - 1);
+    }
+
+    #[test]
+    fn headings_handle_markup_nested_quotes_and_utf8_boundaries() {
+        let source = "# 标题 &amp; café `code` *em* \\*escaped\\* 🚀\n\n> ## Quoted &lt;tag&gt;\n\n标题\ncafé\n---\n";
+        let items = outline(source, &OutlineOptions::default()).unwrap();
+        assert_eq!(items.len(), 3, "{items:?}");
+        assert_eq!(items[0].title, "标题 & café code em *escaped* 🚀");
+        assert_eq!(items[1].title, "Quoted <tag>");
+        assert_eq!(items[2].title, "标题 café");
+        for item in &items {
+            let range = item.range.as_ref().expect("range");
+            assert!(range.start <= range.end && range.end <= source.len());
+            assert!(source.is_char_boundary(range.start));
+            assert!(source.is_char_boundary(range.end));
+            assert!(source.get(range.clone()).is_some());
+        }
+        assert_eq!(
+            &source[items[0].range.clone().unwrap()],
+            "# 标题 &amp; café `code` *em* \\*escaped\\* 🚀"
+        );
+        assert_eq!(
+            &source[items[1].range.clone().unwrap()],
+            "> ## Quoted &lt;tag&gt;"
+        );
+        assert_eq!(&source[items[2].range.clone().unwrap()], "标题\ncafé\n---");
+    }
+
+    #[test]
+    fn crlf_setext_headings_decode_soft_breaks_and_cover_underline() {
+        let source = "second\r\nline\r\n===\r\n";
+        let items = outline(source, &OutlineOptions::default()).unwrap();
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].title, "second line");
+        let range = items[0].range.clone().expect("range");
+        assert_eq!(&source[range.clone()], "second\r\nline\r\n===");
+        assert!(source.is_char_boundary(range.start));
+        assert!(source.is_char_boundary(range.end));
+    }
+
+    #[test]
+    fn headings_include_literal_raw_html_and_markup_text() {
+        let source = "# A <br> B &amp; `c` *d*\n";
+        let items = outline(source, &OutlineOptions::default()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "A <br> B & c d");
+        let range = items[0].range.clone().expect("range");
+        assert_eq!(&source[range], "# A <br> B &amp; `c` *d*");
+    }
+
+    #[test]
+    fn headings_in_quotes_lists_and_nested_levels_are_extracted() {
+        let source = "# Top\n\n## Nested\n\n> ### Quoted\n\n- #### Listed\n";
+        let items = outline(source, &OutlineOptions::default()).unwrap();
+        let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec!["Top", "Nested", "Quoted", "Listed"],
+            "{items:?}"
+        );
+        for item in &items {
+            let range = item.range.as_ref().expect("range");
+            assert!(source.is_char_boundary(range.start));
+            assert!(source.is_char_boundary(range.end));
+        }
+    }
+
+    #[test]
     fn empty_and_malformed_input_returns_ok() {
         for source in ["", "   \n", "[".repeat(2048).as_str(), "```\nunclosed"] {
             let result = outline(source, &OutlineOptions::default());
@@ -116,6 +218,17 @@ mod lint {
                 .all(|violation| violation.rule != "MD009")
         );
     }
+
+    #[test]
+    fn unclosed_frontmatter_does_not_hide_lint_findings() {
+        let source = "---\ntitle: Draft\n\n# Body\n\ntrailing spaces   \n";
+        let violations = lint(source, &LintOptions::default()).expect("lint succeeds");
+        let trailing = violations
+            .iter()
+            .find(|violation| violation.rule == "MD009")
+            .expect("MD009 should be reported after unclosed frontmatter");
+        assert_eq!(trailing.line, Some(6));
+    }
 }
 
 #[cfg(feature = "chunker")]
@@ -161,5 +274,103 @@ mod chunker {
         let error = chunk(&"> ".repeat(1024), &ChunkerOptions::default())
             .expect_err("pathological nesting is rejected");
         assert_eq!(error.kind(), HarnessErrorKind::Limit);
+    }
+
+    #[test]
+    fn gfm_tables_only_classify_as_tables_when_gfm_is_enabled() {
+        let source = "| A | B |\n|---|---|\n| 1 | 2 |\n";
+        let gfm = chunk(source, &ChunkerOptions::default()).unwrap();
+        assert_eq!(gfm.len(), 1, "{gfm:?}");
+        assert_eq!(gfm[0].kind, ChunkKind::Table);
+        assert_eq!(gfm[0].text, source.trim_end());
+
+        let core_only = chunk(
+            source,
+            &ChunkerOptions::default().with_features(MarkdownFeatures::core_only()),
+        )
+        .unwrap();
+        assert_eq!(core_only.len(), 1, "{core_only:?}");
+        assert_ne!(core_only[0].kind, ChunkKind::Table);
+        assert_eq!(core_only[0].kind, ChunkKind::Paragraph);
+    }
+
+    #[test]
+    fn unclosed_frontmatter_preserves_body_chunks() {
+        let source = "---\ntitle: Draft\n\n# Body\n\nparagraph\n";
+        let chunks = chunk(source, &ChunkerOptions::default()).unwrap();
+        let paragraph = chunks
+            .iter()
+            .find(|chunk| chunk.text == "paragraph")
+            .unwrap_or_else(|| panic!("body paragraph preserved: {chunks:?}"));
+        assert_eq!(paragraph.kind, ChunkKind::Paragraph);
+        assert_eq!(paragraph.header.as_deref(), Some("# Body"));
+        assert_eq!(paragraph.context_text, "# Body\n\nparagraph");
+        assert!(chunks.iter().any(|chunk| chunk.text == "title: Draft"));
+
+        let crlf = chunk(
+            "---\r\ntitle: Draft\r\n\r\n# Body\r\n\r\nparagraph\r\n",
+            &ChunkerOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            crlf.iter().any(|chunk| chunk.text == "paragraph"),
+            "{crlf:?}"
+        );
+    }
+
+    #[test]
+    fn closed_frontmatter_is_hidden_and_disable_preserves_it() {
+        let source = "---\ntitle: Draft\n---\n\nparagraph\n";
+        let hidden = chunk(source, &ChunkerOptions::default()).unwrap();
+        assert_eq!(hidden.len(), 1, "{hidden:?}");
+        assert_eq!(hidden[0].text, "paragraph");
+        assert_eq!(hidden[0].header, None);
+
+        let disabled = chunk(
+            source,
+            &ChunkerOptions::default()
+                .with_features(MarkdownFeatures::default().with_frontmatter(false)),
+        )
+        .unwrap();
+        assert_eq!(disabled.len(), 1, "{disabled:?}");
+        assert_eq!(disabled[0].text, "paragraph");
+        assert!(
+            disabled[0]
+                .header
+                .as_deref()
+                .is_some_and(|header| header.contains("title: Draft")),
+            "{disabled:?}"
+        );
+
+        // Closed invalid frontmatter is consumed; the body survives.
+        let invalid_closed = chunk(
+            "---\n- item\n---\n\nparagraph\n",
+            &ChunkerOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(invalid_closed.len(), 1, "{invalid_closed:?}");
+        assert_eq!(invalid_closed[0].text, "paragraph");
+        assert_eq!(invalid_closed[0].header, None);
+    }
+
+    #[test]
+    fn chunk_ranges_and_kinds_match_configured_parser() {
+        let source = "# Intro\n\nFirst paragraph.\n\n> quote\n\n- item one\n- item two\n\n```rust\nfn x() {}\n```\n";
+        let chunks = chunk(source, &ChunkerOptions::default()).unwrap();
+        let kinds: Vec<ChunkKind> = chunks.iter().map(|chunk| chunk.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ChunkKind::Paragraph,
+                ChunkKind::Blockquote,
+                ChunkKind::List,
+                ChunkKind::CodeBlock
+            ],
+            "{chunks:?}"
+        );
+        for chunk in &chunks {
+            assert_eq!(&source[chunk.range.clone()], chunk.text);
+            assert_eq!(chunk.header.as_deref(), Some("# Intro"));
+        }
     }
 }

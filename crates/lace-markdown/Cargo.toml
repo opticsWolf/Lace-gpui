@@ -52,8 +52,10 @@ outline = [
 # Optional linter wrapper. Mordant's own `linter` feature pulls its `emoji`
 # dependency internally; Lace does not register the emoji parser extension.
 lint = ["outline", "mordant/linter"]
-# Optional chunker wrapper. Mordant's `chunker` feature pulls `diagram`
-# internally; Lace does not enable diagram chunking by default.
+# Optional chunker wrapper. Top-level chunk classification is driven from
+# Lace's configured parser AST so `MarkdownFeatures` semantics (including GFM
+# table on/off and closed-frontmatter eligibility) match export/outline rather
+# than published `MarkdownChunker`'s unconditional table parser.
 chunker = ["outline", "mordant/chunker"]
 # Unified headless harness: outline + lint + chunker.
 harness = ["outline", "lint", "chunker"]
