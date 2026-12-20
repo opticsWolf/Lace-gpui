@@ -7,8 +7,14 @@
 //!   and GFM bare-URL linkification disabled);
 //! - applies the shared Lace `TextViewStyle` from [`crate::code`];
 //! - registers native frontmatter and math renderers from [`crate::extension`];
-//! - applies safe default link/image policies from [`MediaPolicy`] through
-//!   GPUI's existing `TextView::link` / `TextView::image_source` hooks;
+//! - applies safe default link/image policies from the shared
+//!   [`lace_markdown::MediaPolicy`] through GPUI's existing `TextView::link` /
+//!   `TextView::image_source` hooks (and composes those policies with
+//!   [`MarkdownView::link`] / [`MarkdownView::image_source`] overrides unless
+//!   trusted mode or an explicit `*_unfiltered` override is chosen);
+//! - keys its `TextViewState` by view ID, backend and [`MordantOptions`], so a
+//!   rerender with the same ID but changed parser settings reinitializes the
+//!   state while source updates with unchanged settings retain it;
 //! - keeps selection, copy, source mapping, hit-testing and streaming append in
 //!   `TextView`/`TextViewState` (none of that is reimplemented here).
 //!
@@ -49,158 +55,96 @@ type SelectionChangeOverrideFn =
 
 /// URL/image scheme policy for untrusted Markdown (such as LLM output).
 ///
-/// The default allows `http`, `https` and `mailto` links plus internal
-/// `#fragment` links, and `http`/`https` images. `javascript:`, `data:`,
-/// `file:`, other schemes and unbounded relative file paths are rejected;
-/// rejected links render as plain text and rejected images load nothing.
+/// Re-exported from the pure `lace-markdown` crate so the live GPUI view and
+/// the pure HTML exporter share exactly the same decisions. The default allows
+/// `http`, `https` and `mailto` links plus internal `#fragment` links, and
+/// `http`/`https` images. `javascript:`, `data:`, `file:`, other schemes and
+/// relative references are rejected; rejected links render as plain text and
+/// rejected images load nothing.
 ///
-/// [`MediaPolicy::trusted`] disables both filters for an explicit
-/// trusted-document mode. It still never enables HTML execution; raw HTML is
-/// controlled separately by [`MordantOptions::raw_html`] and remains literal
-/// text even when enabled by the current Mordant adapter.
-#[derive(Clone, Debug)]
-pub struct MediaPolicy {
-    trusted: bool,
-    link_schemes: Vec<String>,
-    allow_fragments: bool,
-    allow_relative_links: bool,
-    image_schemes: Vec<String>,
-    allow_relative_images: bool,
+/// [`MediaPolicy::trusted`] (or [`MarkdownView::trusted_document`]) disables
+/// both filters, including filtering of the results returned by
+/// [`MarkdownView::link`] and [`MarkdownView::image_source`]. It still never
+/// enables HTML execution; raw HTML is controlled separately by
+/// [`MordantOptions::raw_html`] and remains literal text even when enabled by
+/// the current Mordant adapter.
+pub use lace_markdown::MediaPolicy;
+
+#[derive(Clone)]
+enum LinkOverride {
+    /// Run the override, then filter its returned link through [`MediaPolicy`].
+    Filtered(LinkOverrideFn),
+    /// Run the override and pass its result through without policy filtering.
+    Unfiltered(LinkOverrideFn),
 }
 
-impl Default for MediaPolicy {
-    fn default() -> Self {
-        Self {
-            trusted: false,
-            link_schemes: vec!["http".into(), "https".into(), "mailto".into()],
-            allow_fragments: true,
-            allow_relative_links: false,
-            image_schemes: vec!["http".into(), "https".into()],
-            allow_relative_images: false,
-        }
+#[derive(Clone)]
+enum ImageOverride {
+    /// Run the override, then filter its result through [`MediaPolicy`].
+    Filtered(ImageOverrideFn),
+    /// Run the override and pass its result through without policy filtering.
+    Unfiltered(ImageOverrideFn),
+}
+
+fn blocked_image_source() -> ImageSource {
+    // `Custom` returning `None` never touches the network or disk and renders
+    // no image for the blocked URI.
+    ImageSource::Custom(Arc::new(|_, _| None))
+}
+
+fn policy_image_source(policy: &MediaPolicy, uri: &SharedUri) -> ImageSource {
+    if policy.allows_image(&uri.to_string()) {
+        uri.clone().into()
+    } else {
+        blocked_image_source()
     }
 }
 
-impl MediaPolicy {
-    /// Explicit trusted-document mode: no link/image filtering.
-    pub fn trusted() -> Self {
-        Self {
-            trusted: true,
-            ..Self::default()
+fn resolve_link_with(
+    policy: &MediaPolicy,
+    mode: Option<&LinkOverride>,
+    link: &Link,
+    cx: &App,
+) -> Option<Link> {
+    match mode {
+        Some(LinkOverride::Unfiltered(override_fn)) => override_fn(link, cx),
+        Some(LinkOverride::Filtered(override_fn)) => {
+            let resolved = override_fn(link, cx)?;
+            (policy.is_trusted() || policy.allows_link(&resolved.url)).then_some(resolved)
         }
+        None => (policy.is_trusted() || policy.allows_link(&link.url)).then(|| link.clone()),
     }
+}
 
-    pub fn is_trusted(&self) -> bool {
-        self.trusted
-    }
-
-    /// Add an allowed link scheme (lowercase, without `:`).
-    pub fn allow_link_scheme(mut self, scheme: impl AsRef<str>) -> Self {
-        let scheme = scheme
-            .as_ref()
-            .trim()
-            .trim_end_matches(':')
-            .to_ascii_lowercase();
-        if !scheme.is_empty() && !self.link_schemes.contains(&scheme) {
-            self.link_schemes.push(scheme);
-        }
-        self
-    }
-
-    pub fn allow_fragments(mut self, allow: bool) -> Self {
-        self.allow_fragments = allow;
-        self
-    }
-
-    pub fn allow_relative_links(mut self, allow: bool) -> Self {
-        self.allow_relative_links = allow;
-        self
-    }
-
-    /// Add an allowed image URI scheme (lowercase, without `:`).
-    pub fn allow_image_scheme(mut self, scheme: impl AsRef<str>) -> Self {
-        let scheme = scheme
-            .as_ref()
-            .trim()
-            .trim_end_matches(':')
-            .to_ascii_lowercase();
-        if !scheme.is_empty() && !self.image_schemes.contains(&scheme) {
-            self.image_schemes.push(scheme);
-        }
-        self
-    }
-
-    pub fn allow_relative_images(mut self, allow: bool) -> Self {
-        self.allow_relative_images = allow;
-        self
-    }
-
-    /// Whether a link URL may be drawn/clicked under this policy.
-    pub fn allows_link(&self, url: &str) -> bool {
-        self.allows(
-            url,
-            &self.link_schemes,
-            self.allow_fragments,
-            self.allow_relative_links,
-        )
-    }
-
-    /// Whether an image URI may be loaded under this policy.
-    pub fn allows_image(&self, url: &str) -> bool {
-        self.allows(url, &self.image_schemes, false, self.allow_relative_images)
-    }
-
-    fn allows(
-        &self,
-        url: &str,
-        schemes: &[String],
-        allow_fragments: bool,
-        allow_relative: bool,
-    ) -> bool {
-        if self.trusted {
-            return true;
-        }
-        let url = url.trim();
-        if url.is_empty() || url.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
-            return false;
-        }
-        if url.starts_with('#') {
-            return allow_fragments;
-        }
-
-        // Only a colon before any path/query/fragment delimiter introduces a
-        // scheme; otherwise the value is a relative reference.
-        let delimiter = url.find([':', '/', '?', '#']);
-        match delimiter {
-            Some(index) if url.as_bytes().get(index) == Some(&b':') => {
-                let scheme = &url[..index];
-                if scheme.is_empty()
-                    || !scheme
-                        .chars()
-                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
-                {
-                    return false;
-                }
-                let scheme = scheme.to_ascii_lowercase();
-                schemes.iter().any(|allowed| allowed == &scheme)
+fn resolve_image_with(
+    policy: &MediaPolicy,
+    mode: Option<&ImageOverride>,
+    uri: &SharedUri,
+) -> ImageSource {
+    match mode {
+        Some(ImageOverride::Unfiltered(override_fn)) => override_fn(uri),
+        Some(ImageOverride::Filtered(override_fn)) => {
+            let resolved = override_fn(uri);
+            if policy.is_trusted() || policy.allows_image(&uri.to_string()) {
+                resolved
+            } else {
+                blocked_image_source()
             }
-            _ => allow_relative,
         }
-    }
-
-    fn image_source(&self, uri: &SharedUri) -> ImageSource {
-        let url = uri.to_string();
-        if self.allows_image(&url) {
-            uri.clone().into()
-        } else {
-            // `Custom` returning `None` never touches the network or disk and
-            // renders no image for the blocked URI.
-            ImageSource::Custom(Arc::new(|_, _| None))
-        }
+        None => policy_image_source(policy, uri),
     }
 }
 
 /// Native Markdown view builder backed by Mordant.
+///
+/// `MarkdownView` is a `RenderOnce` builder. Its keyed `TextViewState` is
+/// keyed by the view's [`ElementId`], backend and [`MordantOptions`] parser
+/// settings: rerendering with the same ID and parser settings keeps the state
+/// and updates the source/extensions in place, while changing the backend or a
+/// parser option reinitializes the state with the new configuration (selection
+/// and other state do not carry across that reinitialization). Media policy,
+/// style, extension registry and callback configuration update the existing
+/// state on each render as before.
 #[derive(Clone, IntoElement)]
 pub struct MarkdownView {
     id: ElementId,
@@ -215,8 +159,8 @@ pub struct MarkdownView {
     scrollable: bool,
     max_lines: Option<usize>,
     media_policy: MediaPolicy,
-    link_override: Option<LinkOverrideFn>,
-    image_override: Option<ImageOverrideFn>,
+    link_override: Option<LinkOverride>,
+    image_override: Option<ImageOverride>,
     code_actions_override: Option<CodeActionsOverrideFn>,
     code_highlighter_override: Option<CodeHighlighterOverrideFn>,
     link_click_override: Option<LinkClickOverrideFn>,
@@ -350,12 +294,22 @@ impl MarkdownView {
         self
     }
 
+    /// Set the shared link/image [`MediaPolicy`] applied to default URL
+    /// resolution and to the results of [`Self::link`] and
+    /// [`Self::image_source`]. Defaults to [`MediaPolicy::default`].
     pub fn media_policy(mut self, policy: MediaPolicy) -> Self {
         self.media_policy = policy;
         self
     }
 
     /// Explicit trusted-document mode for links/images.
+    ///
+    /// `true` selects [`MediaPolicy::trusted`], disabling policy filtering for
+    /// default resolution and for the results of [`Self::link`] /
+    /// [`Self::image_source`] (use [`Self::link_unfiltered`] /
+    /// [`Self::image_source_unfiltered`] for always-unfiltered overrides).
+    /// `false` resets the policy to [`MediaPolicy::default`]. This never
+    /// enables raw HTML execution; see [`Self::raw_html`].
     pub fn trusted_document(mut self, trusted: bool) -> Self {
         self.media_policy = if trusted {
             MediaPolicy::trusted()
@@ -365,19 +319,66 @@ impl MarkdownView {
         self
     }
 
+    /// Resolve each link through `f`, then filter the returned link through
+    /// this view's [`MediaPolicy`].
+    ///
+    /// If `f` returns `None`, or the resolved link's URL is rejected by the
+    /// policy, the link is drawn as plain text and is not clickable. If `f`
+    /// rewrites a blocked source URL into an allowed destination, the rewritten
+    /// URL is what the policy checks. Use [`Self::link_unfiltered`] to bypass
+    /// policy filtering entirely; [`Self::trusted_document`] /
+    /// [`MediaPolicy::trusted`] also disables filtering.
     pub fn link<F>(mut self, f: F) -> Self
     where
         F: Fn(&Link, &App) -> Option<Link> + Send + Sync + 'static,
     {
-        self.link_override = Some(Arc::new(f));
+        self.link_override = Some(LinkOverride::Filtered(Arc::new(f)));
         self
     }
 
+    /// Like [`Self::link`], but do **not** apply [`MediaPolicy`] to the
+    /// returned link.
+    ///
+    /// The caller is responsible for validating URLs before returning a link;
+    /// prefer [`Self::link`] with a policy unless the override is itself the
+    /// trust boundary.
+    pub fn link_unfiltered<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&Link, &App) -> Option<Link> + Send + Sync + 'static,
+    {
+        self.link_override = Some(LinkOverride::Unfiltered(Arc::new(f)));
+        self
+    }
+
+    /// Resolve each image URI through `f`, then apply this view's
+    /// [`MediaPolicy`] to the image URI.
+    ///
+    /// `f` runs first; if the policy rejects the URI, the returned source is
+    /// replaced with a no-load custom source that never touches the network or
+    /// disk. Blocked `data:`, `file:` and relative image URLs therefore yield
+    /// no image even when `f` returns a resolver for them. Use
+    /// [`Self::image_source_unfiltered`] to bypass policy filtering entirely;
+    /// [`Self::trusted_document`] / [`MediaPolicy::trusted`] also disables
+    /// filtering.
     pub fn image_source<F>(mut self, f: F) -> Self
     where
         F: Fn(&SharedUri) -> ImageSource + Send + Sync + 'static,
     {
-        self.image_override = Some(Arc::new(f));
+        self.image_override = Some(ImageOverride::Filtered(Arc::new(f)));
+        self
+    }
+
+    /// Like [`Self::image_source`], but do **not** apply [`MediaPolicy`] to
+    /// the returned source.
+    ///
+    /// The caller is responsible for validating URIs before returning a
+    /// source; prefer [`Self::image_source`] with a policy unless the override
+    /// is itself the trust boundary.
+    pub fn image_source_unfiltered<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&SharedUri) -> ImageSource + Send + Sync + 'static,
+    {
+        self.image_override = Some(ImageOverride::Unfiltered(Arc::new(f)));
         self
     }
 
@@ -514,18 +515,18 @@ impl MarkdownView {
             view = view.code_block_highlighter(move |block| highlighter(block));
         }
 
-        if let Some(link_override) = self.link_override.clone() {
-            view = view.link(move |link, cx| link_override(link, cx));
-        } else if !self.media_policy.is_trusted() {
+        let link_override = self.link_override.clone();
+        if link_override.is_some() || !self.media_policy.is_trusted() {
             let policy = self.media_policy.clone();
-            view = view.link(move |link, _cx| policy.allows_link(&link.url).then(|| link.clone()));
+            view = view
+                .link(move |link, cx| resolve_link_with(&policy, link_override.as_ref(), link, cx));
         }
 
-        if let Some(image_override) = self.image_override.clone() {
-            view = view.image_source(move |uri| image_override(uri));
-        } else if !self.media_policy.is_trusted() {
+        let image_override = self.image_override.clone();
+        if image_override.is_some() || !self.media_policy.is_trusted() {
             let policy = self.media_policy.clone();
-            view = view.image_source(move |uri| policy.image_source(uri));
+            view = view
+                .image_source(move |uri| resolve_image_with(&policy, image_override.as_ref(), uri));
         }
 
         if let Some(link_click) = self.link_click_override.clone() {
@@ -546,6 +547,53 @@ impl MarkdownView {
         view
     }
 
+    /// Resolve a link through this view's override and media policy.
+    ///
+    /// This is the same composition `configure_text_view` installs on
+    /// `TextView::link`.
+    #[cfg(test)]
+    fn resolve_link(&self, link: &Link, cx: &App) -> Option<Link> {
+        resolve_link_with(&self.media_policy, self.link_override.as_ref(), link, cx)
+    }
+
+    /// Resolve an image URI through this view's override and media policy.
+    ///
+    /// This is the same composition `configure_text_view` installs on
+    /// `TextView::image_source`. Note that when no override is set and the
+    /// policy is trusted, `configure_text_view` leaves GPUI's default image
+    /// loader in place; this helper reports the equivalent direct URI source.
+    #[cfg(test)]
+    fn resolve_image(&self, uri: &SharedUri) -> ImageSource {
+        resolve_image_with(&self.media_policy, self.image_override.as_ref(), uri)
+    }
+
+    /// Keyed-state identity for this view: the view ID, backend and every
+    /// `MordantOptions` parser field. Changing any parser setting reinitializes
+    /// the state; changing only source, extensions or media policy keeps it.
+    fn keyed_state_id(&self) -> ElementId {
+        let backend = match &self.backend {
+            MarkdownBackend::Native => "native",
+            MarkdownBackend::Mordant => "mordant",
+            _ => "other",
+        };
+        let options = &self.options;
+        let config = format!(
+            "markdown-view-state:{backend}:gfm={}:frontmatter={}:footnotes={}:math={}:raw_html={}:emoji={}:definition_lists={}:fenced_divs={}:link_attributes={}:auto_heading_ids={}:linkify={}",
+            options.gfm,
+            options.frontmatter,
+            options.footnotes,
+            options.math,
+            options.raw_html,
+            options.emoji,
+            options.definition_lists,
+            options.fenced_divs,
+            options.link_attributes,
+            options.auto_heading_ids,
+            options.linkify,
+        );
+        ElementId::from((self.id.clone(), config))
+    }
+
     /// The `TextViewStyle` this view will use for `theme`.
     pub fn resolved_style(&self, theme: &Theme) -> TextViewStyle {
         self.style
@@ -556,7 +604,7 @@ impl MarkdownView {
 
 impl RenderOnce for MarkdownView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let key = ElementId::from((self.id.clone(), "markdown-view-state"));
+        let key = self.keyed_state_id();
         let source = self.source.clone();
         let backend = self.backend.clone();
         let options = self.options.clone();
@@ -603,7 +651,7 @@ pub fn palette_for_theme(theme: &Theme) -> MarkdownPalette {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{Context, ParentElement as _, Render, Styled as _, TestAppContext, div, px};
 
     #[test]
     fn media_policy_blocks_unsafe_links_and_images_by_default() {
@@ -680,5 +728,276 @@ mod tests {
             assert_eq!(text.source(), "# Title\n\nCost $5 and $10.");
             assert!(text.as_str().contains("Cost $5 and $10."));
         });
+    }
+
+    #[gpui_kit::test]
+    fn link_override_composes_with_media_policy(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        cx.update(|cx| {
+            let blocked = Link::new("javascript:alert(1)");
+
+            // Filtered override + blocked result is rejected.
+            let view =
+                MarkdownView::new("override-link-blocked", "").link(|link, _| Some(link.clone()));
+            assert!(view.resolve_link(&blocked, cx).is_none());
+
+            // An override returning None stays None even for an allowed URL.
+            let view = MarkdownView::new("override-link-none", "").link(|_, _| None);
+            assert!(
+                view.resolve_link(&Link::new("https://example.com"), cx)
+                    .is_none()
+            );
+
+            // Filtered override + allowed URL passes, including rewrites.
+            let view = MarkdownView::new("override-link-allowed", "")
+                .link(|link, _| Some(link.clone().url("https://example.com/resolved")));
+            let resolved = view
+                .resolve_link(&Link::new("docs/guide.md"), cx)
+                .expect("allowed rewritten URL passes");
+            assert_eq!(resolved.url.as_ref(), "https://example.com/resolved");
+
+            // An override returning a blocked destination is filtered.
+            let view = MarkdownView::new("override-link-blocked-result", "")
+                .link(|_, _| Some(Link::new("file:///secret.txt")));
+            assert!(
+                view.resolve_link(&Link::new("https://example.com"), cx)
+                    .is_none()
+            );
+
+            // An override rewriting a blocked source to an allowed destination
+            // passes: policy checks the returned link.
+            let view = MarkdownView::new("override-link-rewrite", "").link(|link, _| {
+                Some(
+                    link.clone()
+                        .url(format!("https://example.com/{}", link.url)),
+                )
+            });
+            assert!(view.resolve_link(&Link::new("docs/guide.md"), cx).is_some());
+
+            // trusted_document(true) and MediaPolicy::trusted() let the
+            // filtered override through unfiltered.
+            for view in [
+                MarkdownView::new("override-link-trusted", "")
+                    .trusted_document(true)
+                    .link(|link, _| Some(link.clone())),
+                MarkdownView::new("override-link-trusted-policy", "")
+                    .media_policy(MediaPolicy::trusted())
+                    .link(|link, _| Some(link.clone())),
+            ] {
+                assert!(view.resolve_link(&blocked, cx).is_some());
+            }
+
+            // Unfiltered override bypasses policy.
+            let view = MarkdownView::new("override-link-unfiltered", "")
+                .link_unfiltered(|link, _| Some(link.clone()));
+            assert!(view.resolve_link(&blocked, cx).is_some());
+
+            // Default resolution matches the shared pure policy.
+            let default_view = MarkdownView::new("default-link", "");
+            let pure = MediaPolicy::default();
+            for url in [
+                "https://example.com",
+                "http://example.com/a",
+                "mailto:user@example.com",
+                "#section",
+                "javascript:alert(1)",
+                "data:text/html,hi",
+                "file:///secret.txt",
+                "docs/guide.md",
+            ] {
+                assert_eq!(
+                    default_view.resolve_link(&Link::new(url), cx).is_some(),
+                    pure.allows_link(url),
+                    "link policy mismatch for {url:?}"
+                );
+            }
+            assert_eq!(
+                default_view
+                    .clone()
+                    .trusted_document(true)
+                    .resolve_link(&blocked, cx)
+                    .is_some(),
+                true
+            );
+            assert_eq!(
+                default_view
+                    .media_policy(MediaPolicy::trusted())
+                    .resolve_link(&blocked, cx)
+                    .is_some(),
+                !pure.allows_link("javascript:alert(1)")
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn image_override_composes_with_media_policy(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        let blocked = SharedUri::from("data:image/png;base64,AAAA");
+        let allowed = SharedUri::from("https://example.com/a.png");
+        let resolved =
+            |uri: &SharedUri| ImageSource::Resource(gpui_kit::Resource::Uri(uri.clone()));
+
+        // Filtered override: blocked URI yields a no-load custom source,
+        // allowed URI passes the override result.
+        let view = MarkdownView::new("override-image", "").image_source(resolved);
+        assert!(matches!(
+            view.resolve_image(&blocked),
+            ImageSource::Custom(_)
+        ));
+        assert!(matches!(
+            view.resolve_image(&allowed),
+            ImageSource::Resource(gpui_kit::Resource::Uri(uri)) if uri == allowed
+        ));
+
+        // trusted_document(true) lets the filtered override through.
+        let view = MarkdownView::new("override-image-trusted", "")
+            .trusted_document(true)
+            .image_source(resolved);
+        assert!(matches!(
+            view.resolve_image(&blocked),
+            ImageSource::Resource(gpui_kit::Resource::Uri(uri)) if uri == blocked
+        ));
+
+        // trusted MediaPolicy behaves the same way.
+        let view = MarkdownView::new("override-image-trusted-policy", "")
+            .media_policy(MediaPolicy::trusted())
+            .image_source(resolved);
+        assert!(matches!(
+            view.resolve_image(&blocked),
+            ImageSource::Resource(gpui_kit::Resource::Uri(uri)) if uri == blocked
+        ));
+
+        // Explicit unfiltered override bypasses policy.
+        let view =
+            MarkdownView::new("override-image-unfiltered", "").image_source_unfiltered(resolved);
+        assert!(matches!(
+            view.resolve_image(&blocked),
+            ImageSource::Resource(gpui_kit::Resource::Uri(uri)) if uri == blocked
+        ));
+
+        // Default image policy matches the shared pure policy.
+        let default_view = MarkdownView::new("default-image", "");
+        let pure = MediaPolicy::default();
+        for url in [
+            "https://example.com/a.png",
+            "http://example.com/a.png",
+            "data:image/png;base64,AAAA",
+            "file:///secret.png",
+            "relative/image.png",
+            "javascript:alert(1)",
+        ] {
+            let uri = SharedUri::from(url);
+            assert_eq!(
+                !matches!(default_view.resolve_image(&uri), ImageSource::Custom(_)),
+                pure.allows_image(url),
+                "image policy mismatch for {url:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn keyed_state_id_depends_on_id_backend_and_parser_options_not_source() {
+        let base = MarkdownView::new("stable", "one");
+        let same_config_new_source = MarkdownView::new("stable", "two");
+        assert_eq!(
+            base.keyed_state_id(),
+            same_config_new_source.keyed_state_id()
+        );
+
+        let changed_id = MarkdownView::new("other", "one");
+        assert_ne!(base.keyed_state_id(), changed_id.keyed_state_id());
+
+        let core_only = MarkdownView::new("stable", "one").options(MordantOptions::core_only());
+        assert_ne!(base.keyed_state_id(), core_only.keyed_state_id());
+
+        let native = MarkdownView::new("stable", "one").backend(MarkdownBackend::Native);
+        assert_ne!(base.keyed_state_id(), native.keyed_state_id());
+
+        let no_math = MarkdownView::new("stable", "one").math(false);
+        assert_ne!(base.keyed_state_id(), no_math.keyed_state_id());
+
+        // Media policy and other non-parser state are intentionally not part
+        // of the parser identity; they update the existing state in place.
+        let trusted = MarkdownView::new("stable", "one").trusted_document(true);
+        assert_eq!(base.keyed_state_id(), trusted.keyed_state_id());
+    }
+
+    struct KeyedStateRoot {
+        source: SharedString,
+        options: MordantOptions,
+    }
+
+    impl Render for KeyedStateRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(600.)).child(
+                MarkdownView::new("keyed-stable-view", self.source.clone())
+                    .options(self.options.clone()),
+            )
+        }
+    }
+
+    fn current_text(cx: &mut gpui_kit::VisualTestContext) -> String {
+        cx.update(|window, _| {
+            gpui_base::test_support::texts(window)
+                .into_iter()
+                .map(|text| text.text().to_string())
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+    }
+
+    #[gpui_kit::test]
+    fn keyed_state_reinitializes_when_parser_options_change(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(gpui_kit::component::theme::Theme::default());
+        });
+        let table = "# Title\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n";
+        let (root, cx) = cx.add_window_view(|_, _| KeyedStateRoot {
+            source: table.into(),
+            options: MordantOptions::default(),
+        });
+
+        let gfm_text = current_text(cx);
+        assert!(
+            gfm_text.contains('a') && gfm_text.contains('1'),
+            "GFM table renders its cells: {gfm_text:?}"
+        );
+        assert!(
+            !gfm_text.contains("| a | b |"),
+            "GFM table should not paint raw pipe syntax: {gfm_text:?}"
+        );
+
+        // Change only parser options on the same stable view ID.
+        let before = current_text(cx).len();
+        root.update(cx, |root, cx| {
+            root.options = MordantOptions::core_only();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let core_text = current_text(cx)[before..].to_string();
+        assert!(
+            core_text.contains("| a | b |"),
+            "changed options reinitialize keyed state and paint literal table syntax: {core_text:?}"
+        );
+
+        // Same parser options, new source: state is retained and updates.
+        let before = current_text(cx).len();
+        root.update(cx, |root, cx| {
+            root.source = "Updated body".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let updated_text = current_text(cx)[before..].to_string();
+        assert!(
+            updated_text.contains("Updated body"),
+            "source update with unchanged config should render: {updated_text:?}"
+        );
+        assert!(
+            !updated_text.contains("| a | b |"),
+            "stale table text after source update: {updated_text:?}"
+        );
     }
 }

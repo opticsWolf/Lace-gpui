@@ -18,7 +18,8 @@ use std::sync::Arc;
 use gpui_base::text::{MarkdownBackend, MordantOptions, TextViewState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    AnyElement, App, AppContext as _, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
 
@@ -84,14 +85,40 @@ impl NativeSegment {
         &self.plain_text
     }
 
+    /// The accessible label or plain-text fallback this segment exposes.
     pub fn accessible_label(&self) -> &str {
         self.accessibility_label
             .as_deref()
             .unwrap_or(self.plain_text.as_str())
     }
 
-    pub fn render(&self, window: &mut Window, cx: &mut App) -> AnyElement {
-        (self.renderer)(window, cx)
+    /// Render the segment with its accessible label applied to the GPUI
+    /// element/accessibility tree.
+    ///
+    /// The renderer's element is wrapped in a layout-transparent block
+    /// container carrying the `Group` role and [`Self::accessible_label`] as
+    /// its accessible label, so screen readers announce the stored label (or
+    /// the plain-text fallback) without changing the segment's visual layout.
+    pub fn render(&self, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+        let id = ElementId::from((
+            ElementId::from(self.kind.clone()),
+            self.accessible_label().to_owned(),
+        ));
+        self.render_with_id(id, window, cx)
+    }
+
+    fn render_with_id(
+        &self,
+        id: ElementId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement + use<> {
+        let label: SharedString = self.accessible_label().to_owned().into();
+        div()
+            .id(id)
+            .role(Role::Group)
+            .aria_label(label)
+            .child((self.renderer)(window, cx))
     }
 
     /// Native thinking block card.
@@ -436,6 +463,7 @@ impl ChatMarkdown {
                     children.push(
                         NativeSegmentElement {
                             segment: segment.clone(),
+                            id: ElementId::from(("chat-native-segment", index)),
                         }
                         .into_any_element(),
                     );
@@ -461,11 +489,12 @@ impl Default for ChatMarkdown {
 #[derive(IntoElement)]
 struct NativeSegmentElement {
     segment: NativeSegment,
+    id: ElementId,
 }
 
 impl RenderOnce for NativeSegmentElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.segment.render(window, cx)
+        self.segment.render_with_id(self.id, window, cx)
     }
 }
 
@@ -593,7 +622,7 @@ fn chat_code_style(cx: &mut App) -> gpui_base::text::TextViewStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{Element as _, TestAppContext};
 
     #[test]
     fn native_segment_constructors_expose_metadata() {
@@ -618,6 +647,88 @@ mod tests {
         let chip = NativeSegment::status_chip("Done", StatusTone::Success);
         assert_eq!(chip.kind(), "status_chip");
         assert_eq!(chip.plain_text(), "Done");
+    }
+
+    #[gpui_kit::test]
+    fn native_segment_render_applies_accessible_label_and_role(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(gpui_kit::component::theme::Theme::default());
+        });
+        struct Probe;
+        impl gpui_kit::Render for Probe {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Probe);
+
+        cx.update(|window, cx| {
+            let segments = [
+                (NativeSegment::thinking("step by step"), "Thinking"),
+                (
+                    NativeSegment::tool_call("search", "query=rust"),
+                    "Tool call \u{00b7} search",
+                ),
+                (
+                    NativeSegment::diff("src/lib.rs", "+added\n-removed\n"),
+                    "Diff \u{00b7} src/lib.rs",
+                ),
+                (
+                    NativeSegment::attachment("report.pdf", "12 KB"),
+                    "report.pdf",
+                ),
+                (
+                    NativeSegment::status_chip("Done", StatusTone::Success),
+                    "Done",
+                ),
+                (
+                    NativeSegment::new("custom", "plain fallback", |_, _| div()),
+                    "plain fallback",
+                ),
+                (
+                    NativeSegment::new("custom", "plain fallback", |_, _| div())
+                        .accessibility_label("Custom label"),
+                    "Custom label",
+                ),
+            ];
+
+            for (segment, expected) in segments {
+                let element = segment.render(window, cx).into_element();
+                assert_eq!(
+                    element.a11y_role(),
+                    Some(Role::Group),
+                    "kind {} should expose Group role",
+                    segment.kind()
+                );
+                let mut node = gpui_kit::accesskit::Node::new(Role::Group);
+                element.write_a11y_info(&mut node);
+                assert_eq!(
+                    node.label(),
+                    Some(expected),
+                    "kind {} should expose accessible label",
+                    segment.kind()
+                );
+            }
+
+            // Chat composition path uses the indexed wrapper and applies the
+            // same label/role.
+            let segment = NativeSegment::status_chip("Ready", StatusTone::Info);
+            let element = NativeSegmentElement {
+                segment: segment.clone(),
+                id: ElementId::from(("chat-native-segment", 7usize)),
+            }
+            .render(window, cx)
+            .into_element();
+            assert_eq!(element.a11y_role(), Some(Role::Group));
+            let mut node = gpui_kit::accesskit::Node::new(Role::Group);
+            element.write_a11y_info(&mut node);
+            assert_eq!(node.label(), Some("Ready"));
+        });
     }
 
     #[test]

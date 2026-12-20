@@ -113,10 +113,12 @@ pub mod restore;
 #[cfg(all(feature = "gpui-kit", feature = "mordant"))]
 pub mod syntax;
 
-/// Native GPUI Markdown surface on the Mordant backend (Phase 3):
+/// Native GPUI Markdown surface on the Mordant backend (feature `mordant`):
 /// `MarkdownView`, `ChatMarkdown`, shared code styling, frontmatter cards and
-/// native MathML layout.
-#[cfg(all(feature = "gpui-kit", feature = "mordant"))]
+/// native MathML layout. Also enabled by the headless `mordant-export` and
+/// `mordant-harness` features for pure `lace-markdown` export/harness
+/// re-exports without requiring a GPUI backend.
+#[cfg(any(feature = "mordant", feature = "mordant-export", feature = "mordant-harness"))]
 pub mod markdown;
 
 #[cfg(feature = "gpui-kit")]
