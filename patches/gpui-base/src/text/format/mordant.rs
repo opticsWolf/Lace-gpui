@@ -21,6 +21,7 @@ use mordant::{
     footnote, math, meta,
     parser::{self, GfmOptions, LinkifyOptions, Parser, ParserExtension as _},
     text::{BasicReader, Lines},
+    util::tab_width,
 };
 
 use crate::text::{
@@ -90,11 +91,16 @@ fn parse_inner(
     options: &MordantOptions,
     offset: usize,
 ) -> Result<(ParsedDocument, LinkDefinitions), String> {
-    let frontmatter = if options.frontmatter {
+    // Frontmatter only ever opens at absolute document offset zero. A suffix
+    // append reparses a local slice that may begin with a thematic break (or
+    // ordinary text) which looks like `---`; it must never synthesize
+    // frontmatter or register the meta extension for that local line.
+    let frontmatter = if options.frontmatter && offset == 0 {
         scan_frontmatter(source)
     } else {
         FrontmatterScan::default()
     };
+    let frontmatter_block_present = frontmatter.block.is_some();
     let parser = build_parser(options, frontmatter.block.is_some());
     let mut reader = BasicReader::new(source);
     let (arena, document_ref) = parser.parse(&mut reader);
@@ -185,6 +191,7 @@ fn parse_inner(
         footnotes: has_footnotes.then(|| Arc::new(targets)),
         link_definitions: !converter.link_refs.is_empty(),
         frontmatter_open: frontmatter.open,
+        frontmatter_block: frontmatter_block_present,
         whole_parse: false,
     };
     Ok((document, converter.link_refs))
@@ -774,12 +781,18 @@ impl<'a> Converter<'a> {
                 let paragraph = self.convert_inline_children(&children);
                 let end = match heading.heading_kind() {
                     HeadingKind::Setext => {
-                        let line = self.line_at(raw_start);
-                        if line.end < source.len() {
-                            self.line_content_end(line.end)
-                        } else {
-                            self.paragraph_end_local(node_ref, &children, start)
-                        }
+                        let last_content_line = match self.arena[node_ref].type_data() {
+                            TypeData::Block(block) => {
+                                block.source().last().map(|seg| self.line_at(seg.start()).index)
+                            }
+                            _ => None,
+                        };
+                        last_content_line
+                            .and_then(|ix| self.line_index.lines.get(ix + 1))
+                            .map(|line| line.content_end)
+                            .unwrap_or_else(|| {
+                                self.paragraph_end_local(node_ref, &children, start)
+                            })
                     }
                     _ => self.line_content_end(raw_start),
                 };
@@ -797,7 +810,8 @@ impl<'a> Converter<'a> {
                 })
             }
             KindData::CodeBlock(code_block) => {
-                let span_range = self.code_block_range(raw_start, code_block);
+                let (span_range, fence_closed) =
+                    self.code_block_range(node_ref, raw_start, code_block);
                 let span = self.abs_span(span_range.clone());
                 let info = code_block.info_str(source).unwrap_or("");
                 let lang = code_block.language_str(source).unwrap_or("");
@@ -817,6 +831,7 @@ impl<'a> Converter<'a> {
                 let segments = self.code_segments(code_block.value());
                 let code_block = CodeBlock::new(code.into(), lang_opt, Some(span))
                     .with_meta(meta)
+                    .with_fence_closed(fence_closed)
                     .source_segments(segments);
                 Some(BlockNode::CodeBlock(code_block))
             }
@@ -1042,12 +1057,16 @@ impl<'a> Converter<'a> {
         let mut rows: Vec<Vec<Paragraph>> = Vec::new();
         let mut aligns: Vec<ColumnumnAlign> = Vec::new();
         let mut last_row_start = self.local_node_pos(node_ref).unwrap_or(start);
+        let mut has_body = false;
         let table_children = self.children(node_ref);
         for child in table_children {
             let kind_name = self.arena[child].kind_data().kind_name();
             if kind_name == "TableRow" {
                 self.push_table_row(child, &mut rows, &mut aligns, &mut last_row_start);
             } else if kind_name == "TableHeader" || kind_name == "TableBody" {
+                if kind_name == "TableBody" {
+                    has_body = true;
+                }
                 for row in self.children(child) {
                     self.push_table_row(row, &mut rows, &mut aligns, &mut last_row_start);
                 }
@@ -1063,7 +1082,19 @@ impl<'a> Converter<'a> {
         for row in &mut rows {
             row.truncate(columns);
         }
-        let end = self.line_content_end(last_row_start).max(start);
+        let end = if has_body {
+            self.line_content_end(last_row_start).max(start)
+        } else {
+            // A GFM table with only a header row still has its delimiter row
+            // in the source, immediately after the header line.
+            let header_line = self.line_at(last_row_start);
+            self.line_index
+                .lines
+                .get(header_line.index + 1)
+                .map(|line| line.content_end)
+                .unwrap_or_else(|| self.line_content_end(last_row_start))
+                .max(start)
+        };
         let span = self.abs_span(start..end);
         let mut table = Table::new(rows, aligns);
         table.span = Some(span);
@@ -1206,7 +1237,12 @@ impl<'a> Converter<'a> {
             .min(self.source.len())
     }
 
-    fn code_block_range(&self, raw_start: usize, code_block: &ast::CodeBlock) -> Range<usize> {
+    fn code_block_range(
+        &self,
+        node_ref: NodeRef,
+        raw_start: usize,
+        code_block: &ast::CodeBlock,
+    ) -> (Range<usize>, Option<bool>) {
         let start = self.line_start(raw_start);
         match code_block.code_block_kind() {
             CodeBlockKind::Indented => {
@@ -1216,8 +1252,10 @@ impl<'a> Converter<'a> {
                     _ => None,
                 }
                 .unwrap_or_else(|| self.line_content_end(raw_start));
-                let end = end.max(self.line_content_end(raw_start)).min(self.source.len());
-                start..end
+                let end = end
+                    .max(self.line_content_end(raw_start))
+                    .min(self.source.len());
+                (start..end, None)
             }
             _ => {
                 let opening_line = self.line_at(raw_start);
@@ -1226,34 +1264,189 @@ impl<'a> Converter<'a> {
                     .next()
                     .filter(|byte| matches!(byte, b'`' | b'~'));
                 let Some(fence_char) = fence_char else {
-                    return start..self.line_content_end(raw_start);
+                    return (start..self.line_content_end(raw_start), None);
                 };
                 let run_len = self.source[raw_start..]
                     .bytes()
                     .take_while(|&byte| byte == fence_char)
                     .count();
-                let prefix_len = raw_start.saturating_sub(opening_line.start);
                 let last_value_line = match code_block.value() {
-                    Lines::Segments(segments) => segments
-                        .last()
-                        .map(|line| self.line_at(line.start()).index),
+                    Lines::Segments(segments) => {
+                        segments.last().map(|line| self.line_at(line.start()).index)
+                    }
                     _ => None,
-                };
-                let first_closing_line = last_value_line
+                }
+                .filter(|&ix| ix > opening_line.index);
+                let candidate_ix = last_value_line
                     .map(|ix| ix + 1)
                     .unwrap_or(opening_line.index + 1);
-                let mut ix = first_closing_line;
-                while ix < self.line_index.lines.len() {
-                    let line = self.line_index.lines[ix];
-                    let text = &self.source[line.start..line.content_end];
-                    if is_closing_fence_line(text, prefix_len, fence_char as char, run_len) {
-                        return start..line.content_end;
-                    }
-                    ix += 1;
+                if let Some(close_line) = self.line_index.lines.get(candidate_ix).copied()
+                    && close_line.start < self.source.len()
+                    && self.line_is_closing_fence(node_ref, close_line, fence_char, run_len)
+                {
+                    return (start..close_line.content_end, Some(true));
                 }
-                start..self.source.len()
+                let end = last_value_line
+                    .and_then(|ix| self.line_index.lines.get(ix))
+                    .map(|line| line.end.max(line.content_end))
+                    .unwrap_or(opening_line.content_end)
+                    .max(opening_line.content_end)
+                    .min(self.source.len());
+                (start..end, Some(false))
             }
         }
+    }
+
+    fn ancestor_containers(&self, node_ref: NodeRef) -> Vec<NodeRef> {
+        let mut chain = Vec::new();
+        let mut current = self.arena[node_ref].parent();
+        while let Some(parent) = current {
+            if matches!(self.arena[parent].kind_data(), KindData::Document(_)) {
+                break;
+            }
+            chain.push(parent);
+            current = self.arena[parent].parent();
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// Strip the container prefixes (`>` markers and list item indentation)
+    /// that enclose `node_ref` from the start of a physical line.
+    fn strip_ancestor_prefixes(
+        &self,
+        node_ref: NodeRef,
+        bytes: &[u8],
+        mut cursor: LineCursor,
+    ) -> Option<LineCursor> {
+        for ancestor in self.ancestor_containers(node_ref) {
+            match self.arena[ancestor].kind_data() {
+                KindData::Blockquote(_) => {
+                    cursor = strip_blockquote_prefix(bytes, cursor)?;
+                }
+                KindData::ListItem(_) => {
+                    let offset = self.list_item_offset(ancestor)?;
+                    cursor = consume_indent_columns(bytes, cursor, offset)?;
+                }
+                _ => {}
+            }
+        }
+        Some(cursor)
+    }
+
+    /// The continuation indentation width of a list item, computed from its
+    /// marker line the same way the parser computes it.
+    fn list_item_offset(&self, item_ref: NodeRef) -> Option<usize> {
+        let item_pos = self.local_node_pos(item_ref)?;
+        let line = self.line_at(item_pos);
+        if item_pos < line.start || item_pos >= line.content_end {
+            return None;
+        }
+        let bytes = &self.source.as_bytes()[line.start..line.content_end];
+        let cursor = self.strip_ancestor_prefixes(item_ref, bytes, LineCursor::new())?;
+        let marker_index = item_pos - line.start;
+        if marker_index < cursor.byte {
+            return None;
+        }
+        let outer_column = cursor.col;
+        let mut marker_cursor = cursor;
+        while marker_cursor.byte < marker_index {
+            if marker_cursor.pad > 0 {
+                marker_cursor.pad -= 1;
+                marker_cursor.col += 1;
+                continue;
+            }
+            match bytes.get(marker_cursor.byte).copied() {
+                Some(b' ') => {
+                    marker_cursor.byte += 1;
+                    marker_cursor.col += 1;
+                }
+                Some(b'\t') => {
+                    marker_cursor.byte += 1;
+                    marker_cursor.col += tab_width(marker_cursor.col);
+                }
+                _ => return None,
+            }
+        }
+        let marker_column = marker_cursor.col + marker_cursor.pad;
+        let leading_width = marker_column.saturating_sub(outer_column);
+        let marker = *bytes.get(marker_index)?;
+        let marker_len = match marker {
+            b'-' | b'+' | b'*' => 1,
+            b'0'..=b'9' => {
+                let mut digits = 0;
+                while digits < 9
+                    && bytes
+                        .get(marker_index + digits)
+                        .is_some_and(|byte| byte.is_ascii_digit())
+                {
+                    digits += 1;
+                }
+                if matches!(bytes.get(marker_index + digits), Some(b'.' | b')')) {
+                    digits + 1
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+        let after_marker = marker_index + marker_len;
+        let mut column = marker_column + marker_len;
+        let mut following_width = 0;
+        let mut i = after_marker;
+        while let Some(&byte) = bytes.get(i) {
+            match byte {
+                b' ' => {
+                    following_width += 1;
+                    column += 1;
+                    i += 1;
+                }
+                b'\t' => {
+                    let width = tab_width(column);
+                    following_width += width;
+                    column += width;
+                    i += 1;
+                }
+                _ => break,
+            }
+        }
+        let content_is_blank = i >= bytes.len();
+        let item_offset = if content_is_blank || following_width == 0 || following_width > 4 {
+            1
+        } else {
+            following_width
+        };
+        Some(leading_width + marker_len + item_offset)
+    }
+
+    fn line_is_closing_fence(
+        &self,
+        node_ref: NodeRef,
+        line: Line,
+        fence_char: u8,
+        run_len: usize,
+    ) -> bool {
+        let bytes = &self.source.as_bytes()[line.start..line.content_end];
+        let Some(cursor) = self.strip_ancestor_prefixes(node_ref, bytes, LineCursor::new()) else {
+            return false;
+        };
+        let (indent_width, cursor) = cursor_indent_width(bytes, cursor, None);
+        if indent_width >= 4 {
+            return false;
+        }
+        if bytes.get(cursor.byte) != Some(&fence_char) {
+            return false;
+        }
+        let mut run = 0;
+        while bytes.get(cursor.byte + run) == Some(&fence_char) {
+            run += 1;
+        }
+        if run < run_len {
+            return false;
+        }
+        bytes[cursor.byte + run..]
+            .iter()
+            .all(|&byte| matches!(byte, b' ' | b'\t'))
     }
 
     fn code_segments(&self, lines: &Lines) -> Vec<SourceSegment> {
@@ -1705,21 +1898,125 @@ fn trim_trailing_line_ending(source: &str, range: Range<usize>) -> Range<usize> 
     range.start..end
 }
 
-fn is_closing_fence_line(text: &str, prefix_len: usize, fence: char, run_len: usize) -> bool {
-    let bytes = text.as_bytes();
-    let mut i = prefix_len.min(bytes.len());
-    while i < bytes.len() && bytes[i] == b' ' {
-        i += 1;
+/// A cursor over one physical line's content, tracking both the byte index
+/// and the visual column used by tab-aware Markdown container rules.
+#[derive(Clone, Copy)]
+struct LineCursor {
+    byte: usize,
+    col: usize,
+    /// Virtual spaces left over from consuming part of a tab.
+    pad: usize,
+}
+
+impl LineCursor {
+    fn new() -> Self {
+        Self {
+            byte: 0,
+            col: 0,
+            pad: 0,
+        }
     }
-    let mut run = 0;
-    while i + run < bytes.len() && bytes[i + run] == fence as u8 {
-        run += 1;
+}
+
+/// Consume leading whitespace and return its width; when `limit` is set,
+/// stop once the width reaches it (matching the parser's `indent_width_n`).
+fn cursor_indent_width(
+    bytes: &[u8],
+    mut cursor: LineCursor,
+    limit: Option<usize>,
+) -> (usize, LineCursor) {
+    let mut width = 0;
+    loop {
+        if limit.is_some_and(|limit| width >= limit) {
+            break;
+        }
+        if cursor.pad > 0 {
+            cursor.pad -= 1;
+            cursor.col += 1;
+            width += 1;
+            continue;
+        }
+        match bytes.get(cursor.byte).copied() {
+            Some(b' ') => {
+                cursor.byte += 1;
+                cursor.col += 1;
+                width += 1;
+            }
+            Some(b'\t') => {
+                let tab = tab_width(cursor.col);
+                cursor.byte += 1;
+                cursor.col += tab;
+                width += tab;
+            }
+            _ => break,
+        }
     }
-    if run < run_len {
-        return false;
+    (width, cursor)
+}
+
+fn strip_blockquote_prefix(bytes: &[u8], cursor: LineCursor) -> Option<LineCursor> {
+    let (width, mut cursor) = cursor_indent_width(bytes, cursor, Some(4));
+    if width > 3 || bytes.get(cursor.byte) != Some(&b'>') {
+        return None;
     }
-    let rest = &text[i + run..];
-    rest.trim_matches([' ', '\t', '\r', '\n']).is_empty()
+    cursor.byte += 1;
+    cursor.col += 1;
+    match bytes.get(cursor.byte).copied() {
+        Some(b' ') => {
+            cursor.byte += 1;
+            cursor.col += 1;
+        }
+        Some(b'\t') => {
+            let tab = tab_width(cursor.col);
+            cursor.byte += 1;
+            cursor.col += 1;
+            cursor.pad = tab.saturating_sub(1);
+        }
+        _ => {}
+    }
+    Some(cursor)
+}
+
+/// Consume exactly `target` columns of indentation. A tab that overshoots
+/// leaves virtual padding for the inner block, like the parser's
+/// `indent_position_padding`.
+fn consume_indent_columns(
+    bytes: &[u8],
+    mut cursor: LineCursor,
+    target: usize,
+) -> Option<LineCursor> {
+    let mut width = 0;
+    while width < target {
+        if cursor.pad > 0 {
+            let take = (target - width).min(cursor.pad);
+            cursor.pad -= take;
+            cursor.col += take;
+            width += take;
+            continue;
+        }
+        match bytes.get(cursor.byte).copied() {
+            Some(b' ') => {
+                cursor.byte += 1;
+                cursor.col += 1;
+                width += 1;
+            }
+            Some(b'\t') => {
+                let tab = tab_width(cursor.col);
+                cursor.byte += 1;
+                if width + tab <= target {
+                    cursor.col += tab;
+                    width += tab;
+                } else {
+                    let consumed = target - width;
+                    cursor.col += consumed;
+                    cursor.pad = tab - consumed;
+                    width = target;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(cursor)
 }
 
 impl<'a> Converter<'a> {

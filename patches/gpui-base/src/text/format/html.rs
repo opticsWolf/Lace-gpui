@@ -119,6 +119,7 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
         footnotes: None,
         link_definitions: false,
         frontmatter_open: false,
+        frontmatter_block: false,
         whole_parse: false,
         blocks: Arc::new(vec![node]),
     })
@@ -1431,6 +1432,7 @@ mod tests {
                 footnotes: None,
                 link_definitions: false,
                 frontmatter_open: false,
+                frontmatter_block: false,
                 whole_parse: false,
                 blocks: Arc::new(vec![BlockNode::Paragraph(Paragraph {
                     span: None,
@@ -1456,6 +1458,7 @@ mod tests {
                 footnotes: None,
                 link_definitions: false,
                 frontmatter_open: false,
+                frontmatter_block: false,
                 whole_parse: false,
                 blocks: Arc::new(vec![BlockNode::Paragraph(Paragraph {
                     span: None,
