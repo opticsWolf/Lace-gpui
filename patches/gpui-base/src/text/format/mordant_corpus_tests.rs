@@ -63,44 +63,7 @@ const GFM_0_29_EXTENSIONS: &str = include_str!("fixtures/gfm_0_29_extensions.jso
 /// differences: conversion and visible text succeed, but source segments or
 /// block spans violate the document invariants. They are expected failures
 /// only until the adapter is fixed in a production-code change.
-const KNOWN_COMMONMARK_SPAN_GAPS: &[(usize, &str)] = &[
-    (
-        5,
-        "tab-indented code block in list item: code text starts with padding spaces that have no source segment",
-    ),
-    (
-        6,
-        "tab-indented code block in blockquote: code text starts with padding spaces that have no source segment",
-    ),
-    (
-        7,
-        "tab-indented code block in list item: code text starts with padding spaces that have no source segment",
-    ),
-    (
-        208,
-        "paragraph after a multiline link reference definition starts at the definition line instead of the paragraph line",
-    ),
-    (
-        210,
-        "paragraph after a link reference definition with a title line starts at the definition line",
-    ),
-    (
-        317,
-        "list item range overlaps the following item when a link reference definition sits inside the earlier item",
-    ),
-    (
-        335,
-        "multiline code span with collapsed line endings leaves rendered gaps in source segments",
-    ),
-    (
-        337,
-        "multiline code span with trailing spaces and a collapsed newline leaves a rendered gap in source segments",
-    ),
-    (
-        640,
-        "code span containing a hard-break newline leaves a rendered gap in source segments",
-    ),
-];
+const KNOWN_COMMONMARK_SPAN_GAPS: &[(usize, &str)] = &[];
 
 fn known_gap_cause(example: usize) -> Option<&'static str> {
     KNOWN_COMMONMARK_SPAN_GAPS

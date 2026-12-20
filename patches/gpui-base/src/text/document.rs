@@ -369,7 +369,13 @@ pub(crate) fn tail_requires_whole_parse(document: &ParsedDocument, appended_tail
         return true;
     }
     // Trigger 2: global constructs arrive in the tail.
-    if tail_contains_global_construct(appended_tail) {
+    let line_prefix = document
+        .source
+        .as_ref()
+        .rsplit(['\r', '\n'])
+        .next()
+        .unwrap_or("");
+    if tail_contains_global_construct(appended_tail, line_prefix) {
         return true;
     }
     // Trigger 3: conservative setext/thematic-break/frontmatter guard.
@@ -392,7 +398,7 @@ pub(crate) fn tail_requires_whole_parse(document: &ParsedDocument, appended_tail
 
 /// A cheap conservative scan for constructs that can change how earlier blocks
 /// parse: footnotes, link reference definitions, and reference-style labels.
-fn tail_contains_global_construct(tail: &str) -> bool {
+fn tail_contains_global_construct(tail: &str, line_prefix: &str) -> bool {
     if tail.contains("[^") {
         return true;
     }
@@ -412,7 +418,7 @@ fn tail_contains_global_construct(tail: &str) -> bool {
         }
         line_start = line_end + 1;
     }
-    tail_has_reference_label(tail)
+    tail_has_reference_label(tail, line_prefix)
 }
 
 fn line_has_link_reference_definition(line: &str) -> bool {
@@ -446,8 +452,9 @@ fn line_has_link_reference_definition(line: &str) -> bool {
 }
 
 /// Whether `tail` contains an unescaped `[...]` label that is not immediately
-/// an inline link destination (`(url)`). Backtick code spans are skipped.
-fn tail_has_reference_label(tail: &str) -> bool {
+/// an inline link destination (`(url)`). Backtick code spans and syntactically
+/// recognized GFM task-list markers are skipped.
+fn tail_has_reference_label(tail: &str, line_prefix: &str) -> bool {
     let bytes = tail.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -482,6 +489,10 @@ fn tail_has_reference_label(tail: &str) -> bool {
                 if bytes.get(i + 1) == Some(&b'^') {
                     return true;
                 }
+                if task_list_marker_at(tail, i, line_prefix) {
+                    i += 3;
+                    continue;
+                }
                 let mut j = i + 1;
                 let mut close = None;
                 while j < bytes.len() && !matches!(bytes[j], b'\n' | b'\r') {
@@ -509,6 +520,79 @@ fn tail_has_reference_label(tail: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether `[x]`/`[X]`/`[ ]` at `at` is a GFM task-list item marker: it must
+/// follow a list marker on the same line, and not be a link reference
+/// definition label (`- [x]: /url`).
+fn task_list_marker_at(tail: &str, at: usize, line_prefix: &str) -> bool {
+    let bytes = tail.as_bytes();
+    if bytes.get(at) != Some(&b'[')
+        || at + 3 > bytes.len()
+        || !matches!(bytes[at + 1], b' ' | b'x' | b'X')
+        || bytes[at + 2] != b']'
+        || bytes.get(at + 3) == Some(&b':')
+    {
+        return false;
+    }
+    let before = &tail[..at];
+    if let Some(line_start) = before.rfind(['\r', '\n']).map(|ix| ix + 1) {
+        return line_prefix_is_list_item_marker(&bytes[line_start..at]);
+    }
+    if line_prefix.is_empty() {
+        return line_prefix_is_list_item_marker(&bytes[..at]);
+    }
+    let prefix = line_prefix.as_bytes();
+    let mut combined = Vec::with_capacity(prefix.len() + at);
+    combined.extend_from_slice(prefix);
+    combined.extend_from_slice(&bytes[..at]);
+    line_prefix_is_list_item_marker(&combined)
+}
+
+/// Whether `prefix` (the bytes from a physical line start up to a task marker)
+/// is a sequence of blockquote markers and list-item markers ending in a list
+/// marker followed by whitespace. Container prefixes and same-line nested list
+/// markers are accepted; ordinary prose containing `[x]` is not.
+fn line_prefix_is_list_item_marker(prefix: &[u8]) -> bool {
+    let mut i = 0;
+    let mut last_was_list_marker = false;
+    loop {
+        while i < prefix.len() && matches!(prefix[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i >= prefix.len() {
+            break;
+        }
+        if prefix[i] == b'>' {
+            i += 1;
+            last_was_list_marker = false;
+            continue;
+        }
+        match prefix[i] {
+            b'-' | b'+' | b'*' => i += 1,
+            b'0'..=b'9' => {
+                let mut digits = 0;
+                while i < prefix.len() && digits < 9 && prefix[i].is_ascii_digit() {
+                    i += 1;
+                    digits += 1;
+                }
+                if !matches!(prefix.get(i), Some(b'.' | b')')) {
+                    return false;
+                }
+                i += 1;
+            }
+            _ => return false,
+        }
+        let ws_start = i;
+        while i < prefix.len() && matches!(prefix[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i == ws_start {
+            return false;
+        }
+        last_was_list_marker = true;
+    }
+    last_was_list_marker
 }
 
 fn starts_with_setext_or_delimiter_line(tail: &str) -> bool {
@@ -654,6 +738,58 @@ mod tests {
                 "tail {tail:?} should not force a whole parse"
             );
         }
+    }
+
+    #[test]
+    fn tail_requires_whole_parse_skips_gfm_task_list_markers() {
+        let document = doc_with("plain text");
+        for tail in [
+            "\n- [x] done",
+            "\n- [X] done",
+            "\n- [ ] open",
+            "\n* [x] star",
+            "\n+ [x] plus",
+            "\n1. [ ] ordered",
+            "\n12) [x] ordered paren",
+            "\n  - [x] nested indent",
+            "\n    - [x] deeper nested",
+            "\n> - [x] blockquote list",
+            "\n> > 1. [ ] nested quote list",
+            "\n- - [x] same-line nested marker",
+        ] {
+            assert!(
+                !tail_requires_whole_parse(&document, tail),
+                "task marker tail {tail:?} should keep the fast path"
+            );
+        }
+        // A list marker split from its task marker across an append boundary.
+        assert!(!tail_requires_whole_parse(&doc_with("- "), "[x] done"));
+        assert!(!tail_requires_whole_parse(&doc_with("> - "), "[X] done"));
+        assert!(!tail_requires_whole_parse(&doc_with("1. "), "[ ] todo"));
+
+        // Legitimate reference labels and definition-like list content remain
+        // conservative whole-parse triggers.
+        for tail in [
+            "\nSee [x] in prose.",
+            "\n[x]",
+            "\n[x] standalone",
+            "\n[label]",
+            "\n- text [x]",
+            "\n- [x]: https://example.com",
+            "\n[x]: https://example.com",
+            "\n> [x] quoted prose",
+            "\n- [x] see [ref].",
+            "\n- [x] done\nnext [ref]",
+        ] {
+            assert!(
+                tail_requires_whole_parse(&document, tail),
+                "tail {tail:?} should force a whole parse"
+            );
+        }
+        assert!(tail_requires_whole_parse(
+            &doc_with("prose "),
+            "[x] later"
+        ));
     }
 
     #[test]
