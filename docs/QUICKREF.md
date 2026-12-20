@@ -152,6 +152,256 @@ against the resolved palette and corrected only within `EXPLICIT_MAX_DE`.
 derives from other seeds are rejected and listed with reasons in
 `overrides::UNSUPPORTED`.
 
+## Markdown (Mordant integration)
+
+The native Markdown stack is opt-in: the default parser stays GPUI's existing
+`markdown-rs` (`MarkdownBackend::Native`). `lace-markdown` is pure and
+GPUI-free; `lace-markdown-gpui` adds the GPUI views and renderers. See
+[ARCHITECTURE.md](ARCHITECTURE.md#markdown-stack-mordant-integration) for the
+data and theme flow.
+
+### Enabling features
+
+```toml
+[dependencies]
+# GPUI desktop surface; needs one backend feature (`gpui-fast` recommended).
+lace-gpui = { version = "0.4", features = [
+    "gpui-fast", "mordant", "mordant-tree-sitter", "mordant-diagram",
+] }
+
+# Pure headless services: no GPUI, gpui-kit or backend needed.
+lace-gpui = { version = "0.4", features = ["mordant-export", "mordant-harness"] }
+```
+
+| Feature | Needs GPUI | Adds |
+|---|---|---|
+| `mordant` | yes (`gpui-kit` + backend) | Opt-in Mordant backend, `MarkdownView`/`ChatMarkdown`, shared code/math/frontmatter support, and `src/syntax.rs` highlight-theme derivation; default `markdown-rs` behavior is unchanged |
+| `mordant-syntect` | yes | `mordant` + gpui-component's Syntect fallback highlighter and `lace-markdown/syntect` conversion/import |
+| `mordant-tree-sitter` | yes | `mordant` + gpui-component's preferred Tree-sitter highlighter with the explicit core language set: `rust`, `json`, `toml`, `yaml`, `markdown`, `markdown_inline`, `bash`, `python`, `javascript`, `typescript`, `tsx`, `diff`, `html`, `css` (no all-grammars feature) |
+| `mordant-diagram` | yes | `mordant` + pure `lace-markdown/mermaid` + lazy cached Mermaid SVG cards for closed `mermaid` fences; no diagram parser extension |
+| `mordant-export` | no | `lace-markdown/html-export`: pure HTML export, raw HTML/URL policy, CJK line-break strategies, palette-derived highlight/diagram themes |
+| `mordant-harness` | no | `lace-markdown/harness`: pure outline, lint/fix and chunk helpers |
+
+When both `mordant-tree-sitter` and `mordant-syntect` are enabled,
+Tree-sitter wins and Syntect highlighting is not used. Deferred extensions
+(definition lists, fenced divs, alerts, sub/superscript, emoji, link
+attributes and extra grammars) are not compiled.
+
+### `MarkdownView` builder
+
+`MarkdownView` is a `RenderOnce` builder around `TextView`/`TextViewState`.
+`new`/`mordant` default to `MarkdownBackend::Mordant`, `MordantOptions::default()`
+(core + GFM + frontmatter + footnotes + math; raw HTML literal, linkify off),
+the shared Lace code style and `MediaPolicy::default()`.
+
+```rust
+use gpui_kit::base::text::{MarkdownBackend, MordantOptions, TextViewStyle};
+use gpui_kit::component::theme::ActiveTheme as _;
+use gpui_kit::prelude::*;
+use lace_gpui::markdown::{MarkdownView, MediaPolicy};
+
+let view = MarkdownView::new("doc", source)
+    .backend(MarkdownBackend::Mordant) // or MarkdownBackend::Native
+    .options(MordantOptions::default()) // or MordantOptions::core_only()
+    .gfm(true)
+    .frontmatter(true)
+    .footnotes(true)
+    .math(true)
+    .raw_html(false) // keep raw HTML literal
+    .linkify(false) // bare-URL autolinking opt-in
+    .media_policy(MediaPolicy::default())
+    .trusted_document(false)
+    .compact_frontmatter(false)
+    .style(TextViewStyle::default()) // omit to derive from the active theme
+    .code_block_actions(|block, window, cx| {
+        lace_gpui::markdown::render_code_block_actions(block, window, cx)
+    });
+
+// Reuse a standalone state for streaming, or render it through this builder:
+let state = view.create_state(cx);
+let text_view = view.render_state(&state, cx);
+let style = view.resolved_style(cx.theme());
+```
+
+| Method | Notes |
+|---|---|
+| `MarkdownView::new(id, source)` / `mordant(id, source)` | `RenderOnce` builder; defaults to Mordant and `MordantOptions::default()` |
+| `.backend(MarkdownBackend)` / `.options(MordantOptions)` / `.mordant_options(..)` | Parser backend and options (`MarkdownBackend`/`MordantOptions` re-exported through `gpui_kit::base::text`); backend is fixed when a state is created |
+| `.gfm(bool)` `.frontmatter(bool)` `.footnotes(bool)` `.math(bool)` `.raw_html(bool)` `.linkify(bool)` | Toggle individual `MordantOptions` fields; defaults: first four on, `raw_html` and `linkify` off |
+| `.media_policy(MediaPolicy)` / `.trusted_document(bool)` | Shared link/image policy; `trusted_document(true)` selects `MediaPolicy::trusted()`, `false` resets the default |
+| `.link(f)` / `.image_source(f)` | Overrides whose results are filtered by the view's `MediaPolicy` by default |
+| `.link_unfiltered(f)` / `.image_source_unfiltered(f)` | Explicit full overrides that bypass policy (caller is the trust boundary) |
+| `.style(TextViewStyle)` / `.resolved_style(&Theme)` | Override or inspect the `TextViewStyle`; by default derived from Lace theme tokens |
+| `.compact_frontmatter(bool)` | Compact chat card (first three entries plus hidden count); viewer card is expanded |
+| `.code_block_actions(f)` / `.code_block_highlighter(f)` | Custom per-block actions element or highlighter `Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)>` |
+| `.document_extensions(DocumentExtensionRegistry)` | Replace the native registry for opaque `frontmatter`/`math.*`/`html.*` nodes |
+| `.selectable(bool)` `.selection_format(SelectionFormat)` `.scrollable(bool)` `.max_lines(usize)` | Selection, copy format and layout controls forwarded to `TextView` |
+| `.on_link_click(f)` `.on_task_toggle(f)` `.on_selection_change(f)` `.motion(TextViewMotion)` | Interaction callbacks/policies |
+| `.inline_code_style(..)` `.list_style(..)` `.blockquote_style(..)` | Per-element `StyleRefinement` extras |
+| `.create_state(&mut App) -> Entity<TextViewState>` / `.render_state(&state, &mut App) -> TextView` | Standalone state creation and rendering with this builder's style/extensions/policy |
+
+`MarkdownView`'s keyed state identity includes the view id, backend and every
+`MordantOptions` parser field: changing parser settings reinitializes the
+state, while source updates with the same settings retain it. Style, media
+policy, extension registry and callbacks update the existing state in place.
+
+`MediaPolicy` methods: `trusted()`, `allow_link_scheme(s)`,
+`allow_image_scheme(s)`, `allow_fragments(bool)`, `allow_relative_links(bool)`,
+`allow_relative_images(bool)`, `allows_link(url)`, `allows_image(url)`,
+`is_trusted()`. Defaults allow `http`/`https`/`mailto` and `#fragment` links
+and `http`/`https` images; blocked links render as plain text and blocked
+images produce no image source.
+
+### Chat, segments and streaming
+
+`ChatMarkdown` keeps one `TextViewState` per Markdown segment so streaming
+only reparses the active segment; native segments are rendered outside the
+Markdown parser.
+
+```rust
+use gpui_kit::prelude::*;
+use lace_gpui::markdown::{ChatMarkdown, NativeSegment, StatusTone};
+
+let mut chat = ChatMarkdown::new(); // compact frontmatter + Mordant defaults
+chat.push_delta("# Answer\n\n", cx);
+chat.push_delta("Streaming **Markdown**", cx);
+chat.push_native(NativeSegment::tool_call("search", "query=rust"));
+chat.push_delta("\n\nDone.", cx);
+
+let states = chat.markdown_states(); // Entity<TextViewState> per Markdown segment
+let view = chat.render(cx);         // column AnyElement
+```
+
+| Item | Notes |
+|---|---|
+| `ChatMarkdown::new()` / `with_options(MordantOptions, compact_frontmatter)` | Defaults to Mordant, `MordantOptions::default()` and compact frontmatter |
+| `push_delta(delta, cx)` / `push_markdown(delta, cx)` | Append to the trailing Markdown segment or start one after a native segment |
+| `set_markdown_source(source, cx)` | Replace/prefix-extend the trailing Markdown segment; starts a new segment if the last is native |
+| `push_native(NativeSegment)` | Append a native segment, splitting Markdown segments |
+| `message()` / `segments()` / `source_len()` / `markdown_states()` / `markdown_state(i)` / `render(cx)` | Read the model/state entities or render the column |
+| `ChatMessage` / `ChatSegment` | Pure ordered-segment model with UTF-8 `range_in_message`; `ChatSegment::{Markdown { source, range_in_message }, Native { segment, range_in_message }}` |
+| `NativeSegment::thinking(text)` `.tool_call(name, summary)` `.diff(path, unified_diff)` `.attachment(name, detail)` `.status_chip(label, StatusTone)` | Built-in native cards; `new(kind, plain_text, renderer)` builds a custom one; `StatusTone::{Neutral, Info, Success, Warning, Error}` |
+| `NativeSegment::accessibility_label(label)` / `kind()` / `plain_text()` / `accessible_label()` / `render(window, cx)` | Native segments never enter Markdown parsing; each renders in an accessible `Role::Group` with its stored label or plain-text fallback |
+
+### Syntax palette and imported themes
+
+With `mordant`, every `skin::apply*` call derives a contrast-checked
+`SyntaxPalette` from the resolved Lace `Tokens` and installs the bridged GPUI
+`HighlightTheme` before `Theme::sync_base`. The helpers are also public:
+
+```rust
+use gpui_kit::base::text::TextViewStyle;
+
+let tokens = lace_gpui::build(lace_gpui::themes::by_name("midnight").unwrap());
+let palette = lace_gpui::syntax::palette_for_tokens(&tokens);
+let json = lace_gpui::syntax::highlight_theme_json_value(&tokens, "Lace midnight");
+let installed = lace_gpui::syntax::try_highlight_theme_for_tokens(&tokens, "Lace midnight")?;
+let mut theme = gpui_kit::component::theme::Theme::default();
+lace_gpui::syntax::install_highlight_theme(&mut theme, &tokens, "midnight");
+```
+
+The pure conversion and import APIs live in `lace_markdown::theme`:
+
+```rust
+use lace_markdown::theme::{import, syntect, zed};
+
+let syntect_theme = syntect::palette_to_syntect(&palette);
+let (syntect_theme, report) = syntect::palette_to_syntect_with_report(&palette);
+let (palette, report) = import::from_syntect_theme(&syntect_theme);
+let (palette, report) = import::from_tmtheme_str(xml)?;       // feature `syntect`
+let (palette, report) = import::from_vscode_jsonc(text)?;     // feature `vscode-jsonc`
+
+let zed_theme = zed::palette_to_highlight_theme(&palette, "Lace", zed::Appearance::Dark);
+let json = zed_theme.to_json_value();
+let parsed = zed::highlight_theme_from_json_value(&json)?;
+let round_trip = zed::highlight_theme_to_palette(&parsed);
+```
+
+`ConversionReport` records `dropped_token_backgrounds`, `weights_collapsed_to_bold`,
+`inferred_roles`, `defaulted_gpui_only_roles` and `warnings`, with `is_empty()`
+and merge helpers. Imported palettes are session-only/in-memory for now; they
+are not yet persisted in `ThemeSpec`/`ThemeOverrides`.
+
+### Pure headless export and harness
+
+`lace-markdown` is GPUI-free; export lives behind feature `html-export` and
+the harness behind `outline`/`lint`/`chunker` (or the `harness` union).
+
+```rust
+use lace_markdown::{
+    ChunkerOptions, HtmlExportOptions, LineBreakStrategy, LintOptions, OutlineOptions,
+    RawHtmlPolicy, MarkdownFeatures, chunk, fix_lint, lint, outline, render_html,
+};
+use lace_markdown::theme::palette::SyntaxPalette;
+
+let palette = SyntaxPalette::default(); // or a Lace/palette-derived SyntaxPalette
+let options = HtmlExportOptions::default()
+    .with_raw_html(RawHtmlPolicy::Escape)
+    .with_line_break_strategy(LineBreakStrategy::CssText3)
+    .with_features(MarkdownFeatures::default())
+    .with_highlighting(true)
+    .with_diagrams(true)
+    .with_trusted_media(false);
+let html = render_html(source, &palette, &options)?;
+
+let headings = outline(source, &OutlineOptions::default())?;
+let diagnostics = lint(source, &LintOptions::default())?;
+let fixed = fix_lint(source, &LintOptions::default(), Some("rust"))?;
+let chunks = chunk(source, &ChunkerOptions::default())?;
+```
+
+When the root crate features `mordant-export` / `mordant-harness` are enabled,
+`lace_gpui::markdown` re-exports the pure helpers (`render_html`,
+`HtmlExportOptions`, `RawHtmlPolicy`, `LineBreakStrategy`, `ExportError`,
+`MarkdownFeatures`, and the harness types/functions). `SyntaxPalette` and
+`MediaPolicy` remain owned by `lace-markdown` (use
+`HtmlExportOptions::with_trusted_media` or depend on `lace-markdown` directly
+for custom `MediaPolicy`; under the GPUI `mordant` feature the surface
+re-exports `MediaPolicy`).
+
+- `MarkdownFeatures` defaults: `gfm`, `footnotes`, `frontmatter`, `math` true;
+  `linkify` false; builders `.with_gfm/.with_linkify/.with_footnotes/.with_frontmatter/.with_math`
+  and `core_only()`.
+- `HtmlExportOptions`: `raw_html`, `line_break_strategy`, `features`,
+  `highlighting`, `diagrams`, `media_policy`; builders include
+  `.with_raw_html`, `.with_line_break_strategy`, `.with_features`,
+  `.with_highlighting`, `.with_diagrams`, `.with_media_policy`,
+  `.with_trusted_media`. Defaults use `RawHtmlPolicy::Escape`,
+  `LineBreakStrategy::CssText3`, highlighting and diagrams on.
+- `OutlineOptions`, `LintOptions` and `ChunkerOptions` all carry
+  `MarkdownFeatures` via `.with_features(...)`; `LintOptions` also has
+  `.with_disabled(...)`, `.with_enabled(...)` and `line_length`.
+  `OutlineItem` has `level`, `title`, `range`; `LintViolation` has rule/name/
+  message/line/column/range/severity/fixable; `LintFixResult` has `output`,
+  `fixed`, `unfixable`, `remaining`; `MarkdownChunk` has `text`,
+  `context_text`, `header`, `kind`, `range`.
+- Closed, YAML-looking frontmatter at byte 0 is consumed; unclosed or
+  non-YAML leading `---` stays ordinary Markdown so the body survives.
+- Panics from third-party parse/render are returned as `ExportError`/
+  `HarnessError` (or `MermaidError`); excessive nesting returns the `Limit`
+  kind before calling Mordant.
+
+### Mermaid and math
+
+- **Mermaid in GPUI (`mordant-diagram`):** `mermaid` fences remain ordinary
+  `CodeBlock`s. Closed fences render asynchronously as SVG cards with a
+  Diagram/Source toggle and Copy; open/streaming/invalid/oversized blocks stay
+  highlighted source plus a subtle error marker. Results are cached in a
+  bounded LRU keyed by source, palette and renderer schema version, and theme
+  changes invalidate entries. No diagram parser extension is registered and no
+  resvg/raster fallback is implemented.
+- **Pure Mermaid (`lace-markdown` feature `mermaid`):**
+  `lace_markdown::render_svg(source, &palette) -> Result<String, MermaidError>`
+  returns bare `<svg>...</svg>` (no HTML wrapper). `render_svg_with_options`
+  takes `MermaidRenderOptions` (`with_max_source_bytes`); `MermaidErrorKind`
+  distinguishes `EmptySource`, `SourceTooLarge`, `Render` and `Panic`.
+- **Math in GPUI:** inline `$...$` and display `$$...$$` become opaque
+  `math.inline`/`math.block` nodes; `lace_markdown_gpui::math` converts TeX via
+  Mordant to MathML, validates it with `roxmltree`, and lays out supported
+  MathML natively in GPUI (`math_element`, `mathml_element`, `MathStyle`).
+  Failure/unsupported elements fall back to literal TeX with a subtle marker
+  (`literal_math_fallback`); no HTML/CSS/JavaScript is injected.
+
 ## The dock (`geometry`)
 
 ```rust

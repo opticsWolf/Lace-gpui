@@ -8,7 +8,10 @@ lace-gpui ports PySide6 Lace in several layers:
 3. a custom LaceStyle widget layer (`lace-widgets`);
 4. a pure visualization core (`lace-viz`) with GPUI adapters
    (`lace-viz-gpui`);
-5. the Theme Studio application (`theme-studio`) built on the public API.
+5. an opt-in native Markdown stack (`lace-markdown` pure,
+   `lace-markdown-gpui` GPUI) on the Mordant backend, while `markdown-rs`
+   remains the default;
+6. the Theme Studio application (`theme-studio`) built on the public API.
 
 This document explains how data flows between them and where each
 responsibility lives. For the API, see [QUICKREF.md](QUICKREF.md); for what
@@ -24,6 +27,8 @@ lace-gpui/
 │  ├─ contrast.rs          WCAG, separation, touch and explicit caps
 │  ├─ themes.rs            37 curated presets in five menu groups
 │  ├─ skin.rs              bridge onto gpui-kit Theme/ThemeColor
+│  ├─ syntax.rs            Tokens -> SyntaxPalette -> GPUI HighlightTheme
+│  ├─ markdown.rs          Markdown/headless re-exports (feature-gated)
 │  ├─ base_style.rs        LaceStyle rules for stock gpui-kit widgets
 │  ├─ modern.rs            optional modern look: colour, relief, shadows
 │  ├─ button.rs            GlowButton hover/press halos
@@ -41,17 +46,20 @@ lace-gpui/
 ├─ lace-widgets/           custom LaceStyle gpui widgets + item views
 ├─ crates/lace-viz/        pure plotting, mesh, scene3d and px core
 ├─ crates/lace-viz-gpui/   SceneView, LinePlot, ChartView, presenters
+├─ crates/lace-markdown/   pure Markdown theme bridge, export, harness, Mermaid
+├─ crates/lace-markdown-gpui/  MarkdownView, ChatMarkdown, math, diagrams
 ├─ theme-studio/           lace-theme-studio desktop app
 ├─ tests/                  root engine/parity fixtures and golden images
 ├─ docs/                   this document, QUICKREF and design notes
 ├─ patches/                workspace-pinned patched gpui dependencies
+│                          (incl. gpui-base's opt-in Mordant backend seam)
 └─ examples/               workbench and focused demos
 ```
 
-Only the root crate's `color`, `engine`, `contrast` and `themes` modules (and
-`lace-viz`) are usable without gpui-kit. Everything that touches GPUI sits
-behind the root `gpui-kit` feature and is pulled in by `gpui-fast` or
-`gpui-pre`.
+Only the root crate's `color`, `engine`, `contrast` and `themes` modules,
+`lace-viz`, and the pure `lace-markdown` crate are usable without gpui-kit.
+Everything that touches GPUI sits behind the root `gpui-kit` feature and is
+pulled in by `gpui-fast` or `gpui-pre`.
 
 ## Theme pipeline
 
@@ -167,6 +175,264 @@ return a `Published { spec, tokens, report }`.
 `modern.rs` holds the modern-look colour adjustments (`vibrant`, `stronger`),
 raised-fill gradients, focus glow and the elevation shadow tables used by
 `skin::elevation_shadows`, `skin::set_shadow_scale` and `lace-widgets`.
+
+## Markdown stack (Mordant integration)
+
+The native Markdown surface is opt-in. `markdown-rs` remains GPUI's default
+(`MarkdownBackend::Native`); selecting `mordant` adds a second parser backend
+inside the patched `gpui-base` `TextView` without replacing GPUI's selection,
+copy, hit-testing, layout or streaming machinery.
+
+### Data flow
+
+```text
+source (UTF-8 SharedString)
+  │
+  ▼  gpui-base TextView / TextViewState backend dispatch
+     MarkdownBackend::Native  (markdown-rs, default, unchanged)
+     MarkdownBackend::Mordant (opt-in; requires gpui-base feature `mordant`)
+  │
+  ▼  Mordant 0.12 parser built from MordantOptions
+     core CommonMark + GFM tables/tasks/strikethrough + footnotes
+     + closed YAML frontmatter + inline/block math
+     (never registers the diagram parser extension in the live path)
+  │
+  ▼  ParsedDocument / BlockNode / InlineNode with UTF-8 source spans
+     opaque extension nodes: `frontmatter`, `math.inline`, `math.block`
+     (`html.block` / `html.inline` only when raw_html is explicitly enabled;
+      their fallback is always literal source, never executed markup)
+  │
+  ▼  gpui-base DocumentExtensionRegistry (backend-neutral, keyed by kind)
+     renderer receives DocumentExtensionContext: typed data, source,
+     exact source range/snippet, text/Markdown fallback, accessible name
+  │
+  ▼  lace-markdown-gpui renderers
+     MarkdownView · ChatMarkdown/ChatSegment · shared code chrome/actions
+     native frontmatter card · MathML -> GPUI layout · Mermaid diagram cards
+  │
+  ▼  TextView owns selection, copy, hit-testing, source mapping and
+     streaming append; MarkdownView only configures state/style/extensions/media
+```
+
+- **Entry points.** `TextView::markdown` and `TextViewState::markdown` stay on
+  `markdown-rs`. `TextView::markdown_with_backend`,
+  `TextView::markdown_mordant`, `TextViewState::markdown_with_backend` and
+  `TextViewState::markdown_mordant` select Mordant; the backend is fixed for a
+  state's lifetime. `MarkdownView` builds a state with explicit backend and
+  `MordantOptions`, keyed by view id + backend + every parser option, so a
+  parser-setting change reinitializes state while source updates with the same
+  configuration retain it.
+- **Conversion.** `patches/gpui-base/src/text/format/mordant.rs` maps the
+  arena AST to GPUI's model (headings, paragraphs, lists/tasks, tables,
+  quotes, code blocks, links/images, emphasis/strong/strikethrough, footnotes,
+  the thematic break, inline code) with full-document UTF-8 byte spans
+  including delimiters where source copy and block replacement need them.
+  `CodeBlock` carries source range, language/meta and `fence_closed()`
+  (`Some(true)` closed, `Some(false)` open/streaming, `None` indented or
+  constructed). A block renderer hook
+  (`TextView::code_block_renderer` + `CodeBlockRenderContext`) can return the
+  built-in block (`into_default()`) or replace only matching blocks; Mermaid
+  uses this hook. Parsing/conversion runs inside `catch_unwind` and falls back
+  to a plain-text document on panic or error.
+- **Streaming append.** GPUI's last-block fast path stays the common case.
+  Append decisions are centralized in `document::tail_requires_whole_parse`:
+  footnotes, link reference definitions, open frontmatter or a backend's
+  `whole_parse` flag force a whole-document parse. Frontmatter detection and
+  registration run only at absolute document offset zero, a suffix parse that
+  sees closed frontmatter is re-parsed whole instead of spliced, and the tail
+  heuristic applies only to Mordant Markdown (HTML appends stay on the HTML
+  parser; native Markdown keeps its footnote-driven whole-parse path).
+- **Opaque extensions.** `DocumentExtensionRegistry` stores block and inline
+  renderers keyed by stable kind names (`FRONTMATTER_EXTENSION_KIND`,
+  `MATH_BLOCK_EXTENSION_KIND`, `MATH_INLINE_EXTENSION_KIND`,
+  `HTML_BLOCK_EXTENSION_KIND`, `HTML_INLINE_EXTENSION_KIND`). Without a
+  renderer a node draws its plain/Markdown fallback and remains
+  selectable/copyable; renderers never receive `mdast` types. The existing
+  `markdown-rs` `MarkdownExtensions` API is untouched.
+- **Chat surface.** `ChatMarkdown` keeps one `TextViewState` per Markdown
+  segment and streams with `TextViewState::push_str` / `set_text`. Native
+  segments (`NativeSegment`: thinking, tool call, diff, attachment, status chip
+  or custom renderer) are ordinary GPUI elements with their own accessibility
+  group/label; they are never encoded as Markdown or passed to the parser.
+
+### Theme and syntax flow
+
+```text
+Lace Tokens (37 curated themes, OKLCH + contrast enforcement)
+  │  src/syntax.rs::palette_for_tokens
+  ▼
+SyntaxPalette (editor + status colours, 41 GPUI semantic syntax roles)
+  │  editor/code background = Tokens::color_mid (same surface as code chrome);
+  │  foreground, line number and every syntax role contrast-checked against it
+  ├──────────────────────────────┐
+  ▼  lace-markdown::theme::zed    ▼  lace-markdown::theme::syntect
+Zed/GPUI HighlightTheme JSON    Syntect Theme
+  │  deserialized into            │  Mordant HTML export highlighting
+  │  gpui-kit HighlightTheme      │  and Mermaid theme derivation
+  ▼                               ▼
+skin::publish installs it       Mordant highlighter / mermaid-rs-renderer
+before Theme::sync_base
+  │
+  ▼
+GPUI code blocks/editor use the installed Theme.highlight_theme
+(Tree-sitter preferred; Syntect fallback when Tree-sitter is not built)
+```
+
+- `skin::publish` derives a fresh `SyntaxPalette` from the resolved tokens
+  (modern look and role overrides included) and installs the bridged
+  `HighlightTheme` before `Theme::sync_base`, so TextView defaults and code
+  styling switch atomically with the theme.
+- The semantic role ↔ TextMate scope table lives in
+  `lace_markdown::theme::mapping` (`MAPPINGS`, ordered probe stacks). The
+  inverse import path (`theme::import`, plus `theme::zed` for GPUI/Zed JSON)
+  probes Syntect/`.tmTheme`/VSCode JSONC themes into a `SyntaxPalette` and
+  returns a `ConversionReport` (dropped token backgrounds, weight collapses,
+  inferred roles, defaulted GPUI-only roles and warnings). GPUI/Zed
+  `HighlightTheme` JSON round-trips through `theme::zed`.
+- Imported palettes are explicit overrides held in memory for now; there is
+  no persistent syntax-override field in `ThemeSpec`/`ThemeOverrides` yet.
+- On the live GPUI path highlighting comes from gpui-component's installed
+  highlighter and `Theme.highlight_theme`; Mordant's HTML highlighter is never
+  called there. `mordant-tree-sitter` selects the explicit desktop language
+  set (`rust`, `json`, `toml`, `yaml`, `markdown`, `markdown_inline`, `bash`,
+  `python`, `javascript`, `typescript`, `tsx`, `diff`, `html`, `css`);
+  `mordant-syntect` provides the fallback. When both are enabled
+  gpui-component chooses Tree-sitter and Syntect highlighting is not used.
+  Unknown languages and builds with neither feature render plain code with the
+  normal code chrome.
+
+### Crates, features and headless isolation
+
+- **`lace-markdown`** (pure, no GPUI or `gpui-kit` dependency) owns the
+  reusable pieces: `config` (`MarkdownFeatures`, `scan_frontmatter`),
+  `policy::MediaPolicy`, `theme` (`palette`, `mapping`, `zed`, `report`,
+  feature `syntect` `syntect` conversion, `import`), feature `mermaid` (pure
+  Mermaid SVG, implies `syntect`), feature `html-export` (Mordant HTML
+  renderer), features `outline`/`lint`/`chunker` and the `harness` union.
+  `vscode-jsonc` adds VSCode JSONC theme import. It never depends on GPUI.
+- **`lace-markdown-gpui`** is the GPUI surface: `MarkdownView`, `ChatMarkdown`
+  + `ChatMessage`/`ChatSegment`/`NativeSegment`, `code` (shared
+  `TextViewStyle` helpers, copy actions, code-block actions), `extension`
+  (frontmatter/math renderers), `math` (MathML → native GPUI), `theme`
+  (`MarkdownPalette` projection) and feature `mordant-diagram` (`diagram`).
+  It depends on the patched `gpui-base` with its `mordant` feature and on
+  Mordant only for `std` + `math` (plus `roxmltree`), leaving diagram/export
+  engines out of the minimal parser build.
+- **Root features** (`lace-gpui`):
+
+| Feature | Requires GPUI? | Enables |
+|---|---|---|
+| `mordant` | yes — `gpui-kit` + `gpui-fast`/`gpui-pre` | `gpui-base/mordant`, `lace-markdown`, `lace-markdown-gpui`, `src/syntax.rs`, GPUI re-exports in `lace_gpui::markdown` |
+| `mordant-syntect` | yes | `mordant` + `gpui-kit/syntect` + `lace-markdown/syntect` |
+| `mordant-tree-sitter` | yes | `mordant` + `gpui-kit/tree-sitter` + the explicit core grammar features (no all-grammars feature) |
+| `mordant-diagram` | yes | `mordant` + `lace-markdown/mermaid` + GPUI diagram cards |
+| `mordant-export` | no | `lace-markdown/html-export` only (no `gpui-kit`, `mordant`, `lace-markdown-gpui` or backend) |
+| `mordant-harness` | no | `lace-markdown/harness` only (no `gpui-kit`, `mordant`, `lace-markdown-gpui` or backend) |
+
+`lace_gpui::markdown` exists whenever any of `mordant`, `mordant-export` or
+`mordant-harness` is enabled. The GPUI re-exports are gated on `mordant`; the
+headless features re-export the pure export/harness helpers and
+`MarkdownFeatures` only, so they build without a GPUI backend. `SyntaxPalette`
+and `MediaPolicy` are owned by `lace-markdown`; when `mordant` is also enabled
+the GPUI surface re-exports `MediaPolicy`.
+
+### Upstream Mordant 0.12 boundaries and release shims
+
+Lace uses published `mordant 0.12.0` with `default-features = false` and
+enables only the engines each crate needs. The `dev_gpui` branch carries two
+planned public helpers that are not yet published: a public
+`highlighter::register_syntect_theme` and a bare
+`mordant::diagram::render_mermaid_svg`. Until those land on crates.io, Lace
+uses documented shims with `TODO(release)` markers:
+
+- HTML export generates a `.tmTheme` plist from the Lace palette, registers it
+  through published `highlighter::register_custom_theme` under a deterministic
+  content-derived name, and caches successful normalized registrations
+  process-wide; it skips registration when highlighting is off or the AST has
+  no code blocks. Published Mordant has no theme-removal API, so distinct
+  palettes stay in its process-global registry for the process lifetime (a
+  documented limitation; content names avoid collisions). The TODO is to call
+  `register_syntect_theme` (or a bounded registry) when published.
+- Pure Mermaid renders through published
+  `mordant::mermaid_theme::derive_mermaid_theme(&palette_to_syntect(palette))`
+  and `mermaid_rs_renderer::render_with_options` directly. Lace's public API
+  exposes only `SyntaxPalette`, `MermaidRenderOptions` and `MermaidError`; it
+  never leaks renderer theme types. The TODO is to delegate to
+  `mordant::diagram::render_mermaid_svg` once published.
+- Export implements its own server-mode Mermaid renderer
+  (`<div class="mermaid">` with standalone SVG, escaped `<pre>` fallback)
+  because published 0.12's diagram HTML renderer emits a stray closing
+  `</div>`. The TODO is to delegate when that is fixed upstream.
+- The diagram parser extension is only registered for headless export when
+  diagrams are enabled; the live GPUI parser never registers it, so Mermaid
+  fences remain `CodeBlock`s. The `mordant` engine set stays minimal
+  (`std`, `html-entities`, `meta`, `footnotes`, `math` in `gpui-base`).
+
+### Security and robustness
+
+- **Untrusted Markdown by default.** `MordantOptions::default()` sets
+  `raw_html: false`; raw HTML renders as literal text and is never executed or
+  interpreted by GPUI. Enabling `raw_html` only exposes opaque
+  `html.block`/`html.inline` nodes whose default fallback is still literal
+  source. `RawHtmlPolicy::Escape` is the HTML export default;
+  `RawHtmlPolicy::AllowUnsafe` is an explicit trusted-document opt-in for HTML
+  output. Raw HTML policy and URL policy are independent axes: only
+  `MediaPolicy::trusted()` relaxes link/image filtering.
+- **Shared `MediaPolicy`.** The pure policy defaults to links with `http`,
+  `https`, `mailto` and internal `#fragment`, and images with `http`/`https`.
+  It rejects `javascript:`, `data:`, `file:`, other schemes, control or
+  whitespace characters and relative URLs unless callers opt in through
+  builders. GPUI blocked links render as plain text and blocked images use a
+  no-load custom source; export checks decoded destinations (entities/backslash
+  escapes resolved) and emits only visible link/alt text when blocked.
+  `MarkdownView::link` / `image_source` overrides compose with the policy by
+  default; `link_unfiltered` / `image_source_unfiltered` are explicit full
+  overrides, and `trusted_document(true)` selects trusted mode.
+- **Defensive failures.** Mordant parse/conversion runs under `catch_unwind`
+  and falls back to a plain-text document. HTML export catches third-party
+  panics as `ExportError`; math conversion/validation failures and malformed
+  Mermaid render as literal TeX / source plus a subtle marker, never a crash.
+  MathML is parsed with `roxmltree`, rejects `<merror>`/unsupported elements
+  and is laid out as native GPUI elements; there is no HTML/CSS/JS injection,
+  webview, browser, Node.js or remote rendering service.
+- **Resource bounds.** Export, outline, lint and chunker reject excessive
+  block nesting depth before calling Mordant (`MAX_BLOCK_NESTING_DEPTH`).
+  Mermaid accepts a bounded source size (`MAX_MERMAID_SOURCE_BYTES` /
+  `MermaidRenderOptions`); GPUI diagram results are cached in a bounded LRU
+  keyed by source hash, full palette hash and renderer schema version, with
+  bounded concurrent renders and generation guards that discard stale work
+  when source or theme changes. Rendering is asynchronous on GPUI's background
+  executor and never runs synchronously in parse/render; math conversion is
+  similarly kept off the parse path with bounded caching/fallback to literal
+  TeX.
+
+### Known limitations and deferred work
+
+- **Default backend.** Mordant is opt-in; `markdown-rs` (`MarkdownBackend::Native`)
+  remains the default. Promotion is deferred until the CommonMark/GFM corpus,
+  the 50 KB append-reparse benchmark and feature-matrix CI are in place.
+- **Mermaid raster fallback.** Only direct GPUI SVG images
+  (`ImageFormat::Svg`) are implemented. `mordant-diagram-raster`
+  (resvg/tiny-skia fallback) is reserved and not implemented.
+- **Imported syntax palettes.** Zed/GPUI, VSCode JSONC and `.tmTheme` imports
+  are in-memory/session-only; persistent syntax override storage in
+  `ThemeSpec`/`ThemeOverrides` is deferred.
+- **Deferred Markdown extensions.** Definition lists, fenced divs,
+  alerts/callouts, sub/superscript, emoji shortcodes, link attributes and
+  extra Tree-sitter languages (no all-grammars feature) are not compiled or
+  enabled; their `MordantOptions` fields are reserved and have no effect yet.
+- **Frontmatter card.** Cards are currently display-only: compact chat cards
+  show the first three entries plus a hidden count, with literal YAML/source
+  fallback when entries cannot be parsed. An interactive disclosure/source
+  control and accessibility treatment remain pending.
+- **Published-theme registry lifetime.** Distinct export palettes remain in
+  Mordant 0.12's process-global theme registry because published Mordant has no
+  removal API; the `.tmTheme` and direct Mermaid-renderer shims in
+  `lace-markdown` remain until the `dev_gpui` helpers are published.
+- **No integrated demo or corpus yet.** There is no dedicated
+  viewer/chat example or Theme Studio Markdown pane, and no CommonMark/GFM
+  corpus or 50 KB append-reparse benchmark in the repository. Feature-matrix
+  tests are run manually; no CI workflow is committed.
 
 ## The Lace dock
 
@@ -481,9 +747,14 @@ strings.
 - Workspace patches: `gpui-fast-windows` (upstream PR #268 so Windows
   windows keep repainting), `gpui-fast-d3d11` (shared-texture producer and
   fence hooks for transport 3) and `gpui-base` (scrollbar track inset matching
-  Lace). The Windows workspace also sets an 8 MB stack linker flag for debug
-  examples and tests; downstream applications need to do the same. See
+  Lace plus the opt-in `mordant` parser backend seam). The Windows workspace
+  also sets an 8 MB stack linker flag for debug examples and tests; downstream
+  applications need to do the same. See
   [../patches/README.md](../patches/README.md).
+- Markdown is opt-in: `mordant` (plus `mordant-syntect`, `mordant-tree-sitter`
+  and `mordant-diagram`) requires a GPUI backend, while `mordant-export` and
+  `mordant-harness` depend only on the pure `lace-markdown` crate and work
+  without GPUI or a backend. The default `markdown-rs` backend is unchanged.
 
 ## Tests
 
@@ -497,6 +768,9 @@ strings.
 | `lace-widgets` | Style tones/rules/paint, font scaling, glyph geometry, controls, menus, item views and lazy model fetch logic |
 | `crates/lace-viz` | Mesh/data validation, allocation/grid/render limits, camera precision/reference, transfer functions, rasterizer, volume raycasting, playback, d3 scales/contours/decimation, every `px` chart family, dual-axis interaction, annotations; `--features wgpu` adds GPU renderer/upload checks |
 | `crates/lace-viz-gpui` | `LinePlot` streaming/decimation/follow/SVG, `SceneView` caching/rendering, presenters and fallback, chart interaction and golden-image tests in `tests/golden.rs` (plus `wgpu` presenter tests) |
+| `crates/lace-markdown` | Palette/theme mapping, Zed/GPUI JSON round trips, Syntect conversion/import reports, frontmatter and `MediaPolicy` rules, pure Mermaid SVG/errors/limits, HTML export policy/raw HTML/frontmatter/CJK/highlight, harness outline/lint/fix/chunker feature semantics |
+| `crates/lace-markdown-gpui` | Shared code styling/copy, frontmatter/math renderers, `MediaPolicy` composition, keyed-state config identity, chat ranges/native-segment accessibility/streaming, diagram fence/cache/theme/card tests and public API shape |
+| `patches/gpui-base` (`--features mordant`) | Mordant AST conversion, source spans/UTF-8/CRLF invariants, streaming split-point and whole-parse guards, opaque extension hooks and panic fallback; native/HTML suites alongside |
 | `theme-studio` | Studio document defaults, JSON round trips, palette/override conversions and help-link coverage |
 
 Interactive behaviour is also checked by running `lace_workbench` (including
@@ -523,6 +797,7 @@ dragging/docking, sidebar focus modes, peek/pin, floating and missing panels.
 | File | Contents |
 |---|---|
 | [QUICKREF.md](QUICKREF.md) | API cheat sheet and command reference |
+| [plans/mordant-markdown-integration.md](plans/mordant-markdown-integration.md) | Mordant integration design, phases, review status and remaining work |
 | [lace-style-widgets.md](lace-style-widgets.md) | How LaceStyle maps onto gpui-kit widgets and its limits |
 | [gpui-kit-0.8-feasibility.md](gpui-kit-0.8-feasibility.md) | The renderer-seam feasibility study behind the dock skin |
 | [gpui-kit-0.8-evaluation.md](gpui-kit-0.8-evaluation.md) | The gpui-kit evaluation |
