@@ -28,10 +28,12 @@ All notable changes to lace-gpui are recorded here. The format follows
   surface for the opt-in Mordant backend: `MarkdownView` builder,
   `ChatMarkdown`/`ChatMessage`/`ChatSegment`/`NativeSegment` streaming and
   native chat model, shared `TextViewStyle` code styling and copy/actions,
-  native frontmatter and math extension renderers (MathML validated with
-  `roxmltree` and laid out natively in GPUI with literal-TeX fallback),
-  `MarkdownPalette` theme projection, and the `mordant-diagram` feature's lazy
-  cached Mermaid SVG cards (Diagram/Source toggle, copy, error fallback).
+  keyboard-accessible native frontmatter cards (Show all / Fields / Source
+  disclosure), async bounded-cap math rendering (shared `katex-rs` context,
+  16 KiB TeX / 256 KiB MathML caps, bounded layout-model LRU, literal-TeX
+  fallback), `MarkdownPalette` theme projection, and the `mordant-diagram`
+  feature's lazy cached Mermaid SVG cards (bounded pending queue/LRU, shared
+  `Arc<Image>`, Diagram/Source toggle, copy, error fallback).
 - Root features `mordant` (opt-in Mordant backend and GPUI Markdown surface,
   requiring a GPUI backend), `mordant-syntect` (Syntect fallback highlighter
   and pure Syntect conversion/import), `mordant-tree-sitter` (preferred
@@ -91,17 +93,40 @@ All notable changes to lace-gpui are recorded here. The format follows
   drops content; parser nesting depth is bounded before calling Mordant.
 - Mermaid/math robustness: pure Mermaid validates source size and converts
   renderer panics/errors to `MermaidError`; GPUI diagram cards use a bounded
-  LRU cache, bounded render concurrency, palette/source/version cache keys and
-  generation guards with async background rendering; math validates MathML,
-  rejects `<merror>`/unsupported elements and falls back to literal TeX, with
-  conversion/cache hardening keeping expensive math work off the parse path.
+  LRU cache, a bounded pending queue (64) with per-entity coalescing and at most
+  two worker tasks, `CodeBlock::fence_closed()` nested-fence handling, size
+  prechecks, `Arc`-shared outcomes and `Arc<Image>` reuse, generation guards
+  and background rendering; math conversion runs on GPUI background tasks via
+  a Lace-owned shared `KatexContext` and uncached `katex-rs` `render_to_string`
+  (avoiding Mordant 0.12's unbounded cache), with 16 KiB TeX / 256 KiB MathML
+  caps, a bounded validated single-parse layout-model LRU (128 entries / 4
+  MiB), plain literal TeX while pending, generation-guarded results and a
+  subtle marker only on completed errors.
 - Theme export registration is on-demand (skipped without code blocks),
   content-hash named and cached by normalized theme data; distinct palettes
   remain in Mordant 0.12's process-global registry because published Mordant
   has no removal API (documented limitation).
 - Native chat segments render in an accessible `Role::Group` with their stored
-  or plain-text accessible label; `MarkdownView` accessibility and state
-  reinitialization behavior are covered by tests.
+  or plain-text accessible label; frontmatter cards have keyed-state
+  pointer/keyboard (Enter/Space) Show all and Fields/Source controls with
+  `Role::Group`/`Role::Button`, count/action and per-entry labels.
+- All nine CommonMark span-invariant gaps found by the corpus are fixed:
+  tab-indented code padding mappings, exact link-reference-definition ranges
+  and following-paragraph/list-item starts, and line-normalized multiline code
+  span segments (including CRLF and container prefixes). The tail guard now
+  skips syntactic GFM task-list markers (`- [x]`, `1. [ ]`, including
+  cross-chunk splits), cutting 50 KB streaming benchmark whole reparses from
+  99 to 4.
+
+### Tests
+
+- Added official CommonMark 0.31.2 (652 examples) and GFM 0.29 extension
+  (24 examples) corpus fixtures with conversion/no-fallback/span-invariant
+  validation, representative streaming split/chunk equivalence tests, and an
+  ignored 50 KB append-reparse benchmark (`mordant_append_benchmark_vs_native_50kb`).
+  Corpus: zero panics/fallback/span failures. Benchmark (release): Mordant
+  51.11 ms vs native 82.75 ms total (0.618x, −38.2%; per-append 0.746x),
+  within the ≤10% promotion criterion.
 
 ### Notes
 
@@ -109,14 +134,14 @@ All notable changes to lace-gpui are recorded here. The format follows
   default backend; deferred extensions (definition lists, fenced divs, alerts,
   sub/superscript, emoji, link attributes and extra Tree-sitter languages) are
   not compiled; the resvg/raster Mermaid fallback (`mordant-diagram-raster`) is
-  not implemented; persistent syntax override storage is deferred; frontmatter
-  cards are display-only (compact cards show three entries plus a count, with
-  no disclosure/source control yet); and the unpublished `dev_gpui` helpers
-  `register_syntect_theme` and `render_mermaid_svg` are still shimmed in Lace.
-- No CommonMark/GFM fixture corpus, 50 KB append-reparse benchmark or
-  feature-matrix CI workflow is committed yet; feature combinations are
+  not implemented; persistent syntax override storage is deferred; and the
+  unpublished `dev_gpui` helpers `register_syntect_theme` and
+  `render_mermaid_svg` are still shimmed in Lace.
+- Feature-matrix CI workflow is not committed yet; feature combinations are
   checked manually (including that Tree-sitter wins when both Tree-sitter and
-  Syntect features are enabled).
+  Syntect features are enabled). Isolated highlighter-choice/token-color
+  snapshots, broader math UI fixtures and an integrated viewer/chat demo remain
+  future hardening; promotion to default requires an explicit decision.
 
 ## [0.4.2] - 2026-12-19
 

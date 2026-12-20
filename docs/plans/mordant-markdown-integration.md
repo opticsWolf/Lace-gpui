@@ -1,6 +1,6 @@
 # Mordant as an alternative Markdown backend for Lace-gpui
 
-**Status:** Phases 0–4 implemented on `dev_mordant` (Mordant opt-in, not default); Phase 5 hardening/release in progress (documentation updated 2026-12-20)\
+**Status:** Phases 0–4 implemented on `dev_mordant` (Mordant opt-in, not default); Phase 5 hardening/release in progress (documentation and review fixes updated 2026-12-20)\
 **Date:** 2026-12-20\
 **Lace-gpui branch:** `dev_mordant` (based on `main` @ `8a28163`, Lace-gpui 0.4.2; implementation commits through the docs update)\
 **Mordant branch:** `dev_gpui` (from `v0.12.0` @ `eed1bb8`, canonical clone at `D:\User\Documents\Python\mordant`; `register_syntect_theme`/`render_mermaid_svg` not yet published)\
@@ -35,8 +35,9 @@ Bring **Mordant 0.12.0** into Lace-gpui as an alternative Markdown processor alo
 - **Phase 2 implemented:** patched `gpui-base` opt-in Mordant backend (`MarkdownBackend`, `MordantOptions`, constructors, AST conversion, source spans, opaque extension registry, streaming guards, `CodeBlock::fence_closed`, `CodeBlockRenderContext`/`code_block_renderer`, panic fallback). `markdown-rs` remains default.
 - **Phase 3 implemented:** `crates/lace-markdown-gpui` (`MarkdownView`, `ChatMarkdown`/segments, shared code styling/actions, frontmatter/math renderers and native MathML layout, `MediaPolicy` composition) plus root features `mordant`, `mordant-syntect`, `mordant-tree-sitter`.
 - **Phase 4 implemented:** pure Mermaid SVG (`lace-markdown/mermaid`), lazy cached GPUI diagram cards (`mordant-diagram`), pure headless HTML export (`mordant-export`) and harness (`mordant-harness`); the two headless features require no GPUI or backend.
-- **Independent review fixes landed:** frontmatter only at absolute offset 0 and closed-frontmatter splice guard; HTML append routing and native Markdown footnote whole-parse retention; unclosed frontmatter preserved in export/harness; fenced/setext/table source ranges; shared URL policy parity; harness feature semantics; keyed `MarkdownView` config identity; root headless feature decoupling; native chat segment accessibility; on-demand/cached export theme registration.
-- **Still in progress/remaining:** math/Mermaid async and bounded-cache hardening is landing in parallel; frontmatter disclosure accessibility, CommonMark/GFM corpus and 50 KB append-reparse benchmark, feature-matrix CI, persistent syntax overrides, deferred extensions and resvg/raster fallback remain open. Details are in sections 16, 19 and 20.
+- **Independent review fixes landed:** frontmatter only at absolute offset 0 and closed-frontmatter splice guard; HTML append routing and native Markdown footnote whole-parse retention; unclosed frontmatter preserved in export/harness; fenced/setext/table/definition/tab-code/multiline-code-span source ranges; shared URL policy parity; harness feature semantics; keyed `MarkdownView` config identity; root headless feature decoupling; native chat segment and frontmatter disclosure/source accessibility; on-demand/cached export theme registration; async bounded math conversion/cache; bounded Mermaid queue/cache/image sharing; task-list whole-parse trigger fix; all 9 previously known CommonMark span gaps resolved.
+- **Verification status:** CommonMark 0.31.2 (652) + GFM 0.29 extension (24) corpus passes with zero panics/fallback/span-invariant failures; 50 KB streaming append benchmark measured Mordant 51.11 ms vs native 82.75 ms (0.618x, −38.2%; per-append 0.746x, 4 full parses vs 99 baseline) — within the ≤10% promotion criterion.
+- **Still open (Phase 5):** feature-matrix CI jobs are not committed yet, isolated highlighter-choice/token-color snapshots and broader math UI fixtures plus an integrated viewer/chat demo remain; persistent syntax overrides, deferred extensions and resvg/raster fallback remain deferred; upstream `dev_gpui` helper publication/push and an explicit default-promotion decision remain. Details are in sections 16, 19 and 20.
 
 ---
 
@@ -834,8 +835,8 @@ Rules:
 | GFM strikethrough | `parser::gfm` | inline strikethrough mark | Implemented (Phase 2) |
 | GFM linkify/autolink | explicit `GfmOptions` policy | link nodes | Implemented; defaults off, opt-in restricted to `http`/`https`/`mailto` |
 | Footnotes | `footnote_parser_extension` | native refs/definitions | Implemented (Phase 2/3) |
-| YAML frontmatter | `meta_parser_extension` | opaque `frontmatter` extension + native card | Implemented (Phase 2/3); closed candidate at byte 0 only; card disclosure pending |
-| Math (inline/block) | `math` feature + parser extension; MathML | opaque nodes + native GPUI layout | Implemented (Phase 3); literal-TeX fallback; async/bounds hardening landing in parallel |
+| YAML frontmatter | `meta_parser_extension` | opaque `frontmatter` extension + native card | Implemented (Phase 2/3); closed candidate at byte 0 only; keyboard-accessible Show all/Source disclosure and labels implemented |
+| Math (inline/block) | `math` feature + parser extension; MathML | opaque nodes + native GPUI layout | Implemented (Phase 3); literal-TeX fallback; async conversion via shared `katex-rs` context, 16 KiB TeX / 256 KiB MathML caps, bounded LRU layout cache |
 | Raw HTML | policy | literal text by default; opaque `html.*` nodes when enabled, never executed | Implemented (Phase 2) |
 | Images | core | native image loading with shared `MediaPolicy` resolver | Implemented (Phase 2/3) |
 | Links | core | GPUI link handling with shared `MediaPolicy` | Implemented (Phase 2/3) |
@@ -1045,7 +1046,7 @@ Fallback (only if QA finds an SVG construct GPUI's SVG path mishandles):
 - Accessibility: diagram has text alternative/accessible label; source always available.
 - Mermaid's own theme names/presets are not required; Lace theme-derived colors are canonical. If `mermaid_rs_renderer` theme derivation lacks some palette nuance, document and tune via `Theme` fields.
 
-**Implemented state (Phase 4):** `lace-markdown` feature `mermaid` provides pure `render_svg`/`render_svg_with_options` over published `mordant::mermaid_theme::derive_mermaid_theme` and direct `mermaid-rs-renderer` 0.3, with `MermaidError`/source-size bounds; `mordant::diagram::render_mermaid_svg` remains an unpublished `dev_gpui` release TODO. GPUI cards (`mordant-diagram`) use direct `ImageFormat::Svg`, a bounded LRU cache keyed by source/palette/schema version, bounded concurrent renders, generation guards, Diagram/Source toggle, copy and inline error fallback; open/streaming/invalid fences stay highlighted source. No diagram parser extension is registered in the live parser. `mordant-diagram-raster` remains deferred; async/queue/retention hardening from review is landing in parallel and remains part of the design.
+**Implemented state (Phase 4):** `lace-markdown` feature `mermaid` provides pure `render_svg`/`render_svg_with_options` over published `mordant::mermaid_theme::derive_mermaid_theme` and direct `mermaid-rs-renderer` 0.3, with `MermaidError`/source-size bounds; `mordant::diagram::render_mermaid_svg` remains an unpublished `dev_gpui` release TODO. GPUI cards (`mordant-diagram`) use direct `ImageFormat::Svg`, a bounded LRU cache keyed by source/palette/schema version, `CodeBlock::fence_closed()` with a container-aware fallback for nested quote/list fences, a bounded pending queue (`MAX_PENDING_DIAGRAM_RENDERS = 64`) with per-entity coalescing, at most 2 worker tasks, dead/superseded request dropping, pre-enqueue source-size checks, `Arc`-shared outcomes and one shared `Arc<Image>` per result, generation guards, Diagram/Source toggle (click-tested), copy and inline error fallback; open/streaming/invalid fences stay highlighted source. No diagram parser extension is registered in the live parser. `mordant-diagram-raster` remains deferred; hidden/removed blocks rely on GPUI dropping keyed state to release their retained image.
 
 ---
 
@@ -1066,7 +1067,7 @@ Fallback (only if QA finds an SVG construct GPUI's SVG path mishandles):
 - No HTML/CSS/KaTeX JS injection into GPUI.
 - Tests: fractions, roots, sub/superscript, matrices, accents, operators, CJK text in math, escaped dollars, `$5 and $10` non-math prose, malformed TeX, `merror`, big formulas.
 
-**Implemented state (Phase 3):** inline `$...$` and display `$$...$$` become opaque `math.inline`/`math.block` extension nodes with source ranges including delimiters. `lace-markdown-gpui::math` converts via Mordant, validates MathML with `roxmltree` (rejects `<merror>` and unsupported elements), lays out the supported elements natively, and renders literal TeX with a subtle marker on failure; tests cover `$5 and $10`, escaped dollars, malformed input and validation. Review hardening for blocking conversion/cache lifetime is landing in parallel (bounded async/cached conversion while showing literal TeX); no HTML/CSS/JS injection.
+**Implemented state (Phase 3):** inline `$...$` and display `$$...$$` become opaque `math.inline`/`math.block` extension nodes with source ranges including delimiters. `lace-markdown-gpui::math` converts TeX on GPUI background tasks through a Lace-owned shared `KatexContext` + uncached `katex-rs` `render_to_string` (same 0.4.1 engine already locked via Mordant, avoiding published Mordant 0.12's unbounded cache), with 16 KiB TeX and 256 KiB MathML caps, panic protection, `roxmltree` validation (rejects `<merror>` and unsupported elements), a bounded validated single-parse owned layout-model LRU (128 entries / 4 MiB), typography/colors applied at element build time, generation-guarded async results, plain literal TeX while pending, and a subtle marker only on completed errors; tests cover `$5 and $10`, escaped dollars, malformed input, caps, cache bounds and validation. No HTML/CSS/JS injection; a TODO delegates to an uncached Mordant API once published.
 
 ---
 
@@ -1118,7 +1119,7 @@ Fallback (only if QA finds an SVG construct GPUI's SVG path mishandles):
 
 ## 15. Testing strategy
 
-**Status (2026-12-20):** tests are in place for Mordant conversion, source-spans/invariants and UTF-8/CRLF fixtures, streaming split points and guards, panic fallback, theme conversion/import and 37-preset contrast checks, pure export/harness policy and feature semantics, shared `MediaPolicy` composition, keyed `MarkdownView` config identity, native chat segment accessibility, and pure/GPUI Mermaid cache/fence/error behavior. Still open before promotion: running a CommonMark 0.31.2/GFM fixture corpus, the 50 KB append-reparse benchmark, feature-matrix CI, interactive Mermaid Diagram/Source and SVG-frame assertions, isolated highlighter-choice/token-color snapshots, and broader math UI fixtures. See Phase 5 and section 19.
+**Status (2026-12-20):** tests are in place for Mordant conversion, source-spans/invariants and UTF-8/CRLF fixtures, streaming split points and guards, panic fallback, theme conversion/import and 37-preset contrast checks, pure export/harness policy and feature semantics, shared `MediaPolicy` composition, keyed `MarkdownView` config identity, native chat segment and frontmatter disclosure accessibility, and pure/GPUI Mermaid cache/fence/error/toggle behavior. The CommonMark 0.31.2 (652) + GFM 0.29 extension (24) corpus passes with zero panics/fallback/span-invariant failures, and the 50 KB append-reparse benchmark passes (Mordant 51.11 ms vs native 82.75 ms, 0.618x, −38.2%). Still open before promotion: feature-matrix CI jobs, isolated highlighter-choice/token-color snapshots, broader math UI fixtures, and an integrated viewer/chat demo. See Phase 5 and section 19.
 
 ### 15.1 Unit and integration layers
 
@@ -1261,7 +1262,7 @@ Deliverables:
 - chat streaming UX tests and golden tests;
 - docs for `MarkdownView`/`ChatMarkdown` API.
 
-**Status:** implemented (`MarkdownView`, `ChatMarkdown`/`ChatMessage`/`ChatSegment`/`NativeSegment`, shared code styling/actions/copy, frontmatter/math renderers, native MathML layout, shared `MediaPolicy` composition, keyed view config identity, native segment accessibility; root features `mordant`, `mordant-syntect`, `mordant-tree-sitter`). Math review hardening for blocking conversion/cache is landing in parallel. The promotion criteria below are not yet fully demonstrated (no CommonMark/GFM corpus run, no 50 KB append-reparse benchmark, no feature-matrix CI), so the default remains `markdown-rs`.
+**Status:** implemented (`MarkdownView`, `ChatMarkdown`/`ChatMessage`/`ChatSegment`/`NativeSegment`, shared code styling/actions/copy, frontmatter/math renderers, native MathML layout, shared `MediaPolicy` composition, keyed view config identity, native segment accessibility, async bounded math conversion/cache; root features `mordant`, `mordant-syntect`, `mordant-tree-sitter`). The CommonMark/GFM corpus and 50 KB append-reparse benchmark now pass; feature-matrix CI is still not committed and promotion of Mordant to default remains an explicit open decision (currently opt-in, so `markdown-rs` remains default).
 
 **Exit:** viewer and a streamed LLM chat pane run on the Mordant backend with core + GFM + footnotes + frontmatter + math, shared code styling and syntax themes; opt-in Mordant meets promotion criteria:
 - parity suites pass and there are zero panics/span-invariant failures across the CommonMark/GFM fixture corpus;
@@ -1289,7 +1290,7 @@ Deliverables:
   - Diagram/Source toggle, copy, error fallback, theme-switch invalidation;
 - docs and tests.
 
-**Status:** implemented on the Lace side: pure `lace-markdown/mermaid` (`render_svg`, `render_svg_with_options`, `MermaidError`, bounds), `html-export` (`render_html`, `HtmlExportOptions`, `RawHtmlPolicy`, `LineBreakStrategy`, shared `MediaPolicy`, palette-derived highlight/diagram themes), `harness` (`outline`, `lint`, `fix_lint`, `chunk`), and `mordant-diagram` GPUI cards with bounded cache/concurrency and generation guards. The published-Mordant shims remain until `dev_gpui` helpers ship (`.tmTheme` registration shim, direct Mermaid renderer, Lace-side export diagram HTML renderer for the stray `</div>`); review async/queue hardening is landing in parallel. `mordant-diagram-raster` is deferred; docs updated.
+**Status:** implemented on the Lace side: pure `lace-markdown/mermaid` (`render_svg`, `render_svg_with_options`, `MermaidError`, bounds), `html-export` (`render_html`, `HtmlExportOptions`, `RawHtmlPolicy`, `LineBreakStrategy`, shared `MediaPolicy`, palette-derived highlight/diagram themes), `harness` (`outline`, `lint`, `fix_lint`, `chunk`), and `mordant-diagram` GPUI cards with bounded cache/queue/concurrency, `CodeBlock::fence_closed()` nested-fence handling, `Arc` image sharing and generation guards. The published-Mordant shims remain until `dev_gpui` helpers ship (`.tmTheme` registration shim, direct Mermaid renderer, Lace-side export diagram HTML renderer for the stray `</div>`); review async/queue hardening is landed. `mordant-diagram-raster` is deferred; docs updated.
 
 **Exit:** Mermaid blocks stream safely as code, render lazily to themed SVG, cache correctly, toggle to source, and survive errors/theme changes; export uses the same themes and options without affecting live native parsing.
 
@@ -1306,18 +1307,17 @@ Original deliverables:
 
 **Done so far:**
 
-- Independent-review fixes for streaming/frontmatter, HTML append routing, source ranges, export/harness policy and feature semantics, shared URL policy, keyed `MarkdownView` config identity, native chat segment accessibility, root headless feature decoupling, and export theme registration bounds (details in section 19).
+- Independent-review fixes for streaming/frontmatter, HTML append routing, source ranges (including all 9 CommonMark span gaps), export/harness policy and feature semantics, shared URL policy, keyed `MarkdownView` config identity, native chat segment and frontmatter disclosure accessibility, root headless feature decoupling, export theme registration bounds, async bounded math conversion/cache, bounded Mermaid queue/cache/retention, and task-list whole-parse trigger optimization (details in section 19).
+- CommonMark 0.31.2 (652) + GFM 0.29 extension (24) corpus passes with zero panics/fallback/span-invariant failures; 50 KB append-reparse benchmark passes (Mordant 51.11 ms vs native 82.75 ms, 0.618x, −38.2%; per-append 0.746x, 4 full parses vs 99 baseline).
 - Documentation updated: `README.md`, `docs/ARCHITECTURE.md`, `docs/QUICKREF.md`, `CHANGELOG.md` and this plan.
 - Root `mordant-export`/`mordant-harness` build without GPUI or a backend; feature combinations checked manually.
 
 **Remaining:**
 
-- Land rendering perf/async hardening in `crates/lace-markdown-gpui/{math,extension,diagram}.rs` (bounded math conversion/cache, Mermaid queue/coalescing/retention; current design documented in README/ARCHITECTURE/QUICKREF) — in progress in parallel.
-- Frontmatter disclosure/source control and accessibility treatment (currently display-only compact/expanded cards).
-- CommonMark/GFM fixture corpus run and 50 KB append-reparse benchmark; decide default promotion (remains opt-in until criteria are met).
 - Feature-matrix CI jobs (minimal, `mordant`, `mordant-syntect` without Tree-sitter, `mordant-tree-sitter`, both enabled asserting Tree-sitter wins, `mordant-diagram`, `mordant-export`, `mordant-harness`, both backends); no CI workflow is committed yet.
 - Resolve upstream release TODOs: publish `dev_gpui` `register_syntect_theme` and `mordant::diagram::render_mermaid_svg`, decide signatures/non-exhaustive wrapper and any bounded/removable theme registry; fix published diagram HTML renderer stray `</div>`; remove Lace shims and update docs.
-- Deferred/optional: persistent imported syntax-override schema, deferred Markdown extensions and extra grammars, resvg/raster fallback, optional viewer/chat demo and Theme Studio Markdown pane.
+- Additional hardening coverage: isolated highlighter-choice/token-color snapshots under Tree-sitter vs Syntect, broader math UI fixtures, optional integrated viewer/chat demo and Theme Studio Markdown pane.
+- Deferred/optional: persistent imported syntax-override schema, deferred Markdown extensions and extra grammars, resvg/raster fallback. Decide default promotion (remains opt-in until explicitly approved; default `markdown-rs`).
 - Push `dev_mordant` and `dev_gpui` after API review/settle; record migration notes if promotion is later approved.
 
 ---
@@ -1410,7 +1410,7 @@ All Phase 0 open questions were resolved in the 2026-12-20 review. They are reco
 - Before pushing `dev_gpui`: review the exact `register_syntect_theme` and `render_mermaid_svg` signatures and decide whether a thin non-exhaustive theme wrapper is needed in addition to `syntect::Theme` input.
   - **Open:** helpers remain unpublished on `dev_gpui`; Lace currently shims `.tmTheme` registration through `mordant::highlighter::register_custom_theme` and calls `mordant::mermaid_theme::derive_mermaid_theme` + `mermaid-rs-renderer` 0.3 directly, with `TODO(release)` markers. Export also uses its own diagram HTML renderer because published 0.12 emits a stray `</div>`.
 - At the end of Phase 3: run the quantitative promotion benchmark and decide whether to flip the default for new viewer/chat surfaces.
-  - **Open:** no 50 KB append-reparse benchmark or CommonMark/GFM corpus run has been performed; default remains `markdown-rs`.
+  - **Status:** 50 KB append-reparse benchmark and 676-example CommonMark/GFM corpus now pass; default remains `markdown-rs` (opt-in) pending explicit promotion decision and feature-matrix CI.
 - At the start of Phase 5: decide whether session-only imported syntax overrides need persistence.
   - **Decided/deferred:** imports remain in-memory/session-only; no `ThemeSpec`/`ThemeOverrides` syntax schema was added.
 - Before release: verify feature-doc wording that Tree-sitter wins under `--all-features`, and that the dedicated Syntect-only CI job passes.
@@ -1418,28 +1418,29 @@ All Phase 0 open questions were resolved in the 2026-12-20 review. They are reco
 
 ### Independent review findings and resolution (2026-12-20)
 
-The independent review of the integrated branch reported the following; status reflects the fixes landed on `dev_mordant` plus work still in progress.
+The independent review of the integrated branch reported the following; all findings are now resolved (remaining limitations noted).
 
 - **High — streamed frontmatter synthesized on suffix append:** fixed. Frontmatter is scanned only at absolute document offset zero, closed synthetic frontmatter is never spliced from a suffix parse, and split-point/small-append tests were added.
 - **High — Markdown append guard routed HTML through Markdown:** fixed. The tail heuristic applies only to Mordant Markdown, HTML appends stay on the HTML parser, and native Markdown retains its footnote-only whole-parse path.
 - **High — unclosed frontmatter dropped body in export/harness:** fixed. Shared `scan_frontmatter`/closed-candidate eligibility is applied before registering Mordant's `meta` extension in native, export, outline, lint and chunk paths; unclosed/non-YAML blocks stay ordinary Markdown.
 - **Medium — fenced/setext/header-only table ranges:** fixed. Fences are bounded by their containing block/closure metadata (`CodeBlock::fence_closed`), multiline setext ranges include the underline, and header-only GFM tables include the delimiter; tests cover nested quotes/lists and following siblings.
-- **Medium — math rendered synchronously with unbounded cache:** in progress. The bounded/async math conversion and caching hardening is landing in parallel in `crates/lace-markdown-gpui/{math,extension}.rs`; docs describe the current design (native layout, literal-TeX fallback, bounded/off-parse work).
-- **Medium — Mermaid renders queue unbounded work and retain outside cache:** in progress. The bounded queue/per-key coalescing/retention hardening is landing in parallel in `crates/lace-markdown-gpui/diagram.rs`; current design uses a bounded LRU, bounded concurrency and generation guards; docs describe it without line-level pending details.
+- **Medium — math rendered synchronously with unbounded cache:** fixed. Conversion runs on GPUI background tasks via a Lace-owned shared `KatexContext` and uncached `katex-rs` `render_to_string` (same 0.4.1 engine already locked through Mordant, avoiding published Mordant 0.12's unbounded cache), with 16 KiB TeX / 256 KiB MathML caps, panic/validation bounds, a bounded validated single-parse layout-model LRU (128 entries / 4 MiB), generation guards, typography/colors applied at element build time, and plain literal TeX while pending / subtle marker only on completed errors.
+- **Medium — Mermaid renders queue unbounded work and retain outside cache:** fixed. GPUI diagram cards trust `CodeBlock::fence_closed()` (container-aware fallback for native/list/quote blocks), precheck source size before enqueue, use a bounded pending queue (`MAX_PENDING_DIAGRAM_RENDERS = 64`) with per-entity coalescing and at most 2 worker tasks that drop dead/superseded requests before taking a render slot, share `Arc` outcomes between the bounded LRU and per-block state, and build one `Arc<Image>` per result instead of per frame; Diagram/Source toggle is click-tested. Hidden/removed cards rely on GPUI dropping keyed state, and math concurrency relies on GPUI background scheduling (documented).
 - **Medium — default export and live-view URL policy differed:** fixed. Shared `MediaPolicy` drives both GPUI views and export; GPUI overrides compose with policy by default and explicit unfiltered overrides were added; export checks decoded destinations and emits text/alt only for blocked destinations.
 - **Medium — headless feature/outline/chunker semantics:** fixed. Chunker classification is derived from Lace's configured AST (respecting GFM off/frontmatter eligibility), outline decodes entities/soft breaks and returns full heading spans, and linter/chunker wrappers share the configured parser policy.
 - **Medium — reused `MarkdownView` ID froze parser settings:** fixed. Keyed-state identity includes view ID, backend and every `MordantOptions` field; source updates with unchanged config retain state while parser-setting changes reinitialize.
 - **Medium — export theme registration is an unbounded global side effect:** mitigated/documented. Registration is on-demand (skipped with no code blocks or highlighting off), content-hash named and cached by normalized theme data; distinct palettes still remain in Mordant 0.12's process-global registry because published Mordant has no removal API. A bounded/removable registry remains an upstream release TODO.
 - **Low — root headless flags required a GPUI backend:** fixed. `mordant-export` and `mordant-harness` depend only on `lace-markdown`; `lace_gpui::markdown` gates GPUI re-exports on `mordant`.
-- **Low — frontmatter/native chat accessibility:** native chat segment accessibility is fixed (accessible `Role::Group` with stored/plain label); frontmatter card disclosure/source control remains open (Phase 5 remaining work).
+- **Low — frontmatter/native chat accessibility:** fixed. Native chat segments render in an accessible `Role::Group` with stored/plain-text label; frontmatter cards now have keyed `FrontmatterCardState`, pointer + Enter/Space keyboard activation, `Role::Group`/`Role::Button` labels with counts/action state, per-entry/source labels, a Show all disclosure for compact cards, and a Fields/Source toggle with literal fallback preserved.
+- **Test/performance gaps found by follow-up corpus and benchmark review:** fixed. Added CommonMark 0.31.2 (652 examples) + GFM 0.29 extension (24 examples) fixtures/invariants, representative streaming split tests, and an ignored 50 KB append benchmark; fixed all 9 previously xfailed CommonMark span gaps (tab-indented code padding, definition/paragraph/list spans, multiline code-span segments) and the task-list `[x]` whole-parse trigger. Final result: corpus has zero panics/fallback/span-invariant failures; benchmark measured Mordant 51.11 ms vs native 82.75 ms (0.618x, −38.2%; per-append 0.746x; 4 full parses vs 99 baseline), passing the ≤10% promotion criterion.
 
-Docs (`README.md`, `docs/ARCHITECTURE.md`, `docs/QUICKREF.md`, `CHANGELOG.md`, this plan) were updated alongside these fixes; default remains `markdown-rs`.
+Docs (`README.md`, `docs/ARCHITECTURE.md`, `docs/QUICKREF.md`, `CHANGELOG.md`, this plan) were updated alongside these fixes; default remains `markdown-rs` (opt-in) pending explicit promotion decision and feature-matrix CI.
 
 ---
 
 ## 20. Definition of done for initial Mordant integration
 
-**Status (2026-12-20):** the opt-in implementation covers core/GFM/footnotes/frontmatter/math rendering, source spans, streaming/theme/export/harness, and Mermaid/GPUI/math surfaces; documentation is updated. Still open before the initial integration is complete: CommonMark/GFM corpus validation and the 50 KB append-reparse benchmark plus promotion decision, feature-matrix CI, frontmatter disclosure accessibility, the parallel math/Mermaid async-bounds hardening, and upstream helper publication/push. Deferred extensions and resvg/raster fallback remain intentionally out of scope; default remains `markdown-rs`.
+**Status (2026-12-20):** the opt-in implementation covers core/GFM/footnotes/frontmatter/math rendering, source spans, streaming/theme/export/harness, and Mermaid/GPUI/math surfaces; documentation is updated; all independent-review findings are resolved, including frontmatter disclosure/accessibility and async/bounded math/Mermaid hardening. The CommonMark/GFM corpus passes with zero panics/fallback/span-invariant failures and the 50 KB append-reparse benchmark passes (0.618x native time, −38.2%). Still open before the initial integration is complete: feature-matrix CI, isolated highlighter/token-color snapshots and broader math UI fixtures, upstream helper publication/push, and an explicit promotion decision. Deferred extensions and resvg/raster fallback remain intentionally out of scope; default remains `markdown-rs`.
 
 - `mordant` feature is opt-in; default build and `markdown-rs` path remain unchanged.
 - A document can be rendered with Mordant backend in native GPUI `TextView` with:

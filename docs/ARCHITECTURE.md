@@ -409,8 +409,9 @@ uses documented shims with `TODO(release)` markers:
 ### Known limitations and deferred work
 
 - **Default backend.** Mordant is opt-in; `markdown-rs` (`MarkdownBackend::Native`)
-  remains the default. Promotion is deferred until the CommonMark/GFM corpus,
-  the 50 KB append-reparse benchmark and feature-matrix CI are in place.
+  remains the default. The CommonMark/GFM corpus and 50 KB append-reparse
+  benchmark now pass (Mordant 0.618x native, −38.2%), but feature-matrix CI
+  and an explicit promotion decision remain open.
 - **Mermaid raster fallback.** Only direct GPUI SVG images
   (`ImageFormat::Svg`) are implemented. `mordant-diagram-raster`
   (resvg/tiny-skia fallback) is reserved and not implemented.
@@ -421,18 +422,21 @@ uses documented shims with `TODO(release)` markers:
   alerts/callouts, sub/superscript, emoji shortcodes, link attributes and
   extra Tree-sitter languages (no all-grammars feature) are not compiled or
   enabled; their `MordantOptions` fields are reserved and have no effect yet.
-- **Frontmatter card.** Cards are currently display-only: compact chat cards
-  show the first three entries plus a hidden count, with literal YAML/source
-  fallback when entries cannot be parsed. An interactive disclosure/source
-  control and accessibility treatment remain pending.
+- **Frontmatter card.** Compact chat cards show the first three entries plus a
+  hidden count, with literal YAML/source fallback when entries cannot be parsed.
+  Keyboard-accessible Show all and Fields/Source controls (pointer + Enter/Space)
+  and `Role::Group`/`Role::Button` labels expose the full metadata and source;
+  keyed state is scoped per card identity.
 - **Published-theme registry lifetime.** Distinct export palettes remain in
   Mordant 0.12's process-global theme registry because published Mordant has no
   removal API; the `.tmTheme` and direct Mermaid-renderer shims in
   `lace-markdown` remain until the `dev_gpui` helpers are published.
-- **No integrated demo or corpus yet.** There is no dedicated
-  viewer/chat example or Theme Studio Markdown pane, and no CommonMark/GFM
-  corpus or 50 KB append-reparse benchmark in the repository. Feature-matrix
-  tests are run manually; no CI workflow is committed.
+- **Demo and CI gaps.** There is no dedicated viewer/chat example or Theme
+  Studio Markdown pane, and no CI workflow is committed yet (feature-matrix
+  checks are run manually). The repository now includes the CommonMark 0.31.2
+  (652) + GFM 0.29 extension (24) corpus tests, streaming split coverage and an
+  ignored 50 KB append-reparse benchmark; isolated highlighter-choice/token
+  snapshots and broader math UI fixtures remain future hardening.
 
 ## The Lace dock
 

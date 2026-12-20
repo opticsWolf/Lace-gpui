@@ -232,7 +232,7 @@ let style = view.resolved_style(cx.theme());
 | `.link(f)` / `.image_source(f)` | Overrides whose results are filtered by the view's `MediaPolicy` by default |
 | `.link_unfiltered(f)` / `.image_source_unfiltered(f)` | Explicit full overrides that bypass policy (caller is the trust boundary) |
 | `.style(TextViewStyle)` / `.resolved_style(&Theme)` | Override or inspect the `TextViewStyle`; by default derived from Lace theme tokens |
-| `.compact_frontmatter(bool)` | Compact chat card (first three entries plus hidden count); viewer card is expanded |
+| `.compact_frontmatter(bool)` | Compact chat card (first three entries plus hidden count, with keyboard-accessible Show all and Fields/Source toggles); viewer card is expanded |
 | `.code_block_actions(f)` / `.code_block_highlighter(f)` | Custom per-block actions element or highlighter `Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)>` |
 | `.document_extensions(DocumentExtensionRegistry)` | Replace the native registry for opaque `frontmatter`/`math.*`/`html.*` nodes |
 | `.selectable(bool)` `.selection_format(SelectionFormat)` `.scrollable(bool)` `.max_lines(usize)` | Selection, copy format and layout controls forwarded to `TextView` |
