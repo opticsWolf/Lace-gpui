@@ -2517,4 +2517,7 @@ fn marks_are_empty(mark: &TextMark) -> bool {
 #[cfg(test)]
 mod tests {
     include!("mordant_tests.rs");
+
+    #[path = "../../mordant_corpus_tests.rs"]
+    mod mordant_corpus_tests;
 }
