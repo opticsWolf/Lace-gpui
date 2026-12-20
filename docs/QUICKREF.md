@@ -8,7 +8,7 @@ connect, and [README.md](../README.md#examples) lists the examples.
 
 ```toml
 [dependencies]
-lace-gpui = { version = "0.4", features = ["gpui-fast"] }
+lace-gpui = { version = "0.5", features = ["gpui-fast"] }
 ```
 
 `gpui-fast` is the recommended backend; `gpui-pre` selects gpui 0.3. Both
@@ -165,12 +165,12 @@ data and theme flow.
 ```toml
 [dependencies]
 # GPUI desktop surface; needs one backend feature (`gpui-fast` recommended).
-lace-gpui = { version = "0.4", features = [
+lace-gpui = { version = "0.5", features = [
     "gpui-fast", "mordant", "mordant-tree-sitter", "mordant-diagram",
 ] }
 
 # Pure headless services: no GPUI, gpui-kit or backend needed.
-lace-gpui = { version = "0.4", features = ["mordant-export", "mordant-harness"] }
+lace-gpui = { version = "0.5", features = ["mordant-export", "mordant-harness"] }
 ```
 
 | Feature | Needs GPUI | Adds |
@@ -229,7 +229,8 @@ let style = view.resolved_style(cx.theme());
 | `.backend(MarkdownBackend)` / `.options(MordantOptions)` / `.mordant_options(..)` | Parser backend and options (`MarkdownBackend`/`MordantOptions` re-exported through `gpui_kit::base::text`); backend is fixed when a state is created |
 | `.gfm(bool)` `.frontmatter(bool)` `.footnotes(bool)` `.math(bool)` `.raw_html(bool)` `.linkify(bool)` | Toggle individual `MordantOptions` fields; defaults: first four on, `raw_html` and `linkify` off |
 | `.media_policy(MediaPolicy)` / `.trusted_document(bool)` | Shared link/image policy; `trusted_document(true)` selects `MediaPolicy::trusted()`, `false` resets the default |
-| `.link(f)` / `.image_source(f)` | Overrides whose results are filtered by the view's `MediaPolicy` by default |
+| `.link(f)` / `.image_source(f)` | Policy-filtered overrides: blocked inputs never invoke the callback, and returned link URIs / structured image resources are validated against `MediaPolicy` (opaque `ImageSource::Custom`/preloaded payloads are callback-owned) |
+| `.image_resource(f)` | Structured image rewrite returning a GPUI `Resource`; both input URI and returned resource location are validated, and blocked inputs never call `f` |
 | `.link_unfiltered(f)` / `.image_source_unfiltered(f)` | Explicit full overrides that bypass policy (caller is the trust boundary) |
 | `.style(TextViewStyle)` / `.resolved_style(&Theme)` | Override or inspect the `TextViewStyle`; by default derived from Lace theme tokens |
 | `.compact_frontmatter(bool)` | Compact chat card (first three entries plus hidden count, with keyboard-accessible Show all and Fields/Source toggles); viewer card is expanded |
@@ -425,6 +426,11 @@ re-exports `MediaPolicy`).
   retained work; live nodes retain their current model until replaced/dropped.
   Failure/unsupported elements fall back to literal TeX with a subtle marker
   (`literal_math_fallback`); no HTML/CSS/JavaScript is injected.
+
+All math/diagram limits (`MAX_*`), `clear_math_cache`, `clear_diagram_cache`
+and the math/diagram helper functions are re-exported from
+`lace_gpui::markdown` when `mordant` is enabled (and from
+`lace_markdown_gpui` directly).
 
 ## The dock (`geometry`)
 

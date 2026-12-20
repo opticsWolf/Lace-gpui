@@ -310,19 +310,25 @@ GPUI code blocks/editor use the installed Theme.highlight_theme
 
 - **`lace-markdown`** (pure, no GPUI or `gpui-kit` dependency) owns the
   reusable pieces: `config` (`MarkdownFeatures`, `scan_frontmatter`),
-  `policy::MediaPolicy`, `theme` (`palette`, `mapping`, `zed`, `report`,
-  feature `syntect` `syntect` conversion, `import`), feature `mermaid` (pure
-  Mermaid SVG, implies `syntect`), feature `html-export` (Mordant HTML
-  renderer), features `outline`/`lint`/`chunker` and the `harness` union.
+  `policy::MediaPolicy` and single-pass `decode`, `theme` (`palette`,
+  `mapping`, `zed`, `report`, feature `syntect` `syntect` conversion,
+  `import`), feature `mermaid` (pure Mermaid SVG, implies `syntect`), feature
+  `html-export` (Mordant HTML renderer with Lace-owned bounded KaTeX math,
+  shared destination decoding and a `MAX_REGISTERED_EXPORT_THEMES = 32` theme
+  cap), features `outline`/`lint`/`chunker` and the `harness` union (chunk
+  ranges are AST/line-aware and `chunker` does not pull `mordant/chunker`).
   `vscode-jsonc` adds VSCode JSONC theme import. It never depends on GPUI.
-- **`lace-markdown-gpui`** is the GPUI surface: `MarkdownView`, `ChatMarkdown`
-  + `ChatMessage`/`ChatSegment`/`NativeSegment`, `code` (shared
+- **`lace-markdown-gpui`** is the GPUI surface: `MarkdownView` (including
+  policy-filtered link/image overrides and structured `image_resource`),
+  `ChatMarkdown` + `ChatMessage`/`ChatSegment`/`NativeSegment`, `code` (shared
   `TextViewStyle` helpers, copy actions, code-block actions), `extension`
-  (frontmatter/math renderers), `math` (MathML → native GPUI), `theme`
-  (`MarkdownPalette` projection) and feature `mordant-diagram` (`diagram`).
-  It depends on the patched `gpui-base` with its `mordant` feature and on
-  Mordant only for `std` + `math` (plus `roxmltree`), leaving diagram/export
-  engines out of the minimal parser build.
+  (frontmatter/math renderers with bounded keyed math scheduling), `math`
+  (MathML → native GPUI, shared `KatexContext` and validated layout-model LRU),
+  `theme` (`MarkdownPalette` projection) and feature `mordant-diagram`
+  (`diagram`: bounded queue/cache, shared per-key outcome+image payloads and
+  SVG/error caps). It depends on the patched `gpui-base` with its `mordant`
+  feature and on Mordant only for `std` + `math` (plus `roxmltree`), leaving
+  diagram/export engines out of the minimal parser build.
 - **Root features** (`lace-gpui`):
 
 | Feature | Requires GPUI? | Enables |
@@ -804,9 +810,9 @@ strings.
 | `lace-widgets` | Style tones/rules/paint, font scaling, glyph geometry, controls, menus, item views and lazy model fetch logic |
 | `crates/lace-viz` | Mesh/data validation, allocation/grid/render limits, camera precision/reference, transfer functions, rasterizer, volume raycasting, playback, d3 scales/contours/decimation, every `px` chart family, dual-axis interaction, annotations; `--features wgpu` adds GPU renderer/upload checks |
 | `crates/lace-viz-gpui` | `LinePlot` streaming/decimation/follow/SVG, `SceneView` caching/rendering, presenters and fallback, chart interaction and golden-image tests in `tests/golden.rs` (plus `wgpu` presenter tests) |
-| `crates/lace-markdown` | Palette/theme mapping, Zed/GPUI JSON round trips, Syntect conversion/import reports, frontmatter and `MediaPolicy` rules, pure Mermaid SVG/errors/limits, HTML export policy/raw HTML/frontmatter/CJK/highlight, harness outline/lint/fix/chunker feature semantics |
-| `crates/lace-markdown-gpui` | Shared code styling/copy, frontmatter/math renderers, `MediaPolicy` composition, keyed-state config identity, chat ranges/native-segment accessibility/streaming, diagram fence/cache/theme/card tests and public API shape |
-| `patches/gpui-base` (`--features mordant`) | Mordant AST conversion, source spans/UTF-8/CRLF invariants, streaming split-point and whole-parse guards, opaque extension hooks and panic fallback; native/HTML suites alongside |
+| `crates/lace-markdown` | Palette/theme mapping, Zed/GPUI JSON round trips, Syntect conversion/import reports, frontmatter and `MediaPolicy` rules, single-pass decoding, pure Mermaid SVG/errors/limits, HTML export policy/raw HTML/frontmatter/CJK/highlight, bounded KaTeX math and theme-registration caps, harness outline/lint/fix/chunk ranges and feature semantics |
+| `crates/lace-markdown-gpui` | Shared code styling/copy, frontmatter/math renderers, `MediaPolicy` composition and image callback/resource validation, keyed-state config identity, chat ranges/native-segment accessibility/streaming, bounded math scheduler/liveness, diagram fence/cache/theme/shared-payload caps/card tests and public API shape |
+| `patches/gpui-base` (`--features mordant`) | Mordant AST conversion, source spans/UTF-8/CRLF invariants, streaming split-point and whole-parse guards, exhaustive public-state split probe and 50 KB append benchmark, opaque extension hooks and panic fallback; native/HTML suites alongside |
 | `theme-studio` | Studio document defaults, JSON round trips, palette/override conversions and help-link coverage |
 
 Interactive behaviour is also checked by running `lace_workbench` (including

@@ -4245,7 +4245,7 @@ dependencies = [
 
 [[package]]
 name = "lace-gpui"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "gpui-kit",
  "lace-markdown",

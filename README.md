@@ -1,6 +1,6 @@
 # lace-gpui
 
-[![Version](https://img.shields.io/badge/version-0.4.2-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.0-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/github/license/opticsWolf/Lace-gpui)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.100%2B-orange?logo=rust)](rust-toolchain.toml)
 [![Edition](https://img.shields.io/badge/edition-2024-orange)](Cargo.toml)
@@ -26,14 +26,19 @@ token that misses a WCAG contrast or surface-separation floor. Lace-gpui ports:
   widget layer, glow buttons, an optional modern look and pill tabs;
 - a **custom LaceStyle widget library** (`lace-widgets`), a **Theme Studio**
   app, and a **visualization stack** (`lace-viz`, `lace-viz-gpui`) covering 2D
-  charts, 3D mesh/surface scenes and CPU/GPU/shared-texture presenters.
+  charts, 3D mesh/surface scenes and CPU/GPU/shared-texture presenters;
+- an **opt-in native Markdown stack** (`lace-markdown`, `lace-markdown-gpui`)
+  on Mordant 0.12: shared `SyntaxPalette` theme conversion, streaming GPUI
+  viewer/chat surfaces, frontmatter/math/footnotes/GFM rendering, lazy cached
+  Mermaid cards, and pure headless export/harness services, while `markdown-rs`
+  remains the default backend.
 
 The aim is screenshot parity with PySide Lace on the same theme, while keeping
 gpui-kit's widgets and dock behaviour underneath.
 
 ```toml
 [dependencies]
-lace-gpui = { version = "0.4", features = ["gpui-fast"] }
+lace-gpui = { version = "0.5", features = ["gpui-fast"] }
 ```
 
 See [docs/QUICKREF.md](docs/QUICKREF.md) for API snippets,
@@ -138,7 +143,7 @@ the same patch.
 
 ## Markdown (Mordant integration)
 
-The Markdown integration is opt-in and split across two crates:
+New in 0.5.0: the Markdown integration is opt-in and split across two crates:
 
 - **`lace-markdown`** (`crates/lace-markdown/`) is pure and GPUI-free: the
   canonical `SyntaxPalette`, Zed/GPUI `HighlightTheme` JSON bridge, Syntect
@@ -156,7 +161,7 @@ optionally `mordant-diagram`) on a GPUI build, or `mordant-export` /
 
 ```toml
 [dependencies]
-lace-gpui = { version = "0.4", features = [
+lace-gpui = { version = "0.5", features = [
     "gpui-fast", "mordant", "mordant-tree-sitter", "mordant-diagram",
 ] }
 ```

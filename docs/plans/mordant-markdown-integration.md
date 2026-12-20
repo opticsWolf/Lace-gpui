@@ -1,8 +1,8 @@
 # Mordant as an alternative Markdown backend for Lace-gpui
 
-**Status:** Phases 0–4 implemented on `dev_mordant` (Mordant opt-in, not default); Phase 5 hardening/release in progress (documentation and review fixes updated 2026-12-20)\
+**Status:** Phases 0–4 implemented and released in Lace-gpui 0.5.0 on `dev_mordant` (Mordant opt-in, not default); Phase 5 hardening/release in progress (documentation and review fixes updated 2026-12-20)\
 **Date:** 2026-12-20\
-**Lace-gpui branch:** `dev_mordant` (based on `main` @ `8a28163`, Lace-gpui 0.4.2; implementation commits through the docs update)\
+**Lace-gpui branch:** `dev_mordant` (based on `main` @ `8a28163`, Lace-gpui 0.4.2; released as Lace-gpui 0.5.0; implementation commits through the 0.5.0 docs update)\
 **Mordant branch:** `dev_gpui` (from `v0.12.0` @ `eed1bb8`, canonical clone at `D:\User\Documents\Python\mordant`; `register_syntect_theme`/`render_mermaid_svg` not yet published)\
 **Primary consumers:** Lace-gpui Markdown viewer, LLM chat window, harness/headless Markdown services
 
