@@ -10,8 +10,11 @@
 //! - applies safe default link/image policies from the shared
 //!   [`lace_markdown::MediaPolicy`] through GPUI's existing `TextView::link` /
 //!   `TextView::image_source` hooks (and composes those policies with
-//!   [`MarkdownView::link`] / [`MarkdownView::image_source`] overrides unless
-//!   trusted mode or an explicit `*_unfiltered` override is chosen);
+//!   [`MarkdownView::link`] / [`MarkdownView::image_source`] /
+//!   [`MarkdownView::image_resource`] overrides unless trusted mode or an
+//!   explicit `*_unfiltered` override is chosen; filtered image callbacks are
+//!   skipped for blocked inputs and their returned structured resources are
+//!   validated, while opaque `Custom`/preloaded payloads own their boundary);
 //! - keys its `TextViewState` by view ID, backend and [`MordantOptions`], so a
 //!   rerender with the same ID but changed parser settings reinitializes the
 //!   state while source updates with unchanged settings retain it;
@@ -32,7 +35,7 @@ use gpui_base::text::{
 use gpui_kit::component::theme::{ActiveTheme as _, Theme};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ElementId, HighlightStyle, ImageSource,
-    IntoElement, RenderOnce, SharedString, SharedUri, StyleRefinement, Window,
+    IntoElement, RenderOnce, Resource, SharedString, SharedUri, StyleRefinement, Window,
 };
 
 use crate::code;
@@ -80,7 +83,9 @@ enum LinkOverride {
 
 #[derive(Clone)]
 enum ImageOverride {
-    /// Run the override, then filter its result through [`MediaPolicy`].
+    /// Reject policy-disallowed inputs before running the override, then
+    /// validate any returned structured resource location through
+    /// [`MediaPolicy`].
     Filtered(ImageOverrideFn),
     /// Run the override and pass its result through without policy filtering.
     Unfiltered(ImageOverrideFn),
@@ -95,6 +100,36 @@ fn blocked_image_source() -> ImageSource {
 fn policy_image_source(policy: &MediaPolicy, uri: &SharedUri) -> ImageSource {
     if policy.allows_image(&uri.to_string()) {
         uri.clone().into()
+    } else {
+        blocked_image_source()
+    }
+}
+
+/// Validate a structured [`ImageSource`] result against `policy`.
+///
+/// GPUI's structured location variants are checked with
+/// [`MediaPolicy::allows_image`]: `Resource::Uri` by its URI string,
+/// `Resource::Path` by its path string (relative paths obey
+/// `allow_relative_images`; absolute paths with a drive/scheme prefix are
+/// rejected as an unknown scheme and rooted `/...` paths are relative
+/// references), and `Resource::Embedded` by its asset name. Already-loaded
+/// in-memory payloads (`Image`/`Render`) and opaque `Custom` loader closures
+/// have no structured location to validate and are treated as owning their
+/// own trust boundary.
+fn validate_image_source(policy: &MediaPolicy, source: ImageSource) -> ImageSource {
+    if policy.is_trusted() {
+        return source;
+    }
+    let allowed = match &source {
+        ImageSource::Resource(Resource::Uri(uri)) => policy.allows_image(&uri.to_string()),
+        ImageSource::Resource(Resource::Path(path)) => {
+            policy.allows_image(&path.to_string_lossy())
+        }
+        ImageSource::Resource(Resource::Embedded(name)) => policy.allows_image(name.as_ref()),
+        ImageSource::Image(_) | ImageSource::Render(_) | ImageSource::Custom(_) => true,
+    };
+    if allowed {
+        source
     } else {
         blocked_image_source()
     }
@@ -124,12 +159,13 @@ fn resolve_image_with(
     match mode {
         Some(ImageOverride::Unfiltered(override_fn)) => override_fn(uri),
         Some(ImageOverride::Filtered(override_fn)) => {
-            let resolved = override_fn(uri);
-            if policy.is_trusted() || policy.allows_image(&uri.to_string()) {
-                resolved
-            } else {
-                blocked_image_source()
+            // Reject a blocked input before invoking the consumer callback so
+            // a filtered resolver never runs for policy-denied sources.
+            if !policy.allows_image(&uri.to_string()) {
+                return blocked_image_source();
             }
+            let resolved = override_fn(uri);
+            validate_image_source(policy, resolved)
         }
         None => policy_image_source(policy, uri),
     }
@@ -351,13 +387,23 @@ impl MarkdownView {
     }
 
     /// Resolve each image URI through `f`, then apply this view's
-    /// [`MediaPolicy`] to the image URI.
+    /// [`MediaPolicy`] to both the input and any returned structured location.
     ///
-    /// `f` runs first; if the policy rejects the URI, the returned source is
-    /// replaced with a no-load custom source that never touches the network or
-    /// disk. Blocked `data:`, `file:` and relative image URLs therefore yield
-    /// no image even when `f` returns a resolver for them. Use
-    /// [`Self::image_source_unfiltered`] to bypass policy filtering entirely;
+    /// A policy-disallowed input URI is rejected **before** `f` runs, so a
+    /// filtered resolver callback is never invoked for blocked `data:`,
+    /// `file:` or relative image URLs. For an allowed input, `f` runs and any
+    /// returned structured resource location
+    /// (`ImageSource::Resource(Resource::Uri | Resource::Path |
+    /// Resource::Embedded)`) is validated with [`MediaPolicy::allows_image`]
+    /// against its URI/path/name string; a disallowed replacement is swapped
+    /// for a no-load custom source that never touches the network or disk.
+    ///
+    /// Already-loaded in-memory payloads (`ImageSource::Image` /
+    /// `ImageSource::Render`) and opaque loader closures
+    /// (`ImageSource::Custom`) carry no structured location that the policy
+    /// can inspect, so returning one explicitly makes the callback the trust
+    /// boundary for that payload. Use [`Self::image_source_unfiltered`] to
+    /// bypass policy filtering entirely (including the input check);
     /// [`Self::trusted_document`] / [`MediaPolicy::trusted`] also disables
     /// filtering.
     pub fn image_source<F>(mut self, f: F) -> Self
@@ -365,6 +411,24 @@ impl MarkdownView {
         F: Fn(&SharedUri) -> ImageSource + Send + Sync + 'static,
     {
         self.image_override = Some(ImageOverride::Filtered(Arc::new(f)));
+        self
+    }
+
+    /// Structured image rewrite: resolve each allowed image URI to a GPUI
+    /// [`Resource`] through `f`, validating both the input URI and the
+    /// returned resource location against this view's [`MediaPolicy`].
+    ///
+    /// This is a convenience wrapper over [`Self::image_source`] for callbacks
+    /// that only need to rewrite a location (URI, filesystem path or embedded
+    /// asset name) without constructing an opaque loader. Disallowed inputs
+    /// never invoke `f`; disallowed returned resources load nothing.
+    pub fn image_resource<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&SharedUri) -> Resource + Send + Sync + 'static,
+    {
+        self.image_override = Some(ImageOverride::Filtered(Arc::new(move |uri| {
+            ImageSource::Resource(f(uri))
+        })));
         self
     }
 
@@ -893,6 +957,173 @@ mod tests {
                 "image policy mismatch for {url:?}"
             );
         }
+    }
+
+    #[gpui_kit::test]
+    fn filtered_image_callbacks_validate_input_and_structured_result(
+        cx: &mut TestAppContext,
+    ) {
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use gpui_kit::{ImageCacheError, ImageFormat, RenderImage};
+
+        cx.update(gpui_base::init);
+        let blocked = SharedUri::from("data:image/png;base64,AAAA");
+        let allowed = SharedUri::from("https://example.com/a.png");
+
+        // A blocked input never invokes the callback.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let callback_calls = calls.clone();
+        let view = MarkdownView::new("image-callback-input", "").image_source(move |uri| {
+            callback_calls.fetch_add(1, Ordering::SeqCst);
+            ImageSource::Resource(Resource::Uri(uri.clone()))
+        });
+        assert!(matches!(
+            view.resolve_image(&blocked),
+            ImageSource::Custom(_)
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "blocked input skips callback");
+        assert!(matches!(
+            view.resolve_image(&allowed),
+            ImageSource::Resource(Resource::Uri(uri)) if uri == allowed
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // An allowed callback result whose location is allowed passes.
+        let view = MarkdownView::new("image-callback-rewrite", "").image_source(|_| {
+            ImageSource::Resource(Resource::Uri(SharedUri::from(
+                "https://cdn.example.com/rewritten.png",
+            )))
+        });
+        assert!(matches!(
+            view.resolve_image(&allowed),
+            ImageSource::Resource(Resource::Uri(uri))
+                if uri == SharedUri::from("https://cdn.example.com/rewritten.png")
+        ));
+
+        // An allowed input whose callback returns a blocked URI is neutralized.
+        let view = MarkdownView::new("image-callback-blocked-uri", "").image_source(|_| {
+            ImageSource::Resource(Resource::Uri(SharedUri::from("file:///secret.png")))
+        });
+        assert!(matches!(
+            view.resolve_image(&allowed),
+            ImageSource::Custom(_)
+        ));
+
+        // Relative/absolute filesystem paths are validated by path string:
+        // default policy rejects them, enabling relative images allows them.
+        let relative_path = PathBuf::from("images/diagram.svg");
+        let blocked_path = relative_path.clone();
+        let view = MarkdownView::new("image-callback-blocked-path", "").image_source(move |_| {
+            ImageSource::Resource(Resource::Path(blocked_path.clone().into()))
+        });
+        assert!(matches!(
+            view.resolve_image(&allowed),
+            ImageSource::Custom(_)
+        ));
+        let allowed_path = relative_path.clone();
+        let view = MarkdownView::new("image-callback-allowed-path", "")
+            .media_policy(MediaPolicy::default().allow_relative_images(true))
+            .image_source(move |_| {
+                ImageSource::Resource(Resource::Path(allowed_path.clone().into()))
+            });
+        assert!(matches!(
+            view.resolve_image(&allowed),
+            ImageSource::Resource(Resource::Path(path)) if path.as_ref() == relative_path.as_path()
+        ));
+        let absolute_path = PathBuf::from("/etc/secret.png");
+        let absolute_path_for_callback = absolute_path.clone();
+        let view =
+            MarkdownView::new("image-callback-blocked-absolute", "").image_source(move |_| {
+                ImageSource::Resource(Resource::Path(absolute_path_for_callback.clone().into()))
+            });
+        assert!(matches!(
+            view.resolve_image(&allowed),
+            ImageSource::Custom(_)
+        ));
+
+        // Embedded asset names are structured locations too.
+        let view = MarkdownView::new("image-callback-embedded", "")
+            .image_source(|_| ImageSource::Resource(Resource::Embedded("logo.png".into())));
+        assert!(matches!(
+            view.resolve_image(&allowed),
+            ImageSource::Custom(_)
+        ));
+
+        // Opaque loader closures and preloaded payloads own their boundary
+        // and pass through unchanged for allowed inputs.
+        type Loader = Arc<
+            dyn Fn(&mut Window, &mut App) -> Option<Result<Arc<RenderImage>, ImageCacheError>>,
+        >;
+        let opaque_calls = Arc::new(AtomicUsize::new(0));
+        let opaque_calls_for_callback = opaque_calls.clone();
+        let view = MarkdownView::new("image-callback-opaque", "").image_source(move |_| {
+            opaque_calls_for_callback.fetch_add(1, Ordering::SeqCst);
+            let loader: Loader = Arc::new(|_, _| None);
+            ImageSource::Custom(loader)
+        });
+        assert!(matches!(
+            view.resolve_image(&allowed),
+            ImageSource::Custom(_)
+        ));
+        assert_eq!(
+            opaque_calls.load(Ordering::SeqCst),
+            1,
+            "opaque loader callback runs for allowed inputs and its Custom source passes through"
+        );
+        let image = Arc::new(gpui_kit::Image::from_bytes(
+            ImageFormat::Svg,
+            b"<svg></svg>".to_vec(),
+        ));
+        let image_for_callback = image.clone();
+        let view = MarkdownView::new("image-callback-preloaded", "")
+            .image_source(move |_| ImageSource::Image(image_for_callback.clone()));
+        match view.resolve_image(&allowed) {
+            ImageSource::Image(returned) => {
+                assert!(Arc::ptr_eq(&returned, &image), "preloaded image passes unchanged")
+            }
+            _ => panic!("preloaded image should pass unchanged"),
+        }
+
+        // Structured rewrite API applies the same input/output policy.
+        let rewrites = Arc::new(AtomicUsize::new(0));
+        let rewrite_calls = rewrites.clone();
+        let rewrite_path = relative_path.clone();
+        let view = MarkdownView::new("image-resource", "").image_resource(move |_| {
+            rewrite_calls.fetch_add(1, Ordering::SeqCst);
+            Resource::Path(rewrite_path.clone().into())
+        });
+        assert!(matches!(
+            view.resolve_image(&blocked),
+            ImageSource::Custom(_)
+        ));
+        assert_eq!(
+            rewrites.load(Ordering::SeqCst),
+            0,
+            "blocked input skips structured rewrite"
+        );
+        assert!(matches!(
+            view.resolve_image(&allowed),
+            ImageSource::Custom(_)
+        ));
+        assert_eq!(rewrites.load(Ordering::SeqCst), 1);
+        let allowed_rewrite_path = relative_path.clone();
+        let view = MarkdownView::new("image-resource-allowed", "")
+            .media_policy(MediaPolicy::default().allow_relative_images(true))
+            .image_resource(move |_| Resource::Path(allowed_rewrite_path.clone().into()));
+        assert!(matches!(
+            view.resolve_image(&allowed),
+            ImageSource::Resource(Resource::Path(path)) if path.as_ref() == relative_path.as_path()
+        ));
+
+        // Explicit unfiltered overrides remain full escape hatches.
+        let view = MarkdownView::new("image-callback-unfiltered", "")
+            .image_source_unfiltered(|uri| ImageSource::Resource(Resource::Uri(uri.clone())));
+        assert!(matches!(
+            view.resolve_image(&blocked),
+            ImageSource::Resource(Resource::Uri(uri)) if uri == blocked
+        ));
     }
 
     #[test]

@@ -22,13 +22,24 @@
 //!   Diagram/Source toggle and Copy action. Invalid/oversized/panicking input
 //!   falls back to the source plus a subtle inline error badge.
 //!
-//! Memory model: the global LRU stores shared `Arc<DiagramOutcome>` values
-//! (SVG or error text) and accounts for their retained bytes. Each keyed block
-//! state holds at most one shared result plus one `Arc<Image>` built once when
-//! the result arrives; changing source/theme replaces both, and removing the
-//! block lets GPUI drop its keyed state. The LRU evicts least-recently-used
-//! entries when its entry or byte budget is exceeded (an oversized single
-//! entry is dropped rather than retained).
+//! Memory model: the global LRU stores a shared combined rendered payload
+//! ([`RenderedDiagram`]: the SVG/error outcome plus the `Arc<Image>` built from
+//! that SVG) per cache key, so every card for the same source+theme shares the
+//! exact same outcome and image `Arc` constructed once per key rather than
+//! copying SVG bytes into a per-card image. Cache byte accounting includes both
+//! the stored outcome bytes and the shared image byte buffer, and each rendered
+//! result is bounded: SVG output over [`MAX_DIAGRAM_SVG_BYTES`] becomes a
+//! structured error/source fallback without retaining the huge SVG/image, and
+//! error messages are truncated to [`MAX_DIAGRAM_ERROR_BYTES`].
+//!
+//! The configured LRU caps are not a cap on all live bytes: an actively
+//! displayed card's keyed state retains its current shared `Arc<RenderedDiagram>`
+//! outside the global LRU until its source/theme changes (which drops the old
+//! reference) or the card is removed/hidden and GPUI drops its keyed state.
+//! Thus live bytes are bounded by the active/retained cards (one payload per
+//! card, each bounded per-result) plus the LRU's own entry/byte budgets. The
+//! LRU evicts least-recently-used entries when its entry or byte budget is
+//! exceeded (an oversized single entry is dropped rather than retained).
 //!
 //! No `resvg`/`tiny-skia` raster path is compiled here (`mordant-diagram-raster`
 //! remains optional/deferred). No HTML wrapper or remote renderer is used.
@@ -58,8 +69,22 @@ pub const DIAGRAM_CACHE_SCHEMA_VERSION: u32 = 1;
 /// Maximum number of entries retained in the process-wide diagram cache.
 pub const MAX_DIAGRAM_CACHE_ENTRIES: usize = 64;
 
-/// Maximum total SVG/error bytes retained in the process-wide diagram cache.
+/// Maximum total accounted retained bytes (outcome text + shared SVG image
+/// bytes) in the process-wide diagram cache.
 pub const MAX_DIAGRAM_CACHE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum SVG bytes accepted for one rendered Mermaid result.
+///
+/// A render producing a larger SVG is converted into a structured error/source
+/// fallback before constructing an `Image`, so an oversized result is never
+/// retained in the cache or in a card.
+pub const MAX_DIAGRAM_SVG_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum retained bytes for one Mermaid error message.
+///
+/// Longer renderer/precheck error strings are truncated on a UTF-8 boundary
+/// before being stored in the cache or shown on a card.
+pub const MAX_DIAGRAM_ERROR_BYTES: usize = 1024;
 
 /// Maximum number of Mermaid renders running at once.
 ///
@@ -127,26 +152,102 @@ impl DiagramCacheKey {
     }
 }
 
+/// Combined rendered payload cached and shared by reference per diagram key.
+///
+/// Contains the (capped) SVG/error outcome and the `Arc<Image>` decoded from
+/// that SVG. Cards hold an `Arc<RenderedDiagram>` rather than copying the SVG
+/// bytes into their own image/outcome, so duplicate cards and cache reuse
+/// share both the outcome and the exact same image allocation.
+#[derive(Debug)]
+pub(crate) struct RenderedDiagram {
+    pub(crate) outcome: DiagramOutcome,
+    pub(crate) image: Option<Arc<Image>>,
+    bytes: usize,
+}
+
+impl RenderedDiagram {
+    /// Normalize raw renderer/precheck outcome under the per-result caps and
+    /// build the shared image once for accepted SVG output.
+    fn from_outcome(outcome: DiagramOutcome) -> Self {
+        let outcome = normalize_diagram_outcome(outcome);
+        let image = match &outcome {
+            Ok(svg) => Some(Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                svg.as_bytes().to_vec(),
+            ))),
+            Err(_) => None,
+        };
+        let outcome_bytes = match &outcome {
+            Ok(svg) => svg.len(),
+            Err(message) => message.len(),
+        };
+        let image_bytes = image
+            .as_ref()
+            .map(|image| image.bytes.len())
+            .unwrap_or(0);
+        Self {
+            outcome,
+            image,
+            bytes: outcome_bytes.saturating_add(image_bytes),
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+fn truncate_utf8(message: &str, max_bytes: usize) -> String {
+    if message.len() <= max_bytes {
+        return message.to_owned();
+    }
+    if max_bytes == 0 {
+        return String::new();
+    }
+    const ELLIPSIS: &str = "\u{2026}";
+    if max_bytes < ELLIPSIS.len() {
+        return ".".repeat(max_bytes);
+    }
+    let budget = max_bytes - ELLIPSIS.len();
+    let mut end = budget.min(message.len());
+    while end > 0 && !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut truncated = String::with_capacity(end + ELLIPSIS.len());
+    truncated.push_str(&message[..end]);
+    truncated.push_str(ELLIPSIS);
+    truncated
+}
+
+/// Apply the per-result SVG size cap and error-message length cap.
+fn normalize_diagram_outcome(outcome: DiagramOutcome) -> DiagramOutcome {
+    match outcome {
+        Ok(svg) if svg.len() > MAX_DIAGRAM_SVG_BYTES => Err(format!(
+            "Mermaid diagram output is {} bytes, exceeding the {} byte limit",
+            svg.len(),
+            MAX_DIAGRAM_SVG_BYTES
+        )),
+        Ok(svg) => Ok(svg),
+        Err(message) => Err(truncate_utf8(&message, MAX_DIAGRAM_ERROR_BYTES)),
+    }
+}
+
 #[derive(Debug)]
 struct CacheEntry {
     last_used: u64,
-    result: Arc<DiagramOutcome>,
+    rendered: Arc<RenderedDiagram>,
 }
 
 impl CacheEntry {
     fn bytes(&self) -> usize {
-        outcome_bytes(&self.result)
-    }
-}
-
-fn outcome_bytes(result: &DiagramOutcome) -> usize {
-    match result {
-        Ok(svg) => svg.len(),
-        Err(message) => message.len(),
+        self.rendered.retained_bytes()
     }
 }
 
 /// Bounded least-recently-used cache of rendered diagram results.
+///
+/// Entries store a combined [`RenderedDiagram`] (outcome + shared image) and
+/// account for both outcome and image bytes in [`Self::total_bytes`].
 #[derive(Debug)]
 pub struct DiagramCache {
     entries: HashMap<DiagramCacheKey, CacheEntry>,
@@ -173,31 +274,39 @@ impl DiagramCache {
         }
     }
 
-    /// Look up a rendered result, cloning the outcome for external callers.
+    /// Look up a rendered outcome, cloning the SVG/error string for external
+    /// callers.
     ///
-    /// Internal GPUI paths use [`Self::get_shared`] so the SVG/error string is
-    /// shared through an `Arc` instead of copied.
+    /// Internal GPUI paths use [`Self::get_rendered`] so the combined outcome
+    /// and shared `Arc<Image>` are passed by cheap `Arc` clone without copying.
     pub fn get(&mut self, key: &DiagramCacheKey) -> Option<DiagramOutcome> {
-        self.get_shared(key).map(|result| (*result).clone())
+        self.get_rendered(key).map(|rendered| rendered.outcome.clone())
     }
 
-    pub(crate) fn get_shared(&mut self, key: &DiagramCacheKey) -> Option<Arc<DiagramOutcome>> {
+    pub(crate) fn get_rendered(
+        &mut self,
+        key: &DiagramCacheKey,
+    ) -> Option<Arc<RenderedDiagram>> {
         self.tick = self.tick.wrapping_add(1);
         let entry = self.entries.get_mut(key)?;
         entry.last_used = self.tick;
-        Some(entry.result.clone())
+        Some(entry.rendered.clone())
     }
 
     pub fn insert(&mut self, key: DiagramCacheKey, result: DiagramOutcome) {
-        self.insert_shared(key, Arc::new(result));
+        self.insert_rendered(key, Arc::new(RenderedDiagram::from_outcome(result)));
     }
 
-    pub(crate) fn insert_shared(&mut self, key: DiagramCacheKey, result: Arc<DiagramOutcome>) {
+    pub(crate) fn insert_rendered(
+        &mut self,
+        key: DiagramCacheKey,
+        rendered: Arc<RenderedDiagram>,
+    ) {
         self.tick = self.tick.wrapping_add(1);
-        let new_bytes = outcome_bytes(&result);
+        let new_bytes = rendered.retained_bytes();
         let entry = CacheEntry {
             last_used: self.tick,
-            result,
+            rendered,
         };
         if let Some(previous) = self.entries.insert(key, entry) {
             self.total_bytes = self.total_bytes.saturating_sub(previous.bytes());
@@ -260,18 +369,21 @@ fn cache_lock() -> std::sync::MutexGuard<'static, DiagramCache> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn global_cache_get(key: &DiagramCacheKey) -> Option<Arc<DiagramOutcome>> {
-    cache_lock().get_shared(key)
+fn global_cache_get(key: &DiagramCacheKey) -> Option<Arc<RenderedDiagram>> {
+    cache_lock().get_rendered(key)
 }
 
-fn global_cache_insert_shared(key: DiagramCacheKey, result: Arc<DiagramOutcome>) {
-    cache_lock().insert_shared(key, result);
+fn global_cache_insert_rendered(key: DiagramCacheKey, rendered: Arc<RenderedDiagram>) {
+    cache_lock().insert_rendered(key, rendered);
 }
 
 /// Clear the process-wide Mermaid SVG cache.
 ///
 /// Useful for explicit memory cleanup and tests; normal theme/source changes
 /// invalidate entries through the key without clearing unrelated entries.
+/// Cards currently displayed keep their own shared payload `Arc` until their
+/// key/source changes or the card is removed, so clearing the cache does not
+/// retroactively grab live card payloads.
 pub fn clear_diagram_cache() {
     cache_lock().clear();
 }
@@ -549,8 +661,7 @@ struct PendingRender {
 #[derive(Clone, Debug, Default)]
 struct DiagramSnapshot {
     mode: DiagramMode,
-    result: Option<Arc<DiagramOutcome>>,
-    image: Option<Arc<Image>>,
+    rendered: Option<Arc<RenderedDiagram>>,
     pending: bool,
 }
 
@@ -559,8 +670,7 @@ struct DiagramBlockState {
     input_key: Option<DiagramCacheKey>,
     generation: u64,
     in_flight: Option<(u64, DiagramCacheKey)>,
-    result: Option<Arc<DiagramOutcome>>,
-    image: Option<Arc<Image>>,
+    rendered: Option<Arc<RenderedDiagram>>,
     mode: DiagramMode,
 }
 
@@ -573,18 +683,19 @@ impl DiagramBlockState {
     ///
     /// Returns a request to render in the background only when the key is not
     /// cached, not already pending, and changed since the last frame. A new key
-    /// bumps the generation so older tasks are discarded when they finish.
-    /// Empty or oversized sources become immediate error results without a
-    /// request; the caller caches that error.
+    /// bumps the generation so older tasks are discarded when they finish and
+    /// drops the previous shared payload reference promptly. Empty or oversized
+    /// sources become immediate bounded error results without a request; the
+    /// caller caches that error.
     fn sync_input(
         &mut self,
         key: DiagramCacheKey,
         source: &str,
         palette: &SyntaxPalette,
-        cached: Option<Arc<DiagramOutcome>>,
+        cached: Option<Arc<RenderedDiagram>>,
     ) -> Option<PendingRender> {
         if self.input_key == Some(key) {
-            if self.result.is_some() {
+            if self.rendered.is_some() {
                 return None;
             }
             if self.in_flight == Some((self.generation, key)) {
@@ -598,8 +709,7 @@ impl DiagramBlockState {
             self.input_key = Some(key);
             self.generation = self.generation.wrapping_add(1);
             self.in_flight = None;
-            self.image = None;
-            self.result = None;
+            self.rendered = None;
             if let Some(cached) = cached {
                 self.set_result(cached);
                 return None;
@@ -608,7 +718,7 @@ impl DiagramBlockState {
 
         if let Err(error) = precheck_mermaid_source(source) {
             self.in_flight = None;
-            self.set_result(Arc::new(Err(error)));
+            self.set_result(Arc::new(RenderedDiagram::from_outcome(Err(error))));
             return None;
         }
 
@@ -621,9 +731,8 @@ impl DiagramBlockState {
         })
     }
 
-    fn set_result(&mut self, result: Arc<DiagramOutcome>) {
-        self.image = image_for_outcome(&result);
-        self.result = Some(result);
+    fn set_result(&mut self, rendered: Arc<RenderedDiagram>) {
+        self.rendered = Some(rendered);
     }
 
     fn cancel_pending(&mut self, generation: u64, key: DiagramCacheKey) {
@@ -646,22 +755,21 @@ impl DiagramBlockState {
         &mut self,
         generation: u64,
         key: DiagramCacheKey,
-        result: Arc<DiagramOutcome>,
+        rendered: Arc<RenderedDiagram>,
     ) -> bool {
         if self.input_key != Some(key) || self.generation != generation {
             return false;
         }
         self.in_flight = None;
-        self.set_result(result);
+        self.set_result(rendered);
         true
     }
 
     fn snapshot(&self) -> DiagramSnapshot {
         DiagramSnapshot {
             mode: self.mode,
-            result: self.result.clone(),
-            image: self.image.clone(),
-            pending: self.in_flight.is_some() && self.result.is_none(),
+            rendered: self.rendered.clone(),
+            pending: self.in_flight.is_some() && self.rendered.is_none(),
         }
     }
 
@@ -672,15 +780,6 @@ impl DiagramBlockState {
         self.mode = mode;
         true
     }
-}
-
-fn image_for_outcome(result: &DiagramOutcome) -> Option<Arc<Image>> {
-    result.as_ref().ok().map(|svg| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Svg,
-            svg.as_bytes().to_vec(),
-        ))
-    })
 }
 
 fn precheck_mermaid_source(source: &str) -> Result<(), String> {
@@ -699,7 +798,9 @@ fn precheck_mermaid_source(source: &str) -> Result<(), String> {
 }
 
 fn render_diagram_outcome(source: &str, palette: &SyntaxPalette) -> DiagramOutcome {
-    lace_markdown::mermaid::render_svg(source, palette).map_err(|error| error.to_string())
+    normalize_diagram_outcome(
+        lace_markdown::mermaid::render_svg(source, palette).map_err(|error| error.to_string()),
+    )
 }
 
 #[derive(Clone)]
@@ -862,10 +963,18 @@ fn enqueue_diagram_render(
                 .background_executor()
                 .spawn(async move { render_diagram_outcome(&source, &palette) })
                 .await;
-            let outcome = Arc::new(outcome);
-            global_cache_insert_shared(request.key, outcome.clone());
+            // Re-check the cache after rendering: if another worker filled the
+            // same key while this render ran, share its combined payload so all
+            // cards for the key reference the exact same outcome/image `Arc`.
+            let rendered = if let Some(cached) = global_cache_get(&request.key) {
+                cached
+            } else {
+                let rendered = Arc::new(RenderedDiagram::from_outcome(outcome));
+                global_cache_insert_rendered(request.key, rendered.clone());
+                rendered
+            };
             let _ = request.entity.update(cx, |state, cx| {
-                if state.apply_result(request.generation, request.key, outcome) {
+                if state.apply_result(request.generation, request.key, rendered) {
                     cx.notify();
                 }
             });
@@ -938,8 +1047,8 @@ pub fn render_mermaid_code_block(
     if cached.is_none()
         && let Err(error) = precheck_mermaid_source(&source)
     {
-        let shared = Arc::new(Err(error));
-        global_cache_insert_shared(key, shared.clone());
+        let shared = Arc::new(RenderedDiagram::from_outcome(Err(error)));
+        global_cache_insert_rendered(key, shared.clone());
         cached = Some(shared);
     }
     let mut pending = None;
@@ -960,13 +1069,17 @@ pub fn render_mermaid_code_block(
 
     let default_element = context.into_default();
     let error = snapshot
-        .result
+        .rendered
         .as_deref()
-        .and_then(|result| result.as_ref().err());
-    let show_diagram = snapshot.mode == DiagramMode::Diagram && snapshot.image.is_some();
+        .and_then(|rendered| rendered.outcome.as_ref().err());
+    let image = snapshot
+        .rendered
+        .as_deref()
+        .and_then(|rendered| rendered.image.clone());
+    let show_diagram = snapshot.mode == DiagramMode::Diagram && image.is_some();
 
     let body: AnyElement = if show_diagram {
-        let image = snapshot.image.clone().expect("checked above");
+        let image = image.expect("checked above");
         div()
             .id(ElementId::Name(
                 format!("lace-mermaid-diagram-image-{block_id:016x}").into(),
@@ -1291,12 +1404,179 @@ mod tests {
         let palette = SyntaxPalette::default();
         let source = "flowchart TD\nA-->B";
         let key = DiagramCacheKey::new(source, &palette);
-        let shared: Arc<DiagramOutcome> = Arc::new(Ok("<svg></svg>".into()));
+        let shared: Arc<RenderedDiagram> =
+            Arc::new(RenderedDiagram::from_outcome(Ok("<svg></svg>".into())));
         let mut cache = DiagramCache::default();
-        cache.insert_shared(key, shared.clone());
-        let hit = cache.get_shared(&key).expect("cached result");
-        assert!(Arc::ptr_eq(&shared, &hit), "cache shares the Arc result");
-        assert_eq!(cache.total_bytes(), "<svg></svg>".len());
+        cache.insert_rendered(key, shared.clone());
+        let hit = cache.get_rendered(&key).expect("cached result");
+        assert!(Arc::ptr_eq(&shared, &hit), "cache shares the Arc payload");
+        assert!(
+            hit.image.is_some(),
+            "shared payload builds one SVG image once"
+        );
+        assert_eq!(
+            cache.total_bytes(),
+            "<svg></svg>".len() * 2,
+            "byte accounting includes stored outcome and shared image bytes"
+        );
+    }
+
+    #[test]
+    fn rendered_payload_shares_image_identity_across_duplicate_cards_and_cache_reuse() {
+        let palette = SyntaxPalette::default();
+        let source = "flowchart TD\nA-->B";
+        let key = DiagramCacheKey::new(source, &palette);
+        let mut cache = DiagramCache::default();
+        cache.insert(key, Ok("<svg>shared</svg>".into()));
+
+        let first = cache.get_rendered(&key).expect("first cache hit");
+        let second = cache.get_rendered(&key).expect("second cache hit");
+        assert!(Arc::ptr_eq(&first, &second), "cache returns the same payload");
+        assert!(
+            Arc::ptr_eq(
+                first.image.as_ref().expect("first image"),
+                second.image.as_ref().expect("second image")
+            ),
+            "duplicate cache users share the exact same Arc<Image>"
+        );
+
+        let mut card_a = DiagramBlockState::new();
+        let mut card_b = DiagramBlockState::new();
+        assert!(
+            card_a
+                .sync_input(key, source, &palette, cache.get_rendered(&key))
+                .is_none()
+        );
+        assert!(
+            card_b
+                .sync_input(key, source, &palette, cache.get_rendered(&key))
+                .is_none()
+        );
+        let rendered_a = card_a.rendered.as_ref().expect("card A payload");
+        let rendered_b = card_b.rendered.as_ref().expect("card B payload");
+        assert!(Arc::ptr_eq(rendered_a, rendered_b));
+        assert!(
+            Arc::ptr_eq(
+                rendered_a.image.as_ref().expect("card A image"),
+                rendered_b.image.as_ref().expect("card B image")
+            ),
+            "duplicate cards never build their own image payload"
+        );
+    }
+
+    #[test]
+    fn eviction_replacement_and_key_change_release_shared_payload_references() {
+        let palette = SyntaxPalette::default();
+        let key_a = DiagramCacheKey::new("flowchart TD\nA-->B", &palette);
+        let key_b = DiagramCacheKey::new("flowchart TD\nC-->D", &palette);
+        let payload_a = Arc::new(RenderedDiagram::from_outcome(Ok(
+            "<svg>a</svg>".into(),
+        )));
+        let mut cache = DiagramCache::new(1, MAX_DIAGRAM_CACHE_BYTES);
+        cache.insert_rendered(key_a, payload_a.clone());
+        assert_eq!(Arc::strong_count(&payload_a), 2);
+
+        // A card holds a clone of the shared payload outside the cache.
+        let mut state = DiagramBlockState::new();
+        assert!(
+            state
+                .sync_input(key_a, "flowchart TD\nA-->B", &palette, cache.get_rendered(&key_a))
+                .is_none()
+        );
+        assert_eq!(Arc::strong_count(&payload_a), 3);
+
+        let payload_b = Arc::new(RenderedDiagram::from_outcome(Ok(
+            "<svg>b</svg>".into(),
+        )));
+        cache.insert_rendered(key_b, payload_b.clone());
+        assert_eq!(
+            Arc::strong_count(&payload_a),
+            2,
+            "cache eviction drops its reference while the live card retains its payload"
+        );
+        assert_eq!(Arc::strong_count(&payload_b), 2);
+
+        // Changing the card's key drops the old payload reference promptly.
+        let pending = state.sync_input(key_b, "flowchart TD\nC-->D", &palette, None);
+        assert!(pending.is_some());
+        assert_eq!(
+            Arc::strong_count(&payload_a),
+            1,
+            "key change releases the card's previous payload"
+        );
+
+        // Replacing a cached key and clearing the cache release cache references.
+        let payload_b_new = Arc::new(RenderedDiagram::from_outcome(Ok(
+            "<svg>b new</svg>".into(),
+        )));
+        cache.insert_rendered(key_b, payload_b_new.clone());
+        assert_eq!(
+            Arc::strong_count(&payload_b),
+            1,
+            "replacing a cached key releases the previous payload"
+        );
+        cache.clear();
+        assert_eq!(Arc::strong_count(&payload_b_new), 1);
+    }
+
+    #[test]
+    fn per_result_caps_reject_oversized_svg_and_bound_error_messages() {
+        let oversized_svg = format!(
+            "<svg>{}</svg>",
+            "x".repeat(MAX_DIAGRAM_SVG_BYTES)
+        );
+        assert!(oversized_svg.len() > MAX_DIAGRAM_SVG_BYTES);
+        let rendered = RenderedDiagram::from_outcome(Ok(oversized_svg.clone()));
+        let err = rendered
+            .outcome
+            .as_ref()
+            .err()
+            .expect("oversized output becomes a structured error");
+        assert!(err.contains("exceeding"), "{err}");
+        assert!(
+            rendered.image.is_none(),
+            "oversized output never builds/retains an image"
+        );
+        assert!(
+            rendered.retained_bytes() <= MAX_DIAGRAM_ERROR_BYTES + 128,
+            "oversized output retains only the bounded error message"
+        );
+
+        let palette = SyntaxPalette::default();
+        let key = DiagramCacheKey::new("oversized-outcome", &palette);
+        let mut cache = DiagramCache::default();
+        cache.insert(key, Ok(oversized_svg));
+        assert!(matches!(
+            cache.get(&key),
+            Some(Err(message)) if message.contains("exceeding")
+        ));
+        assert!(
+            cache.total_bytes() <= MAX_DIAGRAM_ERROR_BYTES + 128,
+            "cache retains only the bounded error, not the huge SVG/image"
+        );
+
+        let long_error = format!(
+            "prefix-{}-suffix",
+            "e".repeat(MAX_DIAGRAM_ERROR_BYTES * 4)
+        );
+        let rendered = RenderedDiagram::from_outcome(Err(long_error));
+        let err = rendered.outcome.as_ref().err().expect("error");
+        assert!(
+            err.len() <= MAX_DIAGRAM_ERROR_BYTES,
+            "error length {} exceeds {}",
+            err.len(),
+            MAX_DIAGRAM_ERROR_BYTES
+        );
+        assert!(err.starts_with("prefix-"));
+        assert!(err.ends_with('\u{2026}'));
+        assert!(rendered.image.is_none());
+
+        // Truncation never splits a UTF-8 code point.
+        let multibyte = "\u{e9}".repeat(MAX_DIAGRAM_ERROR_BYTES);
+        let rendered = RenderedDiagram::from_outcome(Err(multibyte));
+        let err = rendered.outcome.as_ref().err().expect("error");
+        assert!(err.len() <= MAX_DIAGRAM_ERROR_BYTES);
+        assert!(err.ends_with('\u{2026}'));
     }
 
     #[test]
@@ -1385,7 +1665,7 @@ mod tests {
         assert!(cache.get(&other_source).is_none());
         assert!(cache.get(&other_theme).is_none());
         assert_eq!(cache.len(), 1);
-        assert_eq!(cache.total_bytes(), "<svg></svg>".len());
+        assert_eq!(cache.total_bytes(), "<svg></svg>".len() * 2);
     }
 
     #[test]
@@ -1420,20 +1700,20 @@ mod tests {
         let mut state = DiagramBlockState::new();
 
         let pending_a = state
-            .sync_input(key_a, source_a, &palette, cache.get_shared(&key_a))
+            .sync_input(key_a, source_a, &palette, cache.get_rendered(&key_a))
             .expect("first frame schedules a render");
         assert_eq!(pending_a.generation, 1);
         assert!(state.is_current(pending_a.generation, pending_a.key));
         assert!(
             state
-                .sync_input(key_a, source_a, &palette, cache.get_shared(&key_a))
+                .sync_input(key_a, source_a, &palette, cache.get_rendered(&key_a))
                 .is_none(),
             "same key is not scheduled twice while in flight"
         );
 
         // Source/theme changes before the first render completes.
         let pending_b = state
-            .sync_input(key_b, source_b, &palette, cache.get_shared(&key_b))
+            .sync_input(key_b, source_b, &palette, cache.get_rendered(&key_b))
             .expect("changed key schedules a new render");
         assert_eq!(pending_b.generation, 2);
         assert!(!state.is_current(pending_a.generation, pending_a.key));
@@ -1443,36 +1723,43 @@ mod tests {
             !state.apply_result(
                 pending_a.generation,
                 pending_a.key,
-                Arc::new(Ok("old svg".into()))
+                Arc::new(RenderedDiagram::from_outcome(Ok("old svg".into())))
             ),
             "stale result is discarded"
         );
-        assert!(state.result.is_none(), "stale result did not replace state");
+        assert!(
+            state.rendered.is_none(),
+            "stale result did not replace state"
+        );
         assert!(state.apply_result(
             pending_b.generation,
             pending_b.key,
-            Arc::new(Ok("new svg".into()))
+            Arc::new(RenderedDiagram::from_outcome(Ok("new svg".into())))
         ));
-        assert_eq!(
-            state.result.as_deref(),
-            Some(&Ok("new svg".to_string()))
+        let rendered = state.rendered.as_deref().expect("rendered payload");
+        assert_eq!(rendered.outcome, Ok("new svg".to_string()));
+        assert!(
+            rendered.image.is_some(),
+            "SVG result carries its shared image"
         );
-        assert!(state.image.is_some(), "SVG result builds a shared image");
 
         // A fresh block with the same key hits the shared cache immediately.
         cache.insert(key_b, Ok("new svg".into()));
         let mut fresh = DiagramBlockState::new();
-        let cached = cache.get_shared(&key_b);
+        let cached = cache.get_rendered(&key_b);
         assert!(
             fresh
                 .sync_input(key_b, source_b, &palette, cached)
                 .is_none()
         );
         assert_eq!(
-            fresh.result.as_deref(),
-            Some(&Ok("new svg".to_string()))
+            fresh
+                .rendered
+                .as_deref()
+                .map(|rendered| rendered.outcome.clone()),
+            Some(Ok("new svg".to_string()))
         );
-        assert!(fresh.image.is_some());
+        assert!(fresh.rendered.as_deref().and_then(|r| r.image.as_ref()).is_some());
     }
 
     #[test]
@@ -1489,8 +1776,11 @@ mod tests {
         );
         assert!(
             matches!(
-                state.result.as_deref(),
-                Some(Err(message)) if message.contains("exceeding")
+                state
+                    .rendered
+                    .as_deref()
+                    .and_then(|rendered| rendered.outcome.as_ref().err()),
+                Some(message) if message.contains("exceeding")
             ),
             "oversized input becomes an immediate error result"
         );
@@ -1499,7 +1789,13 @@ mod tests {
         let empty_key = DiagramCacheKey::new("   ", &palette);
         let mut empty = DiagramBlockState::new();
         assert!(empty.sync_input(empty_key, "   ", &palette, None).is_none());
-        assert!(matches!(empty.result.as_deref(), Some(Err(_))));
+        assert!(matches!(
+            empty
+                .rendered
+                .as_deref()
+                .and_then(|rendered| rendered.outcome.as_ref().err()),
+            Some(_)
+        ));
     }
 
     #[test]
@@ -1702,7 +1998,7 @@ mod tests {
         });
         cx.run_until_parked();
         entity.read_with(cx, |state, _| {
-            assert!(state.result.is_none(), "stale result was not applied");
+            assert!(state.rendered.is_none(), "stale result was not applied");
             assert_eq!(state.input_key, Some(key_b));
         });
     }

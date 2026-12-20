@@ -5,14 +5,22 @@
 //!   chat; invalid/empty YAML falls back to literal source);
 //! - `math.block` / `math.inline` -> native MathML layout via [`crate::math`],
 //!   with literal-TeX fallback. Conversion runs on GPUI's background executor
-//!   with a generation guard and bounded validated-model cache; while pending
-//!   or streaming the node shows plain literal TeX, and only completed failures
-//!   add the subtle error marker;
+//!   through a per-app bounded, keyed scheduler
+//!   ([`crate::math::MAX_PENDING_MATH_CONVERSIONS`] pending distinct keys and
+//!   [`crate::math::MAX_CONCURRENT_MATH_CONVERSIONS`] active conversions):
+//!   identical `(normalized tex, display)` requests share one background
+//!   conversion, dead or superseded waiters are dropped before conversion,
+//!   and a generation/current-input guard filters publication. The validated
+//!   model cache is separately bounded; a live node retains its own
+//!   `Arc<MathModel>` outside the cache until its input changes or its keyed
+//!   state is dropped. While pending or streaming the node shows plain literal
+//!   TeX, and only completed failures add the subtle error marker;
 //! - unknown opaque kinds (including `html.block`/`html.inline` when raw HTML
 //!   is explicitly enabled) are left to `TextView`'s default plain/Markdown
 //!   fallback, which preserves their exact source range and selectable text.
 //!   No raw HTML is ever executed.
 
+use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -30,7 +38,8 @@ use gpui_kit::{
 };
 
 use crate::math::{
-    MathError, MathModel, MathStyle, cached_math_model, convert_math_model,
+    MAX_CONCURRENT_MATH_CONVERSIONS, MAX_PENDING_MATH_CONVERSIONS, MathError, MathModel,
+    MathModelKey, MathStyle, cached_math_model, cached_math_model_for_key, convert_math_model,
     literal_math_fallback, literal_math_pending, precheck_math_source,
 };
 use crate::theme::MarkdownPalette;
@@ -444,11 +453,10 @@ fn math_style_for_theme(cx: &mut App, size: f32) -> MathStyle {
         .with_font_family(theme.font_family.clone())
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct MathRequest {
     generation: u64,
-    tex: Arc<str>,
-    display: bool,
+    key: MathModelKey,
 }
 
 #[derive(Default)]
@@ -469,6 +477,7 @@ impl MathNodeState {
     ///
     /// Cached models and immediate precheck errors need no background work;
     /// otherwise one conversion request is returned and tracked by generation.
+    /// Changing the input drops any previous `Arc<MathModel>` promptly.
     fn sync_input(
         &mut self,
         tex: &str,
@@ -492,9 +501,11 @@ impl MathNodeState {
             }
             if let Some(cached) = cached {
                 self.model = Some(cached);
+                self.error = None;
                 return None;
             }
             if let Some(error) = precheck_error {
+                self.model = None;
                 self.error = Some(error);
                 return None;
             }
@@ -511,18 +522,34 @@ impl MathNodeState {
         self.in_flight = Some(self.generation);
         Some(MathRequest {
             generation: self.generation,
-            tex: Arc::from(normalized),
-            display,
+            key: MathModelKey {
+                tex: normalized.to_owned(),
+                display,
+            },
         })
+    }
+
+    /// Whether `(generation, key)` is still the request this node is waiting
+    /// for. Used by the scheduler to drop superseded work before conversion
+    /// and to guard publication.
+    fn is_current(&self, generation: u64, key: &MathModelKey) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(|(current_tex, current_display)| {
+                current_tex == &key.tex && *current_display == key.display
+            })
+            && self.generation == generation
+            && self.in_flight == Some(generation)
     }
 
     /// Apply a completed background conversion only when it is still current.
     fn apply_result(
         &mut self,
         generation: u64,
+        key: &MathModelKey,
         result: Result<Arc<MathModel>, MathError>,
     ) -> bool {
-        if self.generation != generation || self.in_flight != Some(generation) {
+        if !self.is_current(generation, key) {
             return false;
         }
         self.in_flight = None;
@@ -537,6 +564,19 @@ impl MathNodeState {
             }
         }
         true
+    }
+
+    /// Clear the in-flight marker when a request could not be admitted to the
+    /// pending queue, allowing a later frame to retry.
+    fn cancel_pending(&mut self, generation: u64, key: &MathModelKey) {
+        if self.generation == generation
+            && self.in_flight == Some(generation)
+            && self.input.as_ref().is_some_and(|(tex, display)| {
+                tex == &key.tex && *display == key.display
+            })
+        {
+            self.in_flight = None;
+        }
     }
 
     fn snapshot(&self) -> MathSnapshot {
@@ -576,28 +616,255 @@ fn math_state_key(
     )
 }
 
-fn spawn_math_conversion(
+#[derive(Clone)]
+struct MathWaiter {
     entity: WeakEntity<MathNodeState>,
-    request: MathRequest,
+    generation: u64,
+}
+
+impl MathWaiter {
+    fn same_target(&self, other: &Self) -> bool {
+        self.generation == other.generation
+            && self.entity.entity_id() == other.entity.entity_id()
+    }
+}
+
+struct QueuedMathConversion {
+    key: MathModelKey,
+    waiters: Vec<MathWaiter>,
+}
+
+/// Bounded pending conversion queue with per-key coalescing.
+///
+/// Kept as a standalone structure so admission, coalescing, saturation and
+/// dead/superseded dropping can be unit tested without a GPUI app.
+struct MathQueue {
+    pending: VecDeque<QueuedMathConversion>,
+    max_pending: usize,
+}
+
+impl Default for MathQueue {
+    fn default() -> Self {
+        Self::new(MAX_PENDING_MATH_CONVERSIONS)
+    }
+}
+
+impl MathQueue {
+    fn new(max_pending: usize) -> Self {
+        Self {
+            pending: VecDeque::new(),
+            max_pending: max_pending.max(1),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Enqueue `waiter` for `key`, coalescing onto an existing pending entry
+    /// for the same normalized `(tex, display)` key. Returns `false` only when
+    /// a new distinct key cannot be admitted because the pending bound is full.
+    fn enqueue(&mut self, key: MathModelKey, waiter: MathWaiter) -> bool {
+        if let Some(existing) = self.pending.iter_mut().find(|entry| entry.key == key) {
+            if !existing
+                .waiters
+                .iter()
+                .any(|current| current.same_target(&waiter))
+            {
+                existing.waiters.push(waiter);
+            }
+            return true;
+        }
+        if self.pending.len() >= self.max_pending {
+            return false;
+        }
+        self.pending.push_back(QueuedMathConversion {
+            key,
+            waiters: vec![waiter],
+        });
+        true
+    }
+
+    fn purge_dead(&mut self) {
+        for entry in &mut self.pending {
+            entry.waiters.retain(|waiter| waiter.entity.is_upgradable());
+        }
+        self.pending.retain(|entry| !entry.waiters.is_empty());
+    }
+
+    /// Pop the next queued conversion whose waiters pass `is_current`,
+    /// discarding dead or superseded waiters before they can take a slot.
+    #[cfg(test)]
+    fn pop_next(
+        &mut self,
+        mut is_current: impl FnMut(&MathWaiter, &MathModelKey) -> bool,
+    ) -> Option<(MathModelKey, Vec<MathWaiter>)> {
+        while let Some(mut entry) = self.pending.pop_front() {
+            let key = &entry.key;
+            entry.waiters.retain(|waiter| is_current(waiter, key));
+            if !entry.waiters.is_empty() {
+                return Some((entry.key, entry.waiters));
+            }
+        }
+        None
+    }
+
+    fn pop_front_entry(&mut self) -> Option<QueuedMathConversion> {
+        self.pending.pop_front()
+    }
+}
+
+/// Per-GPUI-app math conversion scheduler state.
+///
+/// `active` tracks conversion keys currently running on a background worker
+/// together with all nodes waiting for that key, so identical requests that
+/// arrive while a conversion is active coalesce onto it and receive the same
+/// broadcast result.
+#[derive(Default)]
+struct MathScheduler {
+    queue: MathQueue,
+    active_workers: usize,
+    active: HashMap<MathModelKey, Vec<MathWaiter>>,
+}
+
+impl gpui_kit::Global for MathScheduler {}
+
+fn publish_math_result(
     cx: &mut App,
+    key: &MathModelKey,
+    waiters: Vec<MathWaiter>,
+    result: Result<Arc<MathModel>, MathError>,
 ) {
-    cx.spawn(async move |cx| {
-        let MathRequest {
-            generation,
-            tex,
-            display,
-        } = request;
-        let conversion = cx
-            .background_executor()
-            .spawn(async move { convert_math_model(tex.as_ref(), display) })
-            .await;
-        let _ = entity.update(cx, |state, cx| {
-            if state.apply_result(generation, conversion) {
+    for waiter in waiters {
+        let _ = waiter.entity.update(cx, |state, cx| {
+            if state.apply_result(waiter.generation, key, result.clone()) {
                 cx.notify();
             }
         });
+    }
+}
+
+fn spawn_math_worker(cx: &mut App) {
+    cx.spawn(async move |cx| loop {
+        // Take the next queued conversion entry. Waiters are filtered against
+        // node liveness and current input before any background work starts.
+        let Some(entry) = cx.update(|cx| {
+            cx.default_global::<MathScheduler>()
+                .queue
+                .pop_front_entry()
+        }) else {
+            cx.update(|cx| {
+                let scheduler = cx.default_global::<MathScheduler>();
+                scheduler.active_workers = scheduler.active_workers.saturating_sub(1);
+            });
+            return;
+        };
+        let QueuedMathConversion { key, waiters } = entry;
+        let live_waiters: Vec<MathWaiter> = cx.update(|cx| {
+            waiters
+                .into_iter()
+                .filter(|waiter| {
+                    waiter
+                        .entity
+                        .read_with(&*cx, |state, _| state.is_current(waiter.generation, &key))
+                        .unwrap_or(false)
+                })
+                .collect()
+        });
+        if live_waiters.is_empty() {
+            // Dead/superseded work never consumes a conversion slot.
+            continue;
+        }
+
+        // Re-check the shared cache before spending background CPU on a key
+        // another node may have filled while this request waited.
+        match cached_math_model_for_key(&key) {
+            Ok(Some(model)) => {
+                cx.update(|cx| publish_math_result(cx, &key, live_waiters, Ok(model)));
+                continue;
+            }
+            Err(error) => {
+                cx.update(|cx| publish_math_result(cx, &key, live_waiters, Err(error)));
+                continue;
+            }
+            Ok(None) => {}
+        }
+
+        // Register the active key so identical requests arriving during the
+        // conversion coalesce onto this background task instead of spawning
+        // another conversion.
+        let already_active = cx.update(|cx| {
+            let scheduler = cx.default_global::<MathScheduler>();
+            if let Some(existing) = scheduler.active.get_mut(&key) {
+                existing.extend(live_waiters);
+                true
+            } else {
+                scheduler.active.insert(key.clone(), live_waiters);
+                false
+            }
+        });
+        if already_active {
+            continue;
+        }
+
+        let work_key = key.clone();
+        let conversion = cx
+            .background_executor()
+            .spawn(async move {
+                convert_math_model(&work_key.tex, work_key.display)
+            })
+            .await;
+        let waiters = cx.update(|cx| {
+            cx.default_global::<MathScheduler>()
+                .active
+                .remove(&key)
+                .unwrap_or_default()
+        });
+        cx.update(|cx| publish_math_result(cx, &key, waiters, conversion));
     })
     .detach();
+}
+
+/// Enqueue a math conversion request in this app's bounded scheduler and make
+/// sure enough bounded workers are running.
+///
+/// Returns `false` when the pending queue is full for a new distinct key; the
+/// caller resets the node's in-flight marker so a later frame can retry.
+fn schedule_math_conversion(
+    entity: WeakEntity<MathNodeState>,
+    request: MathRequest,
+    cx: &mut App,
+) -> bool {
+    let waiter = MathWaiter {
+        entity,
+        generation: request.generation,
+    };
+    let key = request.key;
+    let spawn_count = {
+        let scheduler = cx.default_global::<MathScheduler>();
+        scheduler.queue.purge_dead();
+        if let Some(active_waiters) = scheduler.active.get_mut(&key) {
+            if !active_waiters
+                .iter()
+                .any(|existing| existing.same_target(&waiter))
+            {
+                active_waiters.push(waiter);
+            }
+            return true;
+        }
+        if !scheduler.queue.enqueue(key, waiter) {
+            return false;
+        }
+        let desired = (scheduler.active.len() + scheduler.queue.len())
+            .clamp(1, MAX_CONCURRENT_MATH_CONVERSIONS);
+        let spawn_count = desired.saturating_sub(scheduler.active_workers);
+        scheduler.active_workers += spawn_count;
+        spawn_count
+    };
+    for _ in 0..spawn_count {
+        spawn_math_worker(cx);
+    }
+    true
 }
 
 fn math_render_for_node(
@@ -623,7 +890,15 @@ fn math_render_for_node(
         (state.snapshot(), request)
     });
     if let Some(request) = request {
-        spawn_math_conversion(state_entity.downgrade(), request, cx);
+        let generation = request.generation;
+        let key = request.key.clone();
+        if !schedule_math_conversion(state_entity.downgrade(), request, cx) {
+            // Pending queue is full: clear the in-flight marker so a later
+            // frame can retry admission instead of waiting forever.
+            state_entity.update(cx, |state, _| {
+                state.cancel_pending(generation, &key);
+            });
+        }
     }
 
     let inline = kind == "inline";
@@ -1117,12 +1392,31 @@ mod tests {
             .sync_input("x^2", false, None, None)
             .expect("first input schedules conversion");
         assert_eq!(request.generation, 1);
+        let key_x = request.key.clone();
+        assert_eq!(
+            key_x,
+            MathModelKey {
+                tex: "x^2".into(),
+                display: false,
+            }
+        );
         assert!(
             state.sync_input("x^2", false, None, None).is_none(),
             "same input is not scheduled twice while in flight"
         );
+
+        // A queue rejection clears the in-flight marker so a later frame can
+        // retry with the same input and generation.
+        state.cancel_pending(request.generation, &key_x);
+        assert_eq!(state.in_flight, None);
+        let retry = state
+            .sync_input("  x^2  ", false, None, None)
+            .expect("restored pending request can retry");
+        assert_eq!(retry.generation, 1);
+        assert_eq!(retry.key, key_x);
+
         let model = convert_math_model("x^2", false).expect("model");
-        assert!(state.apply_result(1, Ok(model.clone())));
+        assert!(state.apply_result(1, &key_x, Ok(model.clone())));
         assert!(matches!(state.snapshot(), MathSnapshot::Model(_)));
         assert!(state.sync_input("x^2", false, None, None).is_none());
 
@@ -1131,9 +1425,15 @@ mod tests {
             .sync_input("y^2", false, None, None)
             .expect("changed input schedules conversion");
         assert_eq!(request_b.generation, 2);
-        assert!(!state.apply_result(1, Ok(model.clone())));
+        let key_y = request_b.key.clone();
+        assert!(!state.apply_result(1, &key_x, Ok(model.clone())));
+        assert!(!state.apply_result(2, &key_x, Ok(model.clone())));
         assert!(matches!(state.snapshot(), MathSnapshot::Pending));
-        assert!(state.apply_result(2, Err(MathError::RenderFailed("bad".into()))));
+        assert!(state.apply_result(
+            2,
+            &key_y,
+            Err(MathError::RenderFailed("bad".into()))
+        ));
         assert!(matches!(state.snapshot(), MathSnapshot::Error));
 
         // Precheck errors and cached models resolve immediately.
@@ -1145,6 +1445,188 @@ mod tests {
         let cached = convert_math_model("z^3", false).expect("model");
         assert!(state.sync_input("z^3", false, None, Some(cached)).is_none());
         assert!(matches!(state.snapshot(), MathSnapshot::Model(_)));
+    }
+
+    #[test]
+    fn math_queue_admits_bounds_coalesces_and_drops_stale_work() {
+        let key = |tex: &str, display: bool| MathModelKey {
+            tex: tex.into(),
+            display,
+        };
+        let waiter = |generation: u64| MathWaiter {
+            entity: WeakEntity::<MathNodeState>::new_invalid(),
+            generation,
+        };
+        let key_a = key("a", false);
+        let key_b = key("b", false);
+        let key_c = key("c", true);
+
+        let mut queue = MathQueue::new(2);
+        assert!(queue.enqueue(key_a.clone(), waiter(1)));
+        assert!(queue.enqueue(key_a.clone(), waiter(2)));
+        assert_eq!(queue.len(), 1, "identical key coalesces onto one entry");
+        assert_eq!(queue.pending[0].waiters.len(), 2);
+
+        assert!(queue.enqueue(key_b.clone(), waiter(1)));
+        assert_eq!(queue.len(), 2);
+        assert!(
+            !queue.enqueue(key_c.clone(), waiter(1)),
+            "new distinct key rejected at pending bound"
+        );
+        assert!(
+            queue.enqueue(key_a.clone(), waiter(3)),
+            "duplicate of an existing key still coalesces at the bound"
+        );
+        assert_eq!(queue.pending[0].waiters.len(), 3);
+
+        // Superseded waiters and entries for other keys are dropped before
+        // taking a conversion slot.
+        let (popped_key, popped_waiters) = queue
+            .pop_next(|waiter, key| *key == key_b && waiter.generation == 1)
+            .expect("next live conversion");
+        assert_eq!(popped_key, key_b);
+        assert_eq!(popped_waiters.len(), 1);
+        assert!(queue.pop_next(|_, _| false).is_none());
+        assert_eq!(queue.len(), 0);
+
+        // Dead entities are purged when the queue is probed for capacity.
+        let mut dead_queue = MathQueue::new(4);
+        assert!(dead_queue.enqueue(key_a, waiter(1)));
+        assert_eq!(dead_queue.len(), 1);
+        dead_queue.purge_dead();
+        assert_eq!(dead_queue.len(), 0);
+    }
+
+    #[test]
+    fn live_node_model_retention_is_separate_from_cache_bounds() {
+        let tex = "x^{live-retention-separate-77}";
+        let model = convert_math_model(tex, false).expect("model");
+        let cached_count = Arc::strong_count(&model);
+        assert!(cached_count >= 2, "global cache holds one reference");
+
+        let mut state = MathNodeState::new();
+        assert!(
+            state
+                .sync_input(tex, false, None, Some(model.clone()))
+                .is_none()
+        );
+        assert!(matches!(state.snapshot(), MathSnapshot::Model(_)));
+        assert_eq!(
+            Arc::strong_count(&model),
+            cached_count + 1,
+            "live node retains its own Arc<MathModel> outside the cache"
+        );
+
+        // Superseding input drops the live node's reference promptly even
+        // though the bounded cache still holds its own reference.
+        let request = state
+            .sync_input("y^{replacement-live-77}", false, None, None)
+            .expect("new input schedules conversion");
+        assert_eq!(request.key.tex, "y^{replacement-live-77}");
+        assert_eq!(Arc::strong_count(&model), cached_count);
+    }
+
+    #[gpui_kit::test]
+    fn math_scheduler_coalesces_duplicate_live_nodes(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(gpui_kit::component::theme::Theme::default());
+        });
+        let tex = "x^{coalesce-duplicate-42}";
+        let entity_a: Entity<MathNodeState> = cx.update(|cx| cx.new(|_| MathNodeState::new()));
+        let entity_b: Entity<MathNodeState> = cx.update(|cx| cx.new(|_| MathNodeState::new()));
+        cx.update(|cx| {
+            let request_a = entity_a
+                .update(cx, |state, _| state.sync_input(tex, false, None, None))
+                .expect("node A request");
+            let request_b = entity_b
+                .update(cx, |state, _| state.sync_input(tex, false, None, None))
+                .expect("node B request");
+            assert!(schedule_math_conversion(
+                entity_a.downgrade(),
+                request_a,
+                cx
+            ));
+            assert!(schedule_math_conversion(
+                entity_b.downgrade(),
+                request_b,
+                cx
+            ));
+            let scheduler = cx.default_global::<MathScheduler>();
+            assert_eq!(scheduler.queue.len(), 1, "duplicate keys coalesce");
+            assert_eq!(
+                scheduler.queue.pending.front().expect("queued").waiters.len(),
+                2,
+                "both live nodes wait on one conversion entry"
+            );
+        });
+
+        cx.run_until_parked();
+        let model_a = entity_a.read_with(cx, |state, _| {
+            assert!(matches!(state.snapshot(), MathSnapshot::Model(_)));
+            state.model.clone().expect("node A model")
+        });
+        let model_b = entity_b.read_with(cx, |state, _| {
+            assert!(matches!(state.snapshot(), MathSnapshot::Model(_)));
+            state.model.clone().expect("node B model")
+        });
+        assert!(
+            Arc::ptr_eq(&model_a, &model_b),
+            "coalesced nodes share one converted model"
+        );
+        assert!(matches!(
+            cached_math_model(tex, false),
+            Ok(Some(cached)) if Arc::ptr_eq(&cached, &model_a)
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn math_scheduler_drops_superseded_request_before_conversion(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(gpui_kit::component::theme::Theme::default());
+        });
+        let stale_tex = "x^{stale-before-conversion-93}";
+        let next_tex = "y^{replacement-93}";
+        let entity: Entity<MathNodeState> = cx.update(|cx| cx.new(|_| MathNodeState::new()));
+        cx.update(|cx| {
+            let request = entity
+                .update(cx, |state, _| {
+                    state.sync_input(stale_tex, false, None, None)
+                })
+                .expect("stale request");
+            assert!(schedule_math_conversion(
+                entity.downgrade(),
+                request,
+                cx
+            ));
+            // Supersede the input before the worker task is polled.
+            assert!(
+                entity
+                    .update(cx, |state, _| state.sync_input(
+                        next_tex, false, None, None
+                    ))
+                    .is_some()
+            );
+        });
+        cx.run_until_parked();
+        entity.read_with(cx, |state, _| {
+            assert!(state.model.is_none(), "stale result was not applied");
+            assert_eq!(
+                state.input.as_ref().map(|(tex, display)| (tex.as_str(), *display)),
+                Some((next_tex, false))
+            );
+        });
+        assert!(
+            matches!(cached_math_model(stale_tex, false), Ok(None)),
+            "superseded formula never consumed a conversion slot"
+        );
     }
 
     #[gpui_kit::test]

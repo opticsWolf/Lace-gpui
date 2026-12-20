@@ -15,6 +15,32 @@
 //! so conversion never blocks the UI thread and streaming never flashes error
 //! markers.
 //!
+//! Scheduling and memory bounds (see [`crate::extension`] for the scheduler):
+//! each GPUI app has a bounded pending conversion queue
+//! ([`MAX_PENDING_MATH_CONVERSIONS`] distinct `(normalized tex, display)`
+//! keys) and at most [`MAX_CONCURRENT_MATH_CONVERSIONS`] background
+//! conversions running at once. Identical pending or active keys coalesce
+//! onto one background conversion and broadcast the result to all waiting
+//! nodes. Dead or superseded waiters are dropped before a queued request takes
+//! a conversion slot, and results are published only if the node's generation
+//! and current input still match; conversion already running on a background
+//! executor cannot be preempted mid-formula. Literal TeX remains visible while
+//! pending or after an error.
+//!
+//! Two different byte budgets are intentionally separate:
+//! - The **validated model cache** is bounded process-wide by
+//!   [`MAX_MATH_CACHE_ENTRIES`] entries and [`MAX_MATH_CACHE_BYTES`] retained
+//!   bytes (normalized TeX key + markup + owned layout tree).
+//! - A **currently displayed node** keeps its own `Arc<MathModel>` in GPUI
+//!   keyed node state so layout does not depend on cache residency. That live
+//!   reference is outside the LRU: cache eviction or [`clear_math_cache`] can
+//!   drop the cache's strong reference while the node still lays out. Live
+//!   model bytes are bounded by the number of live/retained rendered math
+//!   nodes (one model per node, each output capped by [`MAX_MATHML_BYTES`]),
+//!   not by the cache limits. Superseding a node's input drops its old model
+//!   reference promptly, and hidden/removed nodes release their keyed GPUI
+//!   state.
+//!
 //! TODO(math): once an uncached/bounded Mordant math API is published on
 //! crates.io, delegate [`convert_tex_to_mathml`] to it while keeping this
 //! module's public API, caps, caching and fallback behavior unchanged. Until
@@ -50,6 +76,24 @@ pub const MAX_MATH_CACHE_ENTRIES: usize = 128;
 /// Maximum retained bytes (normalized TeX key + markup + owned layout tree)
 /// in the process-wide validated math model cache.
 pub const MAX_MATH_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum number of math conversions running at once in one GPUI app.
+///
+/// A bounded pending queue feeds this many foreground workers; each worker
+/// runs at most one background CPU conversion at a time, so a document full of
+/// formulas cannot saturate the background executor. Identical
+/// `(normalized tex, display)` requests share one active conversion.
+pub const MAX_CONCURRENT_MATH_CONVERSIONS: usize = 2;
+
+/// Maximum number of distinct pending (not yet started) math conversions
+/// retained in one GPUI app's queue.
+///
+/// Duplicate requests for the same normalized `(tex, display)` key coalesce
+/// into the existing pending or active entry instead of consuming another
+/// slot. When the queue is full for a new key, that request is rejected and
+/// its node can retry on a later frame, so pending work cannot grow without
+/// bound under document history or edit churn.
+pub const MAX_PENDING_MATH_CONVERSIONS: usize = 64;
 
 /// Why a TeX expression could not be laid out as MathML.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,9 +253,9 @@ impl MathModel {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct MathModelKey {
-    tex: String,
-    display: bool,
+pub(crate) struct MathModelKey {
+    pub(crate) tex: String,
+    pub(crate) display: bool,
 }
 
 struct MathCacheEntry {
@@ -447,7 +491,9 @@ fn math_model_for_tex(tex: &str, display: bool) -> Result<Arc<MathModel>, MathEr
         return Ok(model);
     }
     // Convert/parse outside the lock so one slow formula does not serialize
-    // other lookups; duplicate concurrent work is harmless and bounded.
+    // other lookups. The GPUI scheduler coalesces identical pending/active
+    // keys; direct callers of this helper may still convert the same formula
+    // concurrently, which is harmless because each inserts an equivalent model.
     let model = Arc::new(build_math_model(normalized, display)?);
     math_cache_lock().insert(key, model.clone());
     Ok(model)
@@ -473,6 +519,14 @@ pub(crate) fn convert_math_model(
     display: bool,
 ) -> Result<Arc<MathModel>, MathError> {
     math_model_for_tex(tex, display)
+}
+
+/// Look up the cache entry for an already-normalized key without converting.
+pub(crate) fn cached_math_model_for_key(
+    key: &MathModelKey,
+) -> Result<Option<Arc<MathModel>>, MathError> {
+    precheck_math_source(&key.tex)?;
+    Ok(math_cache_lock().get(key))
 }
 
 /// Convert TeX to validated MathML, sharing the bounded model cache.
@@ -1075,6 +1129,49 @@ mod tests {
         byte_cache.insert(keys[0].clone(), models[0].clone());
         assert_eq!(byte_cache.len(), 0, "oversized single entry is dropped");
         assert_eq!(byte_cache.total_bytes(), 0);
+    }
+
+    #[test]
+    fn cache_eviction_and_replacement_release_shared_model_references() {
+        let mut cache = MathModelCache::new(1, MAX_MATH_CACHE_BYTES);
+        let key_a = MathModelKey {
+            tex: "x".into(),
+            display: false,
+        };
+        let key_b = MathModelKey {
+            tex: "y".into(),
+            display: false,
+        };
+        let model_a = Arc::new(build_math_model("x", false).expect("model a"));
+        let model_b = Arc::new(build_math_model("y", false).expect("model b"));
+        let model_b_old = model_b.clone();
+
+        cache.insert(key_a.clone(), model_a.clone());
+        assert_eq!(
+            Arc::strong_count(&model_a),
+            2,
+            "cache holds one strong reference"
+        );
+        cache.insert(key_b.clone(), model_b);
+        assert_eq!(
+            Arc::strong_count(&model_a),
+            1,
+            "eviction releases the cache's strong reference"
+        );
+        assert_eq!(Arc::strong_count(&model_b_old), 2);
+
+        // Replacing an existing key releases the old cached payload.
+        let replacement = Arc::new(build_math_model("y", false).expect("replacement"));
+        cache.insert(key_b, replacement.clone());
+        assert_eq!(
+            Arc::strong_count(&model_b_old),
+            1,
+            "key replacement releases the previous cached model"
+        );
+        assert_eq!(Arc::strong_count(&replacement), 2);
+
+        cache.clear();
+        assert_eq!(Arc::strong_count(&replacement), 1);
     }
 
     #[test]

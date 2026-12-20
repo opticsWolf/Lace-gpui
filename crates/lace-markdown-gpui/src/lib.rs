@@ -14,9 +14,15 @@
 //! with a Diagram/Source toggle, source copy and inline error fallback.
 //! Mermaid fences stay ordinary `CodeBlock`s; no diagram parser extension is
 //! registered and rendering never runs synchronously in parse/render. The
-//! rendering queue is bounded by `MAX_PENDING_DIAGRAM_RENDERS`, re-exported
-//! here alongside the cache limits; the math renderer's source/MathML/cache
-//! limits and `clear_math_cache` are re-exported too.
+//! rendering queue is bounded by `MAX_PENDING_DIAGRAM_RENDERS`, the global LRU
+//! stores a combined shared outcome+image payload per key, and per-result SVG
+//! and error-message caps are re-exported here alongside the cache limits.
+//! Live cards retain their current shared payload outside the LRU until their
+//! key changes or their keyed state is dropped; the math renderer's
+//! source/MathML/cache limits, per-app scheduler bounds
+//! (`MAX_PENDING_MATH_CONVERSIONS`, `MAX_CONCURRENT_MATH_CONVERSIONS`) and
+//! `clear_math_cache` are re-exported too. Displayed math nodes retain their
+//! own `Arc` model outside the bounded cache while live.
 //!
 //! The crate never replaces GPUI's selection, copy, hit-testing or streaming
 //! append machinery and never calls Mordant's HTML renderer or highlighter on
@@ -50,16 +56,17 @@ pub use code::{
 pub use diagram::{
     DIAGRAM_CACHE_SCHEMA_VERSION, DiagramCache, DiagramCacheKey, DiagramOutcome,
     MAX_CONCURRENT_DIAGRAM_RENDERS, MAX_DIAGRAM_CACHE_BYTES, MAX_DIAGRAM_CACHE_ENTRIES,
-    MAX_PENDING_DIAGRAM_RENDERS, clear_diagram_cache, is_closed_fence_source,
-    is_closed_mermaid_block, is_mermaid_language, render_mermaid_code_block,
-    syntax_palette_for_theme,
+    MAX_DIAGRAM_ERROR_BYTES, MAX_DIAGRAM_SVG_BYTES, MAX_PENDING_DIAGRAM_RENDERS,
+    clear_diagram_cache, is_closed_fence_source, is_closed_mermaid_block, is_mermaid_language,
+    render_mermaid_code_block, syntax_palette_for_theme,
 };
 pub use extension::{
     FrontmatterCardModel, compact_document_extensions, document_extensions, frontmatter_card_model,
     registry_arc,
 };
 pub use math::{
-    MAX_MATH_CACHE_BYTES, MAX_MATH_CACHE_ENTRIES, MAX_MATH_TEX_BYTES, MAX_MATHML_BYTES, MathError,
+    MAX_CONCURRENT_MATH_CONVERSIONS, MAX_MATH_CACHE_BYTES, MAX_MATH_CACHE_ENTRIES,
+    MAX_MATH_TEX_BYTES, MAX_MATHML_BYTES, MAX_PENDING_MATH_CONVERSIONS, MathError,
     MathRenderStatus, MathStyle, clear_math_cache, literal_math_fallback, math_element,
     math_render_status, mathml_element, render_mathml_for_tex, validate_mathml,
 };
