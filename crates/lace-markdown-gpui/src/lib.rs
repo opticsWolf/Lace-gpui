@@ -5,11 +5,18 @@
 //! (`code`), native frontmatter/math extension renderers (`extension`,
 //! `math`), and an LLM chat message/segment streaming helper (`chat`).
 //!
+//! Frontmatter cards expose keyboard-accessible disclosure (show all / show
+//! less) and fields/source toggles with group/control accessibility labels;
+//! malformed or empty YAML still falls back to literal source.
+//!
 //! With the opt-in `mordant-diagram` feature, closed `mermaid` code fences
 //! are presented by `diagram` as lazily rendered, bounded-cache SVG cards
 //! with a Diagram/Source toggle, source copy and inline error fallback.
 //! Mermaid fences stay ordinary `CodeBlock`s; no diagram parser extension is
-//! registered and rendering never runs synchronously in parse/render.
+//! registered and rendering never runs synchronously in parse/render. The
+//! rendering queue is bounded by `MAX_PENDING_DIAGRAM_RENDERS`, re-exported
+//! here alongside the cache limits; the math renderer's source/MathML/cache
+//! limits and `clear_math_cache` are re-exported too.
 //!
 //! The crate never replaces GPUI's selection, copy, hit-testing or streaming
 //! append machinery and never calls Mordant's HTML renderer or highlighter on
@@ -43,15 +50,17 @@ pub use code::{
 pub use diagram::{
     DIAGRAM_CACHE_SCHEMA_VERSION, DiagramCache, DiagramCacheKey, DiagramOutcome,
     MAX_CONCURRENT_DIAGRAM_RENDERS, MAX_DIAGRAM_CACHE_BYTES, MAX_DIAGRAM_CACHE_ENTRIES,
-    clear_diagram_cache, is_closed_fence_source, is_closed_mermaid_block, is_mermaid_language,
-    render_mermaid_code_block, syntax_palette_for_theme,
+    MAX_PENDING_DIAGRAM_RENDERS, clear_diagram_cache, is_closed_fence_source,
+    is_closed_mermaid_block, is_mermaid_language, render_mermaid_code_block,
+    syntax_palette_for_theme,
 };
 pub use extension::{
     FrontmatterCardModel, compact_document_extensions, document_extensions, frontmatter_card_model,
     registry_arc,
 };
 pub use math::{
-    MathError, MathRenderStatus, MathStyle, literal_math_fallback, math_element,
+    MAX_MATH_CACHE_BYTES, MAX_MATH_CACHE_ENTRIES, MAX_MATH_TEX_BYTES, MAX_MATHML_BYTES, MathError,
+    MathRenderStatus, MathStyle, clear_math_cache, literal_math_fallback, math_element,
     math_render_status, mathml_element, render_mathml_for_tex, validate_mathml,
 };
 pub use theme::{MarkdownPalette, StatusTone};
