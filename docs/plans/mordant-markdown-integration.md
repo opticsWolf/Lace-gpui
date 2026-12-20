@@ -3,7 +3,7 @@
 **Status:** Phase 0 baseline — approved for implementation  
 **Date:** 2026-12-20  
 **Lace-gpui branch:** `dev_mordant` (from `main` @ `8a28163`, Lace-gpui 0.4.2)  
-**Mordant branch:** `dev_gpui` (from `v0.12.0` @ `eed1bb8`, clone at `D:\User\Documents\Rust\mordant`)  
+**Mordant branch:** `dev_gpui` (from `v0.12.0` @ `eed1bb8`, canonical clone at `D:\User\Documents\Python\mordant`)  
 **Primary consumers:** Lace-gpui Markdown viewer, LLM chat window, harness/headless Markdown services
 
 ---
@@ -225,11 +225,11 @@ Mordant parser → Mordant AST → HTML renderer / linter / chunker / outline
 ### Current state
 
 - `Lace-gpui`: local branch `dev_mordant` at `8a28163`; this plan is committed on `dev_mordant` as the Phase 0 baseline. Not pushed.
-- Mordant: local branch `dev_gpui` at `eed1bb8` (`v0.12.0`), clone relocated to the persistent path `D:\User\Documents\Rust\mordant`. Not pushed.
+- Mordant: local branch `dev_gpui` at `eed1bb8` (`v0.12.0`), in the existing Orca-registered clone at `D:\User\Documents\Python\mordant`. Not pushed.
 
 ### Planned branch hygiene
 
-1. Persistent Mordant clone is established at `D:\User\Documents\Rust\mordant` (done in Phase 0). Keep working there; do not leave branches in `AppData\Local\Temp`.
+1. Use the canonical Orca-registered Mordant clone at `D:\User\Documents\Python\mordant`; the accidental duplicate clone under `Rust\mordant` was removed in Phase 0.
 2. Keep `dev_gpui` rebased or merged on top of upstream tags deliberately; do not force-push shared history without coordination.
 3. After review and once the `dev_gpui` API surface settles (`register_syntect_theme`, `render_mermaid_svg`, tests), push both `dev_mordant` and `dev_gpui`.
 4. Keep Lace's changes split into reviewable commits by phase/component:
@@ -1176,7 +1176,7 @@ Do not treat Scrim snapshots or HTML output as Lace's authoritative baseline. La
 - Created `dev_mordant` in Lace-gpui and `dev_gpui` in Mordant based on `v0.12.0`.
 - Reviewed Mordant 0.12 and `rushdown` v0.20.
 - Documented architecture decisions in this plan and committed it on `dev_mordant`.
-- Relocated the Mordant clone to the persistent path `D:\User\Documents\Rust\mordant`.
+- Consolidated on the canonical Mordant clone at `D:\User\Documents\Python\mordant`; the accidental duplicate `Rust\mordant` clone was removed.
 
 **Exit:** branches exist, plan is committed as Phase 0 baseline, and Mordant working clone is persistent.
 
@@ -1345,7 +1345,7 @@ All Phase 0 open questions were resolved in the 2026-12-20 review. They are reco
 
 | # | Topic | Decision |
 |---|---|---|
-| 1 | Persistent Mordant clone | Clone relocated to `D:\User\Documents\Rust\mordant`; make all `dev_gpui` commits there. Done in Phase 0. |
+| 1 | Persistent Mordant clone | Use the canonical Orca-registered clone at `D:\User\Documents\Python\mordant`; make all `dev_gpui` commits there/worktrees from it. Accidental `Rust\mordant` duplicate removed in Phase 0. |
 | 2 | Tree-sitter language set | Default desktop build uses the explicit core set: `rust`, `json`, `toml`, `yaml`, `markdown`, `markdown_inline`, `bash`, `python`, `javascript`, `typescript`, `tsx`, `diff`, `html`, `css`. Do not include `tree-sitter-languages`/all-grammars in the default build; add selected languages as opt-in features. |
 | 3 | First iteration math/emoji | Include Mordant `math` feature in the first parser/renderer build. Keep `emoji` deferred. |
 | 4 | Imported syntax overrides | Zed/VSCode/`.tmTheme` palettes are **session-only overrides** initially (in-memory struct), so Phase 1 is not blocked on `ThemeSpec`/`ThemeOverrides` JSON schema changes. Persistence is Phase 5 if needed. |
