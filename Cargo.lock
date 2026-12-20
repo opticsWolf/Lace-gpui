@@ -4275,6 +4275,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-base",
  "gpui-kit",
+ "katex-rs",
  "lace-markdown",
  "mordant",
  "roxmltree 0.21.1",
