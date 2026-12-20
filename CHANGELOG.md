@@ -6,22 +6,6 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
-### Changed
-
-- Upgraded `mordant` from 0.12.0 to 0.13.0 across `lace-markdown`,
-  `lace-markdown-gpui`, the patched `gpui-base` crate and their lockfiles.
-- HTML export registers palette-derived Syntect themes directly with
-  `mordant::highlighter::register_syntect_theme` instead of serializing
-  `.tmTheme` XML and calling `register_custom_theme`.
-- Pure Mermaid rendering and export Mermaid SVG generation now use the
-  published `mordant::diagram::render_mermaid_svg` helper; the direct
-  `mermaid-rs-renderer` dependency was removed from `lace-markdown`. Export
-  keeps its own server-mode HTML wrapper because Mordant 0.13 still emits a
-  stray closing `</div>`.
-- Math rendering and export continue to use Lace's own bounded `katex-rs`
-  renderers instead of Mordant 0.13's math HTML extensions, whose process-global
-  memoization caches remain unbounded.
-
 ## [0.5.0] - 2026-12-20
 
 ### Added
@@ -76,6 +60,19 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ### Changed
 
+- Upgraded `mordant` from 0.12.0 to 0.13.0 across `lace-markdown`,
+  `lace-markdown-gpui`, the patched `gpui-base` crate and their lockfiles.
+- HTML export registers palette-derived Syntect themes directly with
+  `mordant::highlighter::register_syntect_theme` instead of serializing
+  `.tmTheme` XML and calling `register_custom_theme`.
+- Pure Mermaid rendering and export Mermaid SVG generation now use the
+  published `mordant::diagram::render_mermaid_svg` helper; the direct
+  `mermaid-rs-renderer` dependency was removed from `lace-markdown`. Export
+  keeps its own server-mode HTML wrapper because Mordant 0.13 still emits a
+  stray closing `</div>`.
+- Math rendering and export use Lace's own bounded `katex-rs` renderers
+  instead of Mordant 0.13's math HTML extensions, whose process-global
+  memoization caches remain unbounded.
 - `mordant-export` and `mordant-harness` now depend only on the pure
   `lace-markdown` crate and work without a GPUI backend; `lace_gpui::markdown`
   gates GPUI surface re-exports on `mordant` and re-exports pure export/harness
@@ -146,12 +143,14 @@ All notable changes to lace-gpui are recorded here. The format follows
   marker only on completed errors; live nodes retain their model outside the
   LRU while displayed. Export math uses Lace's bounded KaTeX renderer
   (64-entry FIFO cache, 16 KiB source / 256 KiB output caps, caught failures as
-  escaped `katex-error` spans) instead of Mordant 0.12's unbounded cache.
-- Theme export registration is on-demand (skipped without code blocks),
-  content-hash named and cached by normalized theme data; Lace caps distinct
+  escaped `katex-error` spans) instead of Mordant 0.13's unbounded math
+  extension caches.
+- Theme export registration is on-demand (skipped without code blocks or when
+  highlighting is off), content-hash named and cached by normalized theme data;
+  Lace calls Mordant 0.13's `register_syntect_theme` directly, caps distinct
   registered palettes at `MAX_REGISTERED_EXPORT_THEMES` (32) and returns
   `ExportErrorKind::ThemeRegistration` past the cap while same-palette cache
-  hits succeed. Palettes already registered remain in Mordant 0.12's
+  hits succeed. Palettes already registered remain in Mordant 0.13's
   process-global registry because published Mordant has no removal API
   (documented limitation).
 - Native chat segments render in an accessible `Role::Group` with their stored
@@ -192,16 +191,17 @@ All notable changes to lace-gpui are recorded here. The format follows
   default backend; deferred extensions (definition lists, fenced divs, alerts,
   sub/superscript, emoji, link attributes and extra Tree-sitter languages) are
   not compiled; the resvg/raster Mermaid fallback (`mordant-diagram-raster`) is
-  not implemented; persistent syntax override storage is deferred; and the
-  unpublished `dev_gpui` helpers `register_syntect_theme` and
-  `render_mermaid_svg` are still shimmed in Lace.
+  not implemented; and persistent syntax override storage is deferred.
 - Additional documented limits: palettes already registered through the export
-  path remain in Mordant 0.12's process-global theme registry for the process
+  path remain in Mordant 0.13's process-global theme registry for the process
   lifetime even after the 32-palette Lace cap; live math nodes and Mermaid
   cards retain their current payload outside bounded caches until replaced or
   dropped; opaque custom/preloaded image payloads are callback-owned; export
-  math uses a 64-entry FIFO cache (16 KiB source / 256 KiB output caps); bare-CR
-  lines are ordinary Markdown rather than frontmatter.
+  math uses a 64-entry FIFO cache (16 KiB source / 256 KiB output caps); export
+  Mermaid keeps its own HTML wrapper because Mordant 0.13's diagram HTML
+  renderer still emits a stray closing `</div>`; Mordant 0.13's math HTML
+  extensions remain unbounded; bare-CR lines are ordinary Markdown rather than
+  frontmatter.
 - Feature-matrix CI workflow is not committed yet; feature combinations are
   checked manually (including that Tree-sitter wins when both Tree-sitter and
   Syntect features are enabled). Isolated highlighter-choice/token-color
