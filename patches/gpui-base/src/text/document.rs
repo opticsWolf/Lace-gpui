@@ -382,7 +382,23 @@ pub(crate) fn tail_requires_whole_parse(document: &ParsedDocument, appended_tail
     if starts_with_setext_or_delimiter_line(appended_tail) {
         return true;
     }
-    // Trigger 4: frontmatter is open, its header line can still change how the
+    // Trigger 4: raw HTML classification can change across the append
+    // boundary. A new `<` in the tail can start an HTML block/inline tag that
+    // merges with or splits a preceding paragraph, and an unclosed `<` still
+    // open in the existing source (after its last completed `>`, possibly on
+    // an earlier line) can become an HTML block when the tail completes or
+    // extends its tag name or comment. Reparse whole in those cases; ordinary
+    // prose and fixtures without raw HTML markup keep the last-block fast
+    // path. A lone `>` (such as a blockquote marker) is harmless when the
+    // existing source has no open `<`.
+    let source = document.source.as_ref();
+    let source_after_last_tag = source
+        .rfind('>')
+        .map_or(source, |ix| &source[ix + 1..]);
+    if appended_tail.contains('<') || source_after_last_tag.contains('<') {
+        return true;
+    }
+    // Trigger 5: frontmatter is open, its header line can still change how the
     // block is recognized, or the tail may close/change it.
     if document.frontmatter_open {
         return true;

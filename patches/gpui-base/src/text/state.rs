@@ -1735,26 +1735,6 @@ fn parse_content(
     let mordant_markdown =
         format == TextViewFormat::Markdown && options.markdown_backend == MarkdownBackend::Mordant;
 
-    if options.append {
-        // HTML has no source spans, so the delta cannot be located in the
-        // existing block list. Reparse the whole HTML document with the HTML
-        // parser rather than ever routing it through the Markdown backend.
-        if format == TextViewFormat::Html {
-            return parse_whole_append(format, content, options);
-        }
-        if content.document.parses_whole()
-            || (mordant_markdown
-                && tail_requires_whole_parse(&content.document, &options.pending_text))
-        {
-            return parse_whole_append(format, content, options);
-        }
-    }
-
-    // Re-parse the last block together with the appended text, so a block the
-    // new text continues (an unclosed list, a fenced code block) is not split
-    // in two. A block without a span cannot be located in `source` — the HTML
-    // parser never records spans — so it is left in place and only the
-    // appended text is parsed, positioned at the end of the current source.
     let last_span = options
         .append
         .then(|| {
@@ -1766,6 +1746,35 @@ fn parse_content(
         })
         .flatten();
 
+    if options.append {
+        // HTML has no source spans, so the delta cannot be located in the
+        // existing block list. Reparse the whole HTML document with the HTML
+        // parser rather than ever routing it through the Markdown backend.
+        if format == TextViewFormat::Html {
+            return parse_whole_append(format, content, options);
+        }
+        // For Mordant Markdown, having no last block span (for example an
+        // initial whitespace-only or empty document, or a leading raw-HTML
+        // block) means a suffix parse cannot see the earlier source bytes that
+        // determine the first block: leading spaces/tabs can combine with the
+        // append into an indented code block, and inline/raw-HTML matching can
+        // span the boundary. Reparse the whole document instead of parsing the
+        // append as a standalone tail.
+        if content.document.parses_whole()
+            || (mordant_markdown
+                && (last_span.is_none()
+                    || tail_requires_whole_parse(&content.document, &options.pending_text)))
+        {
+            return parse_whole_append(format, content, options);
+        }
+    }
+
+    // Re-parse the last block together with the appended text, so a block the
+    // new text continues (an unclosed list, a fenced code block) is not split
+    // in two. A block without a span cannot be located in `source` — the HTML
+    // parser never records spans — so it is left in place and only the
+    // appended text is parsed, positioned at the end of the current source.
+    // (Mordant Markdown no-span appends took the whole-document path above.)
     let mut source = String::new();
     if let Some(span) = last_span {
         node_cx.offset = span.start;
@@ -1792,8 +1801,32 @@ fn parse_content(
         // The appended text defines a footnote, whose references may come
         // before it. A Mordant suffix parse also must never be allowed to
         // splice a closed frontmatter block: only a whole-document parse from
-        // offset zero may produce frontmatter.
-        if new_document.parses_whole() || (mordant_markdown && new_document.frontmatter_block) {
+        // offset zero may produce frontmatter. Likewise, a list marker
+        // completed by the append can turn the reparsed suffix into a list
+        // that merges with the preceding retained list (ordered lists continue
+        // across blank lines), so reparse whole instead of splicing two lists.
+        let suffix_list_merges_previous = last_span.is_some()
+            && content.document.blocks.len() >= 2
+            && match (
+                new_document.blocks.first(),
+                content.document.blocks.get(content.document.blocks.len() - 2),
+            ) {
+                (
+                    Some(node::BlockNode::List {
+                        ordered: suffix_ordered,
+                        ..
+                    }),
+                    Some(node::BlockNode::List {
+                        ordered: previous_ordered,
+                        ..
+                    }),
+                ) => suffix_ordered == previous_ordered,
+                _ => false,
+            };
+        if new_document.parses_whole()
+            || (mordant_markdown
+                && (new_document.frontmatter_block || suffix_list_merges_previous))
+        {
             return parse_whole_append(format, content, options);
         }
         let blocks = Arc::make_mut(&mut content.document.blocks);

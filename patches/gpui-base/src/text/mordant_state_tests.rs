@@ -33,32 +33,47 @@ fn mordant_options(revision: usize, pending_text: &str, append: bool) -> UpdateO
     }
 }
 
-fn parse_full(source: &str) -> ParsedContent {
-    let options = mordant_options(1, source, false);
-    parse_content(TextViewFormat::Markdown, ParsedContent::default(), &options)
+fn parse_full_with_options(source: &str, options: &MordantOptions) -> ParsedContent {
+    let mut update = mordant_options(1, source, false);
+    update.mordant_options = options.clone();
+    parse_content(TextViewFormat::Markdown, ParsedContent::default(), &update)
         .expect("full Mordant parse")
 }
 
-fn append(content: &mut ParsedContent, chunk: &str, revision: usize) -> ParsedUpdate {
-    let options = mordant_options(revision, chunk, true);
+fn parse_full(source: &str) -> ParsedContent {
+    parse_full_with_options(source, &MordantOptions::default())
+}
+
+fn append_with_options(
+    content: &mut ParsedContent,
+    chunk: &str,
+    revision: usize,
+    options: &MordantOptions,
+) -> ParsedUpdate {
+    let mut update = mordant_options(revision, chunk, true);
+    update.mordant_options = options.clone();
     let next = parse_content(
         TextViewFormat::Markdown,
         content.clone(),
-        &options,
+        &update,
     )
     .expect("append Mordant parse");
-    let update = ParsedUpdate::new(&options, Ok(next.clone()));
+    let parsed_update = ParsedUpdate::new(&update, Ok(next.clone()));
     *content = next;
-    update
+    parsed_update
 }
 
-fn assert_matches_full(content: &ParsedContent, source: &str) {
-    let full = parse_full(source);
+fn append(content: &mut ParsedContent, chunk: &str, revision: usize) -> ParsedUpdate {
+    append_with_options(content, chunk, revision, &MordantOptions::default())
+}
+
+fn assert_documents_match(content: &ParsedContent, full: &ParsedContent, source: &str) {
     assert_eq!(content.document.source.as_ref(), source);
     assert_eq!(
         content.document.blocks, full.document.blocks,
         "source {source:?}"
     );
+    assert_eq!(content.document.text(), full.document.text(), "text {source:?}");
     assert_eq!(
         content.document.footnotes, full.document.footnotes,
         "footnotes {source:?}"
@@ -79,6 +94,39 @@ fn assert_matches_full(content: &ParsedContent, source: &str) {
         content.document.whole_parse, full.document.whole_parse,
         "whole_parse {source:?}"
     );
+}
+
+fn assert_matches_full(content: &ParsedContent, source: &str) {
+    let full = parse_full(source);
+    assert_documents_match(content, &full, source);
+}
+
+fn assert_chunks_match_full_with_options(
+    initial: &str,
+    chunks: &[&str],
+    options: &MordantOptions,
+) {
+    let mut current = initial.to_string();
+    let mut content = parse_full_with_options(&current, options);
+    for (ix, chunk) in chunks.iter().enumerate() {
+        current.push_str(chunk);
+        append_with_options(&mut content, chunk, ix + 2, options);
+        let full = parse_full_with_options(&current, options);
+        assert_documents_match(&content, &full, &current);
+    }
+}
+
+fn assert_all_char_splits_match_full_with_options(source: &str, options: &MordantOptions) {
+    for split in 0..=source.len() {
+        if !source.is_char_boundary(split) {
+            continue;
+        }
+        let (prefix, tail) = source.split_at(split);
+        let mut content = parse_full_with_options(prefix, options);
+        append_with_options(&mut content, tail, 2, options);
+        let full = parse_full_with_options(source, options);
+        assert_documents_match(&content, &full, source);
+    }
 }
 
 fn assert_streamed_source_matches_full(source: &str, chunk_size: usize) {
@@ -1005,4 +1053,264 @@ fn mordant_append_benchmark_vs_native_50kb() {
             (diag_ratio - 1.0) * 100.0
         );
     }
+}
+
+#[test]
+fn streamed_leading_whitespace_and_indented_first_block_match_full_parse() {
+    let options = MordantOptions::default();
+
+    // A whitespace-only initial document has no reusable last block span; the
+    // append must reparse from byte zero so the leading space still contributes
+    // to an indented code block instead of turning `***` into a thematic break.
+    assert_chunks_match_full_with_options(" ", &["   ***\n"], &options);
+
+    // CommonMark example 1: splitting the leading tab off must preserve the
+    // indented code block kind (not reclassify the rest as a paragraph).
+    let example_1 = "\tfoo\tbaz\t\tbim\n";
+    assert_chunks_match_full_with_options("\t", &["foo\tbaz\t\tbim\n"], &options);
+    assert_all_char_splits_match_full_with_options(example_1, &options);
+
+    // Leading spaces combined with headings, fences and lists at every split.
+    for source in [
+        "   # Heading\n",
+        "    # indented code, not a heading\n",
+        "   ```rust\n   fn main() {}\n   ```\n",
+        "  - item\n    - nested item\n",
+        " \t  ***\n",
+    ] {
+        assert_all_char_splits_match_full_with_options(source, &options);
+    }
+    for chunk_size in [1usize, 2, 3] {
+        for source in [
+            "   # Heading\n\nAfter\n",
+            "   ```rust\nfn main() {}\n```\n",
+            "  - one\n  - two\n",
+        ] {
+            assert_streamed_source_matches_full(source, chunk_size);
+        }
+    }
+
+    // Repeated tiny appends of leading whitespace before content.
+    assert_chunks_match_full_with_options(
+        "",
+        &[" ", "  ", "\t", "   # not a heading\n"],
+        &options,
+    );
+    assert_chunks_match_full_with_options("", &[" ", " ", " ", " ", "***\n"], &options);
+}
+
+#[test]
+fn streamed_list_marker_completion_merges_with_previous_list() {
+    let options = MordantOptions::default();
+    for source in [
+        "1. foo\n2.\n3. bar\n",
+        "1. a\n\n  2. b\n\n   3. c\n",
+        "1. a\n\n  2. b\n\n    3. c\n",
+    ] {
+        assert_all_char_splits_match_full_with_options(source, &options);
+    }
+}
+
+#[test]
+fn streamed_partial_html_reclassification_matches_full_parse() {
+    for options in [
+        MordantOptions::default(),
+        MordantOptions::default().with_raw_html(true),
+    ] {
+        // The review repro: completing `</pre>` turns the trailing block into
+        // inline HTML that must merge back into the preceding paragraph.
+        assert_chunks_match_full_with_options("a\n</p", &["re>\n"], &options);
+
+        // Interrupted tag names and complete prefixes at the boundary.
+        assert_chunks_match_full_with_options("a\n</", &["p", "re", ">", "\n"], &options);
+        assert_chunks_match_full_with_options("a\n<", &["/pre>\n"], &options);
+        assert_chunks_match_full_with_options("a\n", &["</pre>\n"], &options);
+        assert_chunks_match_full_with_options("a\n</pre>", &["\n"], &options);
+        assert_chunks_match_full_with_options("a\n</pr", &["e", ">", "\n"], &options);
+        // Tag-name completion without `>` can still start an HTML block type.
+        assert_chunks_match_full_with_options("a\n<pr", &["e\n"], &options);
+        assert_chunks_match_full_with_options("a\n<!-- co", &["mment", " -->", "\n"], &options);
+
+        // Raw HTML block/inline transitions across every character split.
+        for source in [
+            "a\n</pre>\n",
+            "<div>\nraw <span>html</span>\n</div>\n\nInline <em>tag</em> and <!-- c -->.\n",
+            "a\n<span>inline</span>\n",
+        ] {
+            assert_all_char_splits_match_full_with_options(source, &options);
+        }
+    }
+}
+
+#[test]
+fn streamed_bare_cr_and_mixed_frontmatter_match_full_parse() {
+    let options = MordantOptions::default();
+    for source in [
+        "---\rtitle: Draft\r---\r\r# Body\r",
+        "---\rtitle: Draft\r---\r\n\r\n# Body\r",
+        "---\r\ntitle: Draft\r---\r\n\r\n# Body\r\n",
+        "---\r\ntitle: Draft\r\n---\r\n\r\n# Body\r",
+    ] {
+        // Every split plus repeated one-character appends must match a full
+        // parse and never duplicate/overlap frontmatter source.
+        assert_all_char_splits_match_full_with_options(source, &options);
+        let chars = source
+            .char_indices()
+            .map(|(start, ch)| &source[start..start + ch.len_utf8()])
+            .collect::<Vec<_>>();
+        assert_chunks_match_full_with_options("", &[source], &options);
+        assert_chunks_match_full_with_options("", &chars, &options);
+    }
+}
+
+#[gpui::test]
+fn public_text_view_state_streaming_matches_full_parse_for_whitespace_html_and_cr(
+    cx: &mut TestAppContext,
+) {
+    cx.update(crate::init);
+
+    fn make_state(
+        cx: &mut TestAppContext,
+        text: &str,
+        options: &MordantOptions,
+    ) -> Entity<TextViewState> {
+        let options = options.clone();
+        cx.update(|cx| {
+            cx.new(|cx| {
+                TextViewState::markdown_with_backend(
+                    text,
+                    MarkdownBackend::Mordant,
+                    options,
+                    cx,
+                )
+            })
+        })
+    }
+
+    let cases: &[(&str, &[&str], bool)] = &[
+        (" ", &["   ***\n"], false),
+        ("\t", &["foo\tbaz\t\tbim\n"], false),
+        ("", &[" ", "  ", "\t", "   # not a heading\n"], false),
+        ("", &["---\r", "title: Draft\r", "---\r", "\r# Body\r"], false),
+        (
+            "",
+            &["---\r", "title: Draft\r", "---\r\n", "\r\n# Body\r"],
+            false,
+        ),
+        ("a\n</p", &["re>\n"], false),
+        ("a\n</p", &["re>\n"], true),
+        ("a\n</", &["p", "re", ">", "\n"], false),
+    ];
+
+    for &(initial, chunks, raw_html) in cases {
+        let options = MordantOptions::default().with_raw_html(raw_html);
+        let streamed = make_state(cx, initial, &options);
+        cx.run_until_parked();
+        let mut text = initial.to_string();
+        for chunk in chunks {
+            text.push_str(chunk);
+            streamed.update(cx, |state, cx| state.push_str(chunk, cx));
+            cx.run_until_parked();
+        }
+
+        let full = make_state(cx, &text, &options);
+        cx.run_until_parked();
+        let streamed_snapshot = streamed.read_with(cx, |state, _| {
+            (
+                state.source().as_str().to_string(),
+                state.rendered_text().as_str().to_string(),
+                state.parsed_content.document.blocks.clone(),
+            )
+        });
+        let full_snapshot = full.read_with(cx, |state, _| {
+            (
+                state.source().as_str().to_string(),
+                state.rendered_text().as_str().to_string(),
+                state.parsed_content.document.blocks.clone(),
+            )
+        });
+        assert_eq!(streamed_snapshot.0, text);
+        assert_eq!(
+            streamed_snapshot.1, full_snapshot.1,
+            "rendered text mismatch for {initial:?} + {chunks:?} (raw_html={raw_html})"
+        );
+        assert_eq!(
+            streamed_snapshot.2, full_snapshot.2,
+            "block shape mismatch for {initial:?} + {chunks:?} (raw_html={raw_html})"
+        );
+        if text.starts_with("---\r") {
+            assert_eq!(
+                streamed_snapshot.1.matches("title: Draft").count(),
+                1,
+                "bare-CR metadata duplicated in rendered text: {:?}",
+                streamed_snapshot.1
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "exhaustive 652-example CommonMark streaming split probe; run explicitly with --ignored --nocapture"]
+fn commonmark_corpus_streaming_splits_match_full_parse_exhaustively() {
+    #[derive(serde::Deserialize)]
+    struct FixtureFile {
+        examples: Vec<FixtureExample>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct FixtureExample {
+        example: usize,
+        section: String,
+        markdown: String,
+    }
+
+    let fixture: FixtureFile =
+        serde_json::from_str(include_str!("format/fixtures/commonmark_0_31_2.json"))
+            .expect("corpus fixture JSON is well formed");
+    assert_eq!(fixture.examples.len(), 652);
+
+    let mut mismatches = Vec::new();
+    let mut splits_checked = 0usize;
+    let mut examples_with_mismatches = 0usize;
+    for example in &fixture.examples {
+        let source = example.markdown.as_str();
+        let full = parse_full(source);
+        for split in 0..=source.len() {
+            if !source.is_char_boundary(split) {
+                continue;
+            }
+            splits_checked += 1;
+            let (prefix, tail) = source.split_at(split);
+            let mut content = parse_full(prefix);
+            append(&mut content, tail, 2);
+            if content.document.blocks != full.document.blocks
+                || content.document.text() != full.document.text()
+                || content.document.source.as_ref() != source
+                || content.document.footnotes != full.document.footnotes
+                || content.document.frontmatter_open != full.document.frontmatter_open
+                || content.document.frontmatter_block != full.document.frontmatter_block
+            {
+                examples_with_mismatches += 1;
+                mismatches.push(format!(
+                    "{} example {} ({}), split {split}: streamed={:?} full={:?}",
+                    example.section,
+                    example.example,
+                    source.escape_debug(),
+                    content.document.text(),
+                    full.document.text()
+                ));
+                break;
+            }
+        }
+    }
+    eprintln!(
+        "checked {splits_checked} char-boundary splits across {} CommonMark examples; {examples_with_mismatches} examples mismatched",
+        fixture.examples.len()
+    );
+    assert!(
+        mismatches.is_empty(),
+        "{} examples differed between streamed and full parse:\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
 }

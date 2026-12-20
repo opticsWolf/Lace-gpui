@@ -6,6 +6,7 @@
 //! for frontmatter and math.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     ops::Range,
     panic::AssertUnwindSafe,
@@ -139,6 +140,7 @@ fn parse_inner(
         footnote_ref_counts: HashMap::new(),
         any_footnote_def: false,
         loose_list: false,
+        list_item_offsets: RefCell::new(HashMap::new()),
     };
     converter.collect_footnote_defs(document_ref);
 
@@ -265,9 +267,45 @@ struct FrontmatterBlock {
     data: FrontmatterData,
 }
 
+/// Physical lines as Mordant's `BasicReader` sees them: only `\n` ends a
+/// line (with a preceding `\r` forming a CRLF terminator). A bare `\r` is
+/// ordinary line content, not a line break. Using this for frontmatter
+/// eligibility keeps the scanner consistent with the published parser, which
+/// requires an LF-terminated opening line in `meta`.
+fn scan_frontmatter_lines(source: &str) -> Vec<Line> {
+    let bytes = source.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    for (i, &byte) in bytes.iter().enumerate() {
+        if byte == b'\n' {
+            let content_end = if i > start && bytes[i - 1] == b'\r' {
+                i - 1
+            } else {
+                i
+            };
+            lines.push(Line {
+                index,
+                start,
+                content_end,
+                end: i + 1,
+            });
+            start = i + 1;
+            index += 1;
+        }
+    }
+    lines.push(Line {
+        index,
+        start,
+        content_end: bytes.len(),
+        end: bytes.len(),
+    });
+    lines
+}
+
 fn scan_frontmatter(source: &str) -> FrontmatterScan {
-    let lines = LineIndex::new(source);
-    let first = lines.lines.first().copied().unwrap_or(Line {
+    let lines = scan_frontmatter_lines(source);
+    let first = lines.first().copied().unwrap_or(Line {
         index: 0,
         start: 0,
         content_end: 0,
@@ -277,8 +315,9 @@ fn scan_frontmatter(source: &str) -> FrontmatterScan {
         return FrontmatterScan::default();
     }
     if first.end == first.content_end {
-        // `---` without a line ending: could still become frontmatter when
-        // the streamed newline and body arrive.
+        // `---` without a line ending (including a bare CR, which is not a
+        // line ending to Mordant): could still become frontmatter when the
+        // streamed newline and body arrive.
         return FrontmatterScan {
             block: None,
             open: true,
@@ -293,10 +332,11 @@ fn scan_frontmatter(source: &str) -> FrontmatterScan {
     }
     // Mirror Mordant's meta parser: it only opens on a `---` first line, then
     // looks at the next line's trimmed text to avoid stealing setext headings.
-    let content_line = lines.lines[lines
-        .line_at(content_start)
-        .index
-        .min(lines.lines.len() - 1)];
+    let content_line_index = lines
+        .partition_point(|line| line.start <= content_start)
+        .saturating_sub(1)
+        .min(lines.len() - 1);
+    let content_line = lines[content_line_index];
     let content = source[content_line.start..content_line.content_end].trim();
     let looks_yaml = content.contains(':')
         || content.starts_with("- ")
@@ -313,7 +353,7 @@ fn scan_frontmatter(source: &str) -> FrontmatterScan {
     // Such an empty frontmatter is not registered so its lines are parsed
     // normally rather than hidden.
     let mut closing = None;
-    for line in lines.lines.iter().skip(content_line.index) {
+    for line in lines.iter().skip(content_line.index) {
         let text = &source[line.start..line.content_end];
         if text.starts_with("---") {
             closing = Some(*line);
@@ -536,6 +576,14 @@ struct FootnoteDefEntry {
     def_ref: NodeRef,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Counts `list_item_offset` queries so the nesting-scaling test can assert
+    /// the conversion stays polynomial rather than exponential in depth.
+    static LIST_ITEM_OFFSET_CALLS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 struct Converter<'a> {
     arena: &'a Arena,
     source: &'a str,
@@ -553,6 +601,13 @@ struct Converter<'a> {
     any_footnote_def: bool,
     /// Whether items converted right now belong to a loose list.
     loose_list: bool,
+    /// Memoized continuation offsets of list items, keyed by the item's
+    /// unique local source position. Computing an inner item's offset strips
+    /// its enclosing containers, which includes calling back into
+    /// `list_item_offset` for outer items; without this cache that recursion
+    /// repeats every smaller ancestor chain and becomes exponential in list
+    /// nesting depth.
+    list_item_offsets: RefCell<HashMap<usize, Option<usize>>>,
 }
 
 impl<'a> Converter<'a> {
@@ -1395,8 +1450,24 @@ impl<'a> Converter<'a> {
 
     /// The continuation indentation width of a list item, computed from its
     /// marker line the same way the parser computes it.
+    ///
+    /// Results are memoized by the item's unique source position: an inner
+    /// item's computation asks for each outer item's offset, and without the
+    /// cache each query would recompute the entire ancestor chain (exponential
+    /// in list nesting depth).
     fn list_item_offset(&self, item_ref: NodeRef) -> Option<usize> {
+        #[cfg(test)]
+        LIST_ITEM_OFFSET_CALLS.with(|calls| calls.set(calls.get() + 1));
         let item_pos = self.local_node_pos(item_ref)?;
+        if let Some(cached) = self.list_item_offsets.borrow().get(&item_pos) {
+            return *cached;
+        }
+        let offset = self.compute_list_item_offset(item_ref, item_pos);
+        self.list_item_offsets.borrow_mut().insert(item_pos, offset);
+        offset
+    }
+
+    fn compute_list_item_offset(&self, item_ref: NodeRef, item_pos: usize) -> Option<usize> {
         let line = self.line_at(item_pos);
         if item_pos < line.start || item_pos >= line.content_end {
             return None;

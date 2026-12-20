@@ -1879,3 +1879,98 @@ fn multiline_code_spans_cover_normalized_rendered_text() {
         ]
     );
 }
+
+#[test]
+fn deeply_nested_list_fences_compute_ranges_without_exponential_ancestor_work() {
+    for depth in [32usize, 64] {
+        let mut source = String::new();
+        for level in 0..depth {
+            source.push_str(&"  ".repeat(level));
+            source.push_str("- item\n");
+        }
+        let indent = "  ".repeat(depth);
+        source.push_str(&format!(
+            "{indent}```rust\n{indent}fn main() {{}}\n{indent}```\n"
+        ));
+
+        LIST_ITEM_OFFSET_CALLS.with(|calls| calls.set(0));
+        let document = parse_doc(&source, &MordantOptions::default());
+        let calls = LIST_ITEM_OFFSET_CALLS.with(|calls| calls.get());
+        validate_document(&source, 0, &document);
+
+        let mut blocks = Vec::new();
+        collect_code_blocks(&document.blocks, &mut blocks);
+        assert_eq!(blocks.len(), 1, "depth {depth}: expected one code block");
+        assert_eq!(blocks[0].code(), "fn main() {}\n");
+        assert_eq!(blocks[0].fence_closed(), Some(true));
+        let expected = format!("{indent}```rust\n{indent}fn main() {{}}\n{indent}```");
+        assert_exact_span(blocks[0].span, &source, &expected);
+
+        // Quadratic ancestor-chain queries are expected; exponential repeated
+        // chains would exceed this by an enormous margin at depth 64. Keep a
+        // generous polynomial budget so small implementation changes do not
+        // make the test brittle.
+        assert!(
+            calls <= depth * depth * 4 + 64,
+            "depth {depth}: {calls} list-item offset queries exceeded the polynomial budget"
+        );
+    }
+}
+
+#[test]
+fn bare_cr_and_mixed_frontmatter_follow_lf_parser_rules() {
+    let options = MordantOptions::default();
+
+    // The published meta parser requires a `\n`-terminated opening line, so
+    // bare-CR input is ordinary text even though its first bytes are `---`,
+    // and a bare CR is not a physical line boundary for eligibility.
+    let bare_cr = "---\rtitle: Draft\r---\r\r# Body\r";
+    assert!(scan_frontmatter(bare_cr).block.is_none());
+    let document = parse_doc(bare_cr, &options);
+    validate_document(bare_cr, 0, &document);
+    assert!(
+        !document
+            .blocks
+            .iter()
+            .any(|block| matches!(block, BlockNode::Custom { .. })),
+        "bare-CR input must not synthesize a frontmatter card"
+    );
+    assert!(
+        document.blocks.len() <= 1
+            || document
+                .blocks
+                .iter()
+                .filter(|block| !matches!(block, BlockNode::Definition { .. }))
+                .count()
+                == 1,
+        "bare-CR input should parse as one ordinary text block: {:?}",
+        document.blocks
+    );
+    assert!(!document.frontmatter_block);
+
+    // Mixed terminators: no LF-only closing line here, so this is ordinary
+    // text rather than a duplicated metadata card plus the same source.
+    let mixed_final_crlf = "---\rtitle: Draft\r---\r\n\r\n# Body\r";
+    assert!(scan_frontmatter(mixed_final_crlf).block.is_none());
+    let mixed = parse_doc(mixed_final_crlf, &options);
+    validate_document(mixed_final_crlf, 0, &mixed);
+    assert!(
+        !mixed
+            .blocks
+            .iter()
+            .any(|block| matches!(block, BlockNode::Custom { .. }))
+    );
+    assert!(!mixed.frontmatter_block);
+
+    // Genuine CRLF frontmatter (even with a bare-CR body line afterwards) is
+    // still recognized once, with non-overlapping spans.
+    let crlf = "---\r\ntitle: Draft\r\n---\r\n\r\n# Body\r";
+    assert!(scan_frontmatter(crlf).block.is_some());
+    let crlf_doc = parse_doc(crlf, &options);
+    validate_document(crlf, 0, &crlf_doc);
+    let BlockNode::Custom { node, .. } = &crlf_doc.blocks[0] else {
+        panic!("expected CRLF frontmatter card");
+    };
+    assert_eq!(node.source_range(), Some(0..crlf.find("\r\n\r\n# Body").unwrap()));
+    assert!(matches!(crlf_doc.blocks[1], BlockNode::Heading { level: 1, .. }));
+}
