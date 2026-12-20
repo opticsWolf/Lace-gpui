@@ -5,26 +5,37 @@
 //! module installs a [`gpui_base::text::CodeBlockRenderer`] hook through
 //! `TextView::code_block_renderer`:
 //!
-//! - while a fence is streaming/open (detected from the block's source range)
-//!   or is not language `mermaid`, the hook returns the built-in code block
+//! - while a fence is streaming/open (using the block's `fence_closed()`
+//!   metadata, with a container-aware source fallback for blocks built without
+//!   it) or is not language `mermaid`, the hook returns the built-in code block
 //!   rendering untouched;
 //! - once a `mermaid` fence is closed, a stable Diagram/Source card is shown;
 //! - SVG rendering happens on GPUI's background executor (never synchronously
 //!   in parse or render), keyed by source + full palette hash + renderer schema
 //!   version, with a bounded LRU cache and a generation guard that drops stale
 //!   results after source or theme changes;
+//! - pending work is held in a bounded per-block coalescing queue; at most
+//!   [`MAX_CONCURRENT_DIAGRAM_RENDERS`] background renders run at once, and
+//!   dead or superseded requests are discarded before taking a render slot;
 //! - the diagram is drawn directly as a GPUI SVG image
 //!   (`ImageFormat::Svg`), with the source always available through the
 //!   Diagram/Source toggle and Copy action. Invalid/oversized/panicking input
 //!   falls back to the source plus a subtle inline error badge.
 //!
+//! Memory model: the global LRU stores shared `Arc<DiagramOutcome>` values
+//! (SVG or error text) and accounts for their retained bytes. Each keyed block
+//! state holds at most one shared result plus one `Arc<Image>` built once when
+//! the result arrives; changing source/theme replaces both, and removing the
+//! block lets GPUI drop its keyed state. The LRU evicts least-recently-used
+//! entries when its entry or byte budget is exceeded (an oversized single
+//! entry is dropped rather than retained).
+//!
 //! No `resvg`/`tiny-skia` raster path is compiled here (`mordant-diagram-raster`
 //! remains optional/deferred). No HTML wrapper or remote renderer is used.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
 
 use gpui_base::text::{CodeBlock, CodeBlockRenderContext};
 use gpui_kit::component::theme::{ActiveTheme as _, Theme};
@@ -52,14 +63,22 @@ pub const MAX_DIAGRAM_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Maximum number of Mermaid renders running at once.
 ///
-/// Additional requests wait cooperatively on the foreground executor (with a
-/// short timer) before spawning their background CPU render, so a document
-/// full of diagrams cannot saturate every background worker. The GPUI
-/// executor itself bounds the queue; each block owns one request per key.
+/// A bounded pending queue feeds a small pool of foreground workers; each
+/// worker runs at most one background CPU render at a time, so a document full
+/// of diagrams cannot saturate every background worker and no detached timer
+/// pollers are created per request.
 pub const MAX_CONCURRENT_DIAGRAM_RENDERS: usize = 2;
 
+/// Maximum number of pending (not yet started) diagram renders retained in the
+/// process-wide queue.
+///
+/// Newer requests for the same block entity coalesce with/replace older queued
+/// work. When the queue is full, a new request is rejected and its block state
+/// is reset so a later frame can retry; pending work therefore cannot grow
+/// without bound under document history or theme churn.
+pub const MAX_PENDING_DIAGRAM_RENDERS: usize = 64;
+
 const RENDER_PIPELINE_ID: &str = "mermaid-rs-renderer 0.3 / default-layout";
-const RENDER_SLOT_POLL: Duration = Duration::from_millis(4);
 
 /// One render outcome: `Ok(svg)` or a human-readable error message.
 pub type DiagramOutcome = Result<String, String>;
@@ -111,15 +130,19 @@ impl DiagramCacheKey {
 #[derive(Debug)]
 struct CacheEntry {
     last_used: u64,
-    result: DiagramOutcome,
+    result: Arc<DiagramOutcome>,
 }
 
 impl CacheEntry {
     fn bytes(&self) -> usize {
-        match &self.result {
-            Ok(svg) => svg.len(),
-            Err(message) => message.len(),
-        }
+        outcome_bytes(&self.result)
+    }
+}
+
+fn outcome_bytes(result: &DiagramOutcome) -> usize {
+    match result {
+        Ok(svg) => svg.len(),
+        Err(message) => message.len(),
     }
 }
 
@@ -150,7 +173,15 @@ impl DiagramCache {
         }
     }
 
+    /// Look up a rendered result, cloning the outcome for external callers.
+    ///
+    /// Internal GPUI paths use [`Self::get_shared`] so the SVG/error string is
+    /// shared through an `Arc` instead of copied.
     pub fn get(&mut self, key: &DiagramCacheKey) -> Option<DiagramOutcome> {
+        self.get_shared(key).map(|result| (*result).clone())
+    }
+
+    pub(crate) fn get_shared(&mut self, key: &DiagramCacheKey) -> Option<Arc<DiagramOutcome>> {
         self.tick = self.tick.wrapping_add(1);
         let entry = self.entries.get_mut(key)?;
         entry.last_used = self.tick;
@@ -158,11 +189,12 @@ impl DiagramCache {
     }
 
     pub fn insert(&mut self, key: DiagramCacheKey, result: DiagramOutcome) {
+        self.insert_shared(key, Arc::new(result));
+    }
+
+    pub(crate) fn insert_shared(&mut self, key: DiagramCacheKey, result: Arc<DiagramOutcome>) {
         self.tick = self.tick.wrapping_add(1);
-        let new_bytes = match &result {
-            Ok(svg) => svg.len(),
-            Err(message) => message.len(),
-        };
+        let new_bytes = outcome_bytes(&result);
         let entry = CacheEntry {
             last_used: self.tick,
             result,
@@ -228,12 +260,12 @@ fn cache_lock() -> std::sync::MutexGuard<'static, DiagramCache> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn global_cache_get(key: &DiagramCacheKey) -> Option<DiagramOutcome> {
-    cache_lock().get(key)
+fn global_cache_get(key: &DiagramCacheKey) -> Option<Arc<DiagramOutcome>> {
+    cache_lock().get_shared(key)
 }
 
-fn global_cache_insert(key: DiagramCacheKey, result: DiagramOutcome) {
-    cache_lock().insert(key, result);
+fn global_cache_insert_shared(key: DiagramCacheKey, result: Arc<DiagramOutcome>) {
+    cache_lock().insert_shared(key, result);
 }
 
 /// Clear the process-wide Mermaid SVG cache.
@@ -296,25 +328,190 @@ fn is_closing_fence(line: &str, fence: char, opening_run: usize) -> bool {
             .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
+/// Split a fence snippet into lines, accepting LF, CRLF and bare CR endings.
+fn fence_lines(snippet: &str) -> Vec<&str> {
+    let bytes = snippet.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' => {
+                lines.push(&snippet[start..index]);
+                if bytes.get(index + 1) == Some(&b'\n') {
+                    index += 2;
+                } else {
+                    index += 1;
+                }
+                start = index;
+            }
+            b'\n' => {
+                lines.push(&snippet[start..index]);
+                index += 1;
+                start = index;
+            }
+            _ => index += 1,
+        }
+    }
+    if start < snippet.len() {
+        lines.push(&snippet[start..]);
+    }
+    lines
+}
+
+/// Width of a CommonMark list marker plus the whitespace that follows it.
+fn list_marker_width(line: &str) -> Option<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let marker_len = match bytes.first().copied()? {
+        b'-' | b'+' | b'*' => 1,
+        b'0'..=b'9' => {
+            let mut digits = 0;
+            while digits < 9 && bytes.get(digits).is_some_and(|byte| byte.is_ascii_digit()) {
+                digits += 1;
+            }
+            if matches!(bytes.get(digits), Some(b'.' | b')')) {
+                digits + 1
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    let mut whitespace = 0;
+    while bytes
+        .get(marker_len + whitespace)
+        .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+    {
+        whitespace += 1;
+    }
+    if whitespace == 0 {
+        return None;
+    }
+    Some((marker_len, whitespace))
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FenceSpec {
+    fence: char,
+    run: usize,
+    quote_depth: usize,
+    list_content_indent: usize,
+}
+
+/// Parse the opening line of a fence snippet, including blockquote/list
+/// container prefixes as written in source.
+fn parse_fence_spec(line: &str) -> Option<FenceSpec> {
+    let mut rest = line;
+    let mut quote_depth = 0;
+    loop {
+        let trimmed = rest.trim_start_matches(' ');
+        let leading = rest.len() - trimmed.len();
+        if leading <= 3 && trimmed.starts_with('>') {
+            quote_depth += 1;
+            let after = &trimmed[1..];
+            rest = after
+                .strip_prefix(' ')
+                .or_else(|| after.strip_prefix('\t'))
+                .unwrap_or(after);
+        } else {
+            break;
+        }
+    }
+
+    let mut list_content_indent = 0;
+    let after_marker = {
+        let trimmed = rest.trim_start_matches(' ');
+        let leading = rest.len() - trimmed.len();
+        if leading <= 3
+            && let Some((marker_len, whitespace)) = list_marker_width(trimmed)
+        {
+            list_content_indent = leading + marker_len + whitespace;
+            Some(&trimmed[marker_len + whitespace..])
+        } else {
+            None
+        }
+    };
+    let fence_rest = after_marker.unwrap_or(rest);
+    let (fence, run) = fence_opening(fence_rest)?;
+    Some(FenceSpec {
+        fence,
+        run,
+        quote_depth,
+        list_content_indent,
+    })
+}
+
+/// Strip the opening line's container prefix from a candidate line.
+///
+/// Returns `None` when the line left the container (a missing blockquote
+/// marker, a new list item, or insufficient list indentation), which prevents a
+/// following sibling block from being mistaken for this fence's closing line.
+fn strip_container_for_match<'a>(line: &'a str, spec: &FenceSpec) -> Option<&'a str> {
+    if line.trim().is_empty() {
+        return (spec.quote_depth == 0).then_some("");
+    }
+    let mut rest = line;
+    for _ in 0..spec.quote_depth {
+        let trimmed = rest.trim_start_matches(' ');
+        let leading = rest.len() - trimmed.len();
+        if leading > 3 || !trimmed.starts_with('>') {
+            return None;
+        }
+        let after = &trimmed[1..];
+        rest = after
+            .strip_prefix(' ')
+            .or_else(|| after.strip_prefix('\t'))
+            .unwrap_or(after);
+    }
+    if spec.list_content_indent > 0 {
+        let trimmed = rest.trim_start_matches(' ');
+        if list_marker_width(trimmed).is_some() {
+            return None;
+        }
+        let spaces = rest.len() - trimmed.len();
+        if spaces < spec.list_content_indent {
+            return None;
+        }
+        rest = &rest[spec.list_content_indent..];
+    }
+    Some(rest)
+}
+
 /// Whether `snippet` is a fenced code block whose closing fence is present.
 ///
 /// `snippet` is the block's full source range (opening fence through closing
 /// fence, or through the end of the source while streaming). Tilde and
 /// backtick fences, CommonMark's up-to-three-space indentation and closing runs
-/// at least as long as the opening run are recognized. Unclosed streams return
-/// `false`, keeping them in source mode.
+/// at least as long as the opening run are recognized. Container prefixes as
+/// written in source (blockquote `>` markers and list indentation) are
+/// stripped before matching, and scanning stops when a line leaves the opening
+/// container so a following sibling line cannot close the fence. Unclosed
+/// streams return `false`, keeping them in source mode.
 pub fn is_closed_fence_source(snippet: &str) -> bool {
-    let mut lines = snippet.lines();
+    let mut lines = fence_lines(snippet).into_iter();
     let Some(opening_line) = lines.next() else {
         return false;
     };
-    let Some((fence, run)) = fence_opening(opening_line) else {
+    let Some(spec) = parse_fence_spec(opening_line) else {
         return false;
     };
-    lines.any(|line| is_closing_fence(line, fence, run))
+    for line in lines {
+        let Some(rest) = strip_container_for_match(line, &spec) else {
+            return false;
+        };
+        if is_closing_fence(rest, spec.fence, spec.run) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether `block` is a closed Mermaid fenced code block in `source`.
+///
+/// `CodeBlock::fence_closed()` is authoritative when the block carries closure
+/// metadata (`Some(true)` / `Some(false)`). Blocks built without that metadata
+/// (`None`, such as native/built blocks) fall back to scanning the block's
+/// source range with [`is_closed_fence_source`].
 pub fn is_closed_mermaid_block(block: &CodeBlock, source: &str) -> bool {
     let Some(lang) = block.lang() else {
         return false;
@@ -322,12 +519,17 @@ pub fn is_closed_mermaid_block(block: &CodeBlock, source: &str) -> bool {
     if !is_mermaid_language(&lang) {
         return false;
     }
-    let Some(range) = block.source_range() else {
-        return false;
-    };
-    source
-        .get(range)
-        .is_some_and(is_closed_fence_source)
+    match block.fence_closed() {
+        Some(closed) => closed,
+        None => {
+            let Some(range) = block.source_range() else {
+                return false;
+            };
+            source
+                .get(range)
+                .is_some_and(is_closed_fence_source)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -340,14 +542,15 @@ enum DiagramMode {
 struct PendingRender {
     key: DiagramCacheKey,
     generation: u64,
-    source: String,
-    palette: SyntaxPalette,
+    source: Arc<str>,
+    palette: Arc<SyntaxPalette>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct DiagramSnapshot {
     mode: DiagramMode,
-    result: Option<DiagramOutcome>,
+    result: Option<Arc<DiagramOutcome>>,
+    image: Option<Arc<Image>>,
     pending: bool,
 }
 
@@ -356,7 +559,8 @@ struct DiagramBlockState {
     input_key: Option<DiagramCacheKey>,
     generation: u64,
     in_flight: Option<(u64, DiagramCacheKey)>,
-    result: Option<DiagramOutcome>,
+    result: Option<Arc<DiagramOutcome>>,
+    image: Option<Arc<Image>>,
     mode: DiagramMode,
 }
 
@@ -370,12 +574,14 @@ impl DiagramBlockState {
     /// Returns a request to render in the background only when the key is not
     /// cached, not already pending, and changed since the last frame. A new key
     /// bumps the generation so older tasks are discarded when they finish.
+    /// Empty or oversized sources become immediate error results without a
+    /// request; the caller caches that error.
     fn sync_input(
         &mut self,
         key: DiagramCacheKey,
         source: &str,
         palette: &SyntaxPalette,
-        cached: Option<DiagramOutcome>,
+        cached: Option<Arc<DiagramOutcome>>,
     ) -> Option<PendingRender> {
         if self.input_key == Some(key) {
             if self.result.is_some() {
@@ -385,36 +591,68 @@ impl DiagramBlockState {
                 return None;
             }
             if let Some(cached) = cached {
-                self.result = Some(cached);
+                self.set_result(cached);
                 return None;
             }
         } else {
             self.input_key = Some(key);
             self.generation = self.generation.wrapping_add(1);
             self.in_flight = None;
-            self.result = cached;
-            if self.result.is_some() {
+            self.image = None;
+            self.result = None;
+            if let Some(cached) = cached {
+                self.set_result(cached);
                 return None;
             }
+        }
+
+        if let Err(error) = precheck_mermaid_source(source) {
+            self.in_flight = None;
+            self.set_result(Arc::new(Err(error)));
+            return None;
         }
 
         self.in_flight = Some((self.generation, key));
         Some(PendingRender {
             key,
             generation: self.generation,
-            source: source.to_owned(),
-            palette: palette.clone(),
+            source: Arc::from(source),
+            palette: Arc::new(palette.clone()),
         })
+    }
+
+    fn set_result(&mut self, result: Arc<DiagramOutcome>) {
+        self.image = image_for_outcome(&result);
+        self.result = Some(result);
+    }
+
+    fn cancel_pending(&mut self, generation: u64, key: DiagramCacheKey) {
+        if self.generation == generation && self.in_flight == Some((generation, key)) {
+            self.in_flight = None;
+        }
+    }
+
+    /// Whether `(generation, key)` is still the request this block is waiting
+    /// for. Used by the queue worker to drop superseded work before rendering.
+    fn is_current(&self, generation: u64, key: DiagramCacheKey) -> bool {
+        self.input_key == Some(key)
+            && self.generation == generation
+            && self.in_flight == Some((generation, key))
     }
 
     /// Apply a background result only if it still matches the generation and
     /// key currently displayed. Returns whether the state changed.
-    fn apply_result(&mut self, generation: u64, key: DiagramCacheKey, result: DiagramOutcome) -> bool {
+    fn apply_result(
+        &mut self,
+        generation: u64,
+        key: DiagramCacheKey,
+        result: Arc<DiagramOutcome>,
+    ) -> bool {
         if self.input_key != Some(key) || self.generation != generation {
             return false;
         }
         self.in_flight = None;
-        self.result = Some(result);
+        self.set_result(result);
         true
     }
 
@@ -422,6 +660,7 @@ impl DiagramBlockState {
         DiagramSnapshot {
             mode: self.mode,
             result: self.result.clone(),
+            image: self.image.clone(),
             pending: self.in_flight.is_some() && self.result.is_none(),
         }
     }
@@ -435,82 +674,205 @@ impl DiagramBlockState {
     }
 }
 
-struct RenderSlot;
-
-impl Drop for RenderSlot {
-    fn drop(&mut self) {
-        let mut active = active_renders_lock();
-        *active = active.saturating_sub(1);
-    }
+fn image_for_outcome(result: &DiagramOutcome) -> Option<Arc<Image>> {
+    result.as_ref().ok().map(|svg| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Svg,
+            svg.as_bytes().to_vec(),
+        ))
+    })
 }
 
-static ACTIVE_RENDERS: Mutex<usize> = Mutex::new(0);
-
-fn active_renders_lock() -> std::sync::MutexGuard<'static, usize> {
-    ACTIVE_RENDERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn try_acquire_render_slot() -> Option<RenderSlot> {
-    let mut active = active_renders_lock();
-    if *active >= MAX_CONCURRENT_DIAGRAM_RENDERS {
-        return None;
+fn precheck_mermaid_source(source: &str) -> Result<(), String> {
+    let options = lace_markdown::mermaid::MermaidRenderOptions::default();
+    if source.trim().is_empty() {
+        return Err("Mermaid source is empty".to_owned());
     }
-    *active += 1;
-    Some(RenderSlot)
+    if source.len() > options.max_source_bytes {
+        return Err(format!(
+            "Mermaid source is {} bytes, exceeding the {} byte limit",
+            source.len(),
+            options.max_source_bytes
+        ));
+    }
+    Ok(())
 }
 
 fn render_diagram_outcome(source: &str, palette: &SyntaxPalette) -> DiagramOutcome {
     lace_markdown::mermaid::render_svg(source, palette).map_err(|error| error.to_string())
 }
 
-fn spawn_diagram_render(
+#[derive(Clone)]
+struct QueuedRender {
+    entity: WeakEntity<DiagramBlockState>,
+    key: DiagramCacheKey,
+    generation: u64,
+    source: Arc<str>,
+    palette: Arc<SyntaxPalette>,
+}
+
+impl QueuedRender {
+    fn from_pending(entity: WeakEntity<DiagramBlockState>, request: PendingRender) -> Self {
+        Self {
+            entity,
+            key: request.key,
+            generation: request.generation,
+            source: request.source,
+            palette: request.palette,
+        }
+    }
+}
+
+/// Bounded pending-render queue with per-block-entity coalescing.
+///
+/// Kept as a standalone structure so coalescing, saturation, dead-entry and
+/// superseded-entry behaviour can be unit tested without a GPUI app.
+struct DiagramQueue {
+    pending: VecDeque<QueuedRender>,
+    max_pending: usize,
+}
+
+impl Default for DiagramQueue {
+    fn default() -> Self {
+        Self::new(MAX_PENDING_DIAGRAM_RENDERS)
+    }
+}
+
+impl DiagramQueue {
+    fn new(max_pending: usize) -> Self {
+        Self {
+            pending: VecDeque::new(),
+            max_pending: max_pending.max(1),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Enqueue `request`, replacing any older queued request for the same block
+    /// entity. Returns `false` when the queue is at its pending bound.
+    fn enqueue(&mut self, request: QueuedRender) -> bool {
+        let entity_id = request.entity.entity_id();
+        self.pending
+            .retain(|queued| queued.entity.entity_id() != entity_id);
+        if self.pending.len() >= self.max_pending {
+            return false;
+        }
+        self.pending.push_back(request);
+        true
+    }
+
+    fn purge_dead(&mut self) {
+        self.pending.retain(|queued| queued.entity.is_upgradable());
+    }
+
+    /// Pop the next request accepted by `is_live`, discarding dead or
+    /// superseded entries before they can take a render slot.
+    fn pop_next(&mut self, mut is_live: impl FnMut(&QueuedRender) -> bool) -> Option<QueuedRender> {
+        while let Some(request) = self.pending.pop_front() {
+            if is_live(&request) {
+                return Some(request);
+            }
+        }
+        None
+    }
+}
+
+#[derive(Default)]
+struct DiagramScheduler {
+    queue: DiagramQueue,
+    active_workers: usize,
+}
+
+impl gpui_kit::Global for DiagramScheduler {}
+
+/// Enqueue a render request and ensure enough bounded workers are running.
+///
+/// The queue lives in GPUI's per-app global state so separate windows/apps
+/// never share entity handles or worker counts. Returns `false` if the pending
+/// queue is full; the caller resets the block's in-flight marker so a later
+/// frame can retry.
+fn enqueue_diagram_render(
     entity: WeakEntity<DiagramBlockState>,
     request: PendingRender,
     cx: &mut App,
-) {
-    let PendingRender {
-        key,
-        generation,
-        source,
-        palette,
-    } = request;
+) -> bool {
+    let queued = QueuedRender::from_pending(entity, request);
+    let workers_to_spawn = {
+        let scheduler = cx.default_global::<DiagramScheduler>();
+        scheduler.queue.purge_dead();
+        if !scheduler.queue.enqueue(queued) {
+            return false;
+        }
+        let desired = scheduler
+            .queue
+            .len()
+            .min(MAX_CONCURRENT_DIAGRAM_RENDERS)
+            .max(1);
+        let spawn_count = desired.saturating_sub(scheduler.active_workers);
+        scheduler.active_workers += spawn_count;
+        spawn_count
+    };
 
-    cx.spawn(async move |cx| {
-        let slot = loop {
-            if let Some(slot) = try_acquire_render_slot() {
-                break slot;
+    for _ in 0..workers_to_spawn {
+        cx.spawn(async move |cx| loop {
+            let Some(request) = cx.update(|cx| {
+                let scheduler = cx.default_global::<DiagramScheduler>();
+                match scheduler
+                    .queue
+                    .pop_next(|queued| queued.entity.is_upgradable())
+                {
+                    Some(request) => Some(request),
+                    None => {
+                        scheduler.active_workers =
+                            scheduler.active_workers.saturating_sub(1);
+                        None
+                    }
+                }
+            }) else {
+                return;
+            };
+
+            // Drop superseded/dead work before taking a render slot.
+            let still_current = cx.update(|cx| {
+                request
+                    .entity
+                    .read_with(&*cx, |state, _| {
+                        state.is_current(request.generation, request.key)
+                    })
+                    .unwrap_or(false)
+            });
+            if !still_current {
+                continue;
             }
-            cx.background_executor().timer(RENDER_SLOT_POLL).await;
-        };
 
-        // Another task may have filled this key while this one waited for a
-        // render slot; reuse it instead of rendering again.
-        if let Some(cached) = global_cache_get(&key) {
-            drop(slot);
-            let _ = entity.update(cx, |state, cx| {
-                if state.apply_result(generation, key, cached) {
+            if let Some(cached) = global_cache_get(&request.key) {
+                let _ = request.entity.update(cx, |state, cx| {
+                    if state.apply_result(request.generation, request.key, cached) {
+                        cx.notify();
+                    }
+                });
+                continue;
+            }
+
+            let source = request.source.clone();
+            let palette = request.palette.clone();
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { render_diagram_outcome(&source, &palette) })
+                .await;
+            let outcome = Arc::new(outcome);
+            global_cache_insert_shared(request.key, outcome.clone());
+            let _ = request.entity.update(cx, |state, cx| {
+                if state.apply_result(request.generation, request.key, outcome) {
                     cx.notify();
                 }
             });
-            return;
-        }
-
-        let render_task = cx
-            .background_executor()
-            .spawn(async move { render_diagram_outcome(&source, &palette) });
-        let outcome = render_task.await;
-        drop(slot);
-
-        global_cache_insert(key, outcome.clone());
-        let _ = entity.update(cx, |state, cx| {
-            if state.apply_result(generation, key, outcome) {
-                cx.notify();
-            }
-        });
-    })
-    .detach();
+        })
+        .detach();
+    }
+    true
 }
 
 fn hash_block_identity(span_start: usize, key: &DiagramCacheKey) -> u64 {
@@ -537,14 +899,21 @@ pub fn render_mermaid_code_block(
     if !is_mermaid_language(&lang) {
         return context.into_default();
     }
+    // `fence_closed()` is authoritative when present: streaming/open fences
+    // stay in code mode until the closing fence is in the parsed document.
+    if block.fence_closed() == Some(false) {
+        return context.into_default();
+    }
     let Some(source_range) = context.source_range() else {
         return context.into_default();
     };
-    let Some(snippet) = context.source_snippet() else {
-        return context.into_default();
-    };
-    if !is_closed_fence_source(snippet) {
-        return context.into_default();
+    if block.fence_closed().is_none() {
+        let Some(snippet) = context.source_snippet() else {
+            return context.into_default();
+        };
+        if !is_closed_fence_source(snippet) {
+            return context.into_default();
+        }
     }
 
     let theme = cx.theme();
@@ -565,36 +934,44 @@ pub fn render_mermaid_code_block(
     let state_entity: Entity<DiagramBlockState> =
         window.use_keyed_state(state_key, cx, |_, _| DiagramBlockState::new());
 
-    let cached = global_cache_get(&key);
+    let mut cached = global_cache_get(&key);
+    if cached.is_none()
+        && let Err(error) = precheck_mermaid_source(&source)
+    {
+        let shared = Arc::new(Err(error));
+        global_cache_insert_shared(key, shared.clone());
+        cached = Some(shared);
+    }
     let mut pending = None;
-    let snapshot = state_entity.update(cx, |state, _| {
+    let mut snapshot = state_entity.update(cx, |state, _| {
         pending = state.sync_input(key, &source, &syntax_palette, cached);
         state.snapshot()
     });
     if let Some(request) = pending {
-        spawn_diagram_render(state_entity.downgrade(), request, cx);
+        let generation = request.generation;
+        let request_key = request.key;
+        if !enqueue_diagram_render(state_entity.downgrade(), request, cx) {
+            snapshot = state_entity.update(cx, |state, _| {
+                state.cancel_pending(generation, request_key);
+                state.snapshot()
+            });
+        }
     }
 
     let default_element = context.into_default();
-    let svg = snapshot
-        .result
-        .as_ref()
-        .and_then(|result| result.as_ref().ok())
-        .cloned();
     let error = snapshot
         .result
-        .as_ref()
-        .and_then(|result| result.as_ref().err())
-        .cloned();
-    let show_diagram = snapshot.mode == DiagramMode::Diagram && svg.is_some();
+        .as_deref()
+        .and_then(|result| result.as_ref().err());
+    let show_diagram = snapshot.mode == DiagramMode::Diagram && snapshot.image.is_some();
 
     let body: AnyElement = if show_diagram {
-        let svg = svg.unwrap_or_default();
-        let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()));
+        let image = snapshot.image.clone().expect("checked above");
         div()
             .id(ElementId::Name(
                 format!("lace-mermaid-diagram-image-{block_id:016x}").into(),
             ))
+            .debug_selector(|| "lace-mermaid-diagram-image".into())
             .role(Role::Image)
             .aria_label("Mermaid diagram")
             .w_full()
@@ -624,6 +1001,7 @@ pub fn render_mermaid_code_block(
             .id(ElementId::Name(
                 format!("lace-mermaid-{suffix}-{block_id:016x}").into(),
             ))
+            .debug_selector(move || format!("lace-mermaid-{suffix}"))
             .cursor_pointer()
             .px(px(6.))
             .py(px(2.))
@@ -805,7 +1183,51 @@ mod tests {
     }
 
     #[test]
-    fn closed_mermaid_block_uses_source_range() {
+    fn nested_quote_and_list_fences_are_detected_without_sibling_closers() {
+        // Blockquote with shorter closing prefix, nested quote, and list.
+        assert!(is_closed_fence_source("> ```mermaid\n> flowchart TD\n>```"));
+        assert!(is_closed_fence_source(
+            "> > ```rust\n> > fn main() {}\n> >```"
+        ));
+        assert!(is_closed_fence_source(
+            ">   ```rust\n>   fn main() {}\n>   ```"
+        ));
+        assert!(is_closed_fence_source(
+            "  ```rust\n  fn main() {}\n  ```"
+        ));
+        assert!(is_closed_fence_source(
+            "- ```rust\n  fn main() {}\n  ```"
+        ));
+        assert!(is_closed_fence_source(
+            "   ```rust\n   fn main() {}\n   ```"
+        ));
+        // Opening/closing indentation widths may differ within the limit.
+        assert!(is_closed_fence_source("  ```rust\ncode\n```"));
+        assert!(is_closed_fence_source("```rust\ncode\n   ```"));
+
+        // CRLF, bare CR and empty bodies.
+        assert!(is_closed_fence_source("```mermaid\r\nA-->B\r\n```"));
+        assert!(is_closed_fence_source("```mermaid\rA-->B\r```"));
+        assert!(is_closed_fence_source("```mermaid\n```"));
+
+        // Open fences, including a quote/list that ends before a following
+        // sibling fence or paragraph, must not be closed by the sibling.
+        assert!(!is_closed_fence_source("> ```mermaid\n> A-->B\n\nAfter"));
+        assert!(!is_closed_fence_source(
+            "> ```mermaid\n> A-->B\n\n```rust\nlet x = 1;\n```"
+        ));
+        assert!(!is_closed_fence_source(
+            "- ```mermaid\n  A-->B\n\n```rust\nlet x = 1;\n```"
+        ));
+        assert!(!is_closed_fence_source("- ```mermaid\n  A-->B\n- next"));
+        // A following sibling paragraph after a closed container fence is fine.
+        assert!(is_closed_fence_source(
+            "> ```mermaid\n> A-->B\n> ```\n\nAfter"
+        ));
+    }
+
+    #[test]
+    fn closed_mermaid_block_uses_fence_metadata_then_source_fallback() {
         let source = "```mermaid\nflowchart TD\nA-->B\n```";
         let block = CodeBlock::new(
             "flowchart TD\nA-->B\n".into(),
@@ -828,6 +1250,24 @@ mod tests {
         );
         assert!(!is_closed_mermaid_block(&open_block, open_source));
 
+        // A built block without source-range metadata falls back to `false`.
+        let built = CodeBlock::from_code(
+            "flowchart TD\nA-->B",
+            Some("mermaid"),
+        );
+        assert!(!is_closed_mermaid_block(&built, source));
+
+        let quote = "> ```mermaid\n> flowchart TD\n>```\n\nAfter";
+        let quote_block = CodeBlock::new(
+            "flowchart TD\n".into(),
+            Some("mermaid".into()),
+            Some(Span {
+                start: 0,
+                end: quote.find(">```").unwrap() + ">```".len(),
+            }),
+        );
+        assert!(is_closed_mermaid_block(&quote_block, quote));
+
         let rust_block = CodeBlock::new(
             "let x = 1;".into(),
             Some("rust".into()),
@@ -844,6 +1284,81 @@ mod tests {
             None::<Span>,
         );
         assert!(!is_closed_mermaid_block(&no_span, source));
+    }
+
+    #[test]
+    fn cache_shares_results_through_arcs_and_accounts_for_bytes() {
+        let palette = SyntaxPalette::default();
+        let source = "flowchart TD\nA-->B";
+        let key = DiagramCacheKey::new(source, &palette);
+        let shared: Arc<DiagramOutcome> = Arc::new(Ok("<svg></svg>".into()));
+        let mut cache = DiagramCache::default();
+        cache.insert_shared(key, shared.clone());
+        let hit = cache.get_shared(&key).expect("cached result");
+        assert!(Arc::ptr_eq(&shared, &hit), "cache shares the Arc result");
+        assert_eq!(cache.total_bytes(), "<svg></svg>".len());
+    }
+
+    #[test]
+    fn queue_coalesces_per_entity_and_is_bounded() {
+        let palette = SyntaxPalette::default();
+        let entity = WeakEntity::<DiagramBlockState>::new_invalid();
+        let key_a = DiagramCacheKey::new("flowchart TD\nA-->B", &palette);
+        let key_b = DiagramCacheKey::new("flowchart TD\nC-->D", &palette);
+        let queued = |entity: WeakEntity<DiagramBlockState>, key, generation, source: &str| {
+            QueuedRender {
+                entity,
+                key,
+                generation,
+                source: Arc::from(source),
+                palette: Arc::new(palette.clone()),
+            }
+        };
+
+        let mut queue = DiagramQueue::new(4);
+        assert!(queue.enqueue(queued(entity.clone(), key_a, 1, "a")));
+        assert!(queue.enqueue(queued(entity.clone(), key_b, 2, "b")));
+        assert_eq!(queue.len(), 1, "newer generation replaces older work");
+        let popped = queue.pop_next(|_| true).expect("coalesced request");
+        assert_eq!(popped.generation, 2);
+        assert_eq!(popped.key, key_b);
+        assert!(queue.pop_next(|_| true).is_none());
+
+        let mut bounded = DiagramQueue::new(2);
+        for generation in 1..=3 {
+            let entity = WeakEntity::<DiagramBlockState>::new_invalid();
+            let accepted = bounded.enqueue(queued(entity, key_a, generation, "x"));
+            assert_eq!(accepted, generation <= 2, "pending bound enforced");
+        }
+        assert_eq!(bounded.len(), 2);
+    }
+
+    #[test]
+    fn queue_drops_dead_and_superseded_requests_before_render() {
+        let palette = SyntaxPalette::default();
+        let key = DiagramCacheKey::new("flowchart TD\nA-->B", &palette);
+        let make = |generation| QueuedRender {
+            entity: WeakEntity::<DiagramBlockState>::new_invalid(),
+            key,
+            generation,
+            source: Arc::from("flowchart TD\nA-->B"),
+            palette: Arc::new(palette.clone()),
+        };
+        let mut queue = DiagramQueue::new(4);
+        assert!(queue.enqueue(make(1)));
+        assert!(queue.enqueue(make(2)));
+        // Invalid WeakEntities are dead; a liveness predicate drops them.
+        assert!(queue.pop_next(|request| request.entity.is_upgradable()).is_none());
+        assert_eq!(queue.len(), 0);
+
+        let mut superseded = DiagramQueue::new(4);
+        assert!(superseded.enqueue(make(1)));
+        assert!(superseded.enqueue(make(2)));
+        let live = superseded
+            .pop_next(|request| request.generation == 2)
+            .expect("superseded entry skipped");
+        assert_eq!(live.generation, 2);
+        assert!(superseded.pop_next(|_| true).is_none());
     }
 
     #[test]
@@ -905,44 +1420,86 @@ mod tests {
         let mut state = DiagramBlockState::new();
 
         let pending_a = state
-            .sync_input(key_a, source_a, &palette, cache.get(&key_a))
+            .sync_input(key_a, source_a, &palette, cache.get_shared(&key_a))
             .expect("first frame schedules a render");
         assert_eq!(pending_a.generation, 1);
+        assert!(state.is_current(pending_a.generation, pending_a.key));
         assert!(
             state
-                .sync_input(key_a, source_a, &palette, cache.get(&key_a))
+                .sync_input(key_a, source_a, &palette, cache.get_shared(&key_a))
                 .is_none(),
             "same key is not scheduled twice while in flight"
         );
 
         // Source/theme changes before the first render completes.
         let pending_b = state
-            .sync_input(key_b, source_b, &palette, cache.get(&key_b))
+            .sync_input(key_b, source_b, &palette, cache.get_shared(&key_b))
             .expect("changed key schedules a new render");
         assert_eq!(pending_b.generation, 2);
+        assert!(!state.is_current(pending_a.generation, pending_a.key));
+        assert!(state.is_current(pending_b.generation, pending_b.key));
 
         assert!(
-            !state.apply_result(pending_a.generation, pending_a.key, Ok("old svg".into())),
+            !state.apply_result(
+                pending_a.generation,
+                pending_a.key,
+                Arc::new(Ok("old svg".into()))
+            ),
             "stale result is discarded"
         );
         assert!(state.result.is_none(), "stale result did not replace state");
         assert!(state.apply_result(
             pending_b.generation,
             pending_b.key,
-            Ok("new svg".into())
+            Arc::new(Ok("new svg".into()))
         ));
-        assert_eq!(state.result, Some(Ok("new svg".into())));
+        assert_eq!(
+            state.result.as_deref(),
+            Some(&Ok("new svg".to_string()))
+        );
+        assert!(state.image.is_some(), "SVG result builds a shared image");
 
         // A fresh block with the same key hits the shared cache immediately.
         cache.insert(key_b, Ok("new svg".into()));
         let mut fresh = DiagramBlockState::new();
-        let cached = cache.get(&key_b);
+        let cached = cache.get_shared(&key_b);
         assert!(
             fresh
                 .sync_input(key_b, source_b, &palette, cached)
                 .is_none()
         );
-        assert_eq!(fresh.result, Some(Ok("new svg".into())));
+        assert_eq!(
+            fresh.result.as_deref(),
+            Some(&Ok("new svg".to_string()))
+        );
+        assert!(fresh.image.is_some());
+    }
+
+    #[test]
+    fn oversized_and_empty_sources_become_immediate_errors_without_requests() {
+        let palette = SyntaxPalette::default();
+        let oversized = "flowchart TD\n".repeat(20_000);
+        let key = DiagramCacheKey::new(&oversized, &palette);
+        let mut state = DiagramBlockState::new();
+        assert!(
+            state
+                .sync_input(key, &oversized, &palette, None)
+                .is_none(),
+            "oversized input must not be enqueued"
+        );
+        assert!(
+            matches!(
+                state.result.as_deref(),
+                Some(Err(message)) if message.contains("exceeding")
+            ),
+            "oversized input becomes an immediate error result"
+        );
+        assert!(!state.is_current(state.generation, key));
+
+        let empty_key = DiagramCacheKey::new("   ", &palette);
+        let mut empty = DiagramBlockState::new();
+        assert!(empty.sync_input(empty_key, "   ", &palette, None).is_none());
+        assert!(matches!(empty.result.as_deref(), Some(Err(_))));
     }
 
     #[test]
@@ -995,50 +1552,74 @@ mod tests {
         assert!(render("flowchart TD\nA-->B", &SyntaxPalette::default()).is_ok());
     }
 
-    #[gpui_kit::test]
-    fn closed_mermaid_block_renders_card_and_toggle_state_persists(cx: &mut gpui_kit::TestAppContext) {
-        use gpui_kit::{AppContext as _, Context, IntoElement, Render, Window, div};
+    struct MermaidTestRoot {
+        state: Entity<gpui_base::text::TextViewState>,
+    }
 
+    impl gpui_kit::Render for MermaidTestRoot {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            div()
+                .w(px(640.))
+                .child(gpui_base::text::TextView::new(&self.state).code_block_renderer(
+                    |block, context, window, cx| {
+                        render_mermaid_code_block(block, context, window, cx)
+                    },
+                ))
+        }
+    }
+
+    fn init_gpui_test(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             gpui_base::init(cx);
             cx.set_global(gpui_kit::component::theme::Theme::default());
         });
         clear_diagram_cache();
+    }
 
-        struct Root {
-            state: Entity<gpui_base::text::TextViewState>,
-        }
-        impl Render for Root {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .w(px(640.))
-                    .child(gpui_base::text::TextView::new(&self.state).code_block_renderer(
-                        |block, context, window, cx| {
-                            render_mermaid_code_block(block, context, window, cx)
-                        },
-                    ))
-            }
-        }
+    fn mermaid_test_window<'a>(
+        source: &'static str,
+        cx: &'a mut gpui_kit::TestAppContext,
+    ) -> (
+        Entity<MermaidTestRoot>,
+        &'a mut gpui_kit::VisualTestContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        cx.add_window_view(|_, cx| MermaidTestRoot {
+            state: cx.new(|cx| gpui_base::text::TextViewState::markdown_mordant(source, cx)),
+        })
+    }
+
+    fn draw_test_frame(cx: &mut gpui_kit::VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui_kit::test]
+    fn closed_mermaid_block_renders_card_and_toggle_state_persists(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::Modifiers;
+        init_gpui_test(cx);
 
         let source = "```mermaid\nflowchart TD\nA-->B\n```\n";
-        let (root, cx) = cx.add_window_view(|_, cx| Root {
-            state: cx.new(|cx| {
-                gpui_base::text::TextViewState::markdown_mordant(
-                    source,
-                    cx,
-                )
-            }),
-        });
+        let (root, cx) = mermaid_test_window(source, cx);
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw_test_frame(cx);
         // Allow the background render task to complete, then repaint.
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw_test_frame(cx);
         cx.run_until_parked();
 
         assert!(
             cx.debug_bounds("lace-mermaid-card").is_some(),
             "closed mermaid fence renders the diagram/source card"
+        );
+        assert!(
+            cx.debug_bounds("lace-mermaid-diagram-image").is_some(),
+            "completed render shows the SVG image in diagram mode"
         );
         let state = root.read_with(cx, |root, _| root.state.clone());
         let rendered = state.read_with(cx, |state, _| state.rendered_text().as_str().to_string());
@@ -1046,5 +1627,109 @@ mod tests {
             rendered.contains("A-->B"),
             "source remains accessible: {rendered:?}"
         );
+        let source_button = cx
+            .debug_bounds("lace-mermaid-mode-source")
+            .expect("source toggle is rendered");
+        cx.simulate_click(source_button.center(), Modifiers::default());
+        draw_test_frame(cx);
+        assert!(
+            cx.debug_bounds("lace-mermaid-card").is_some(),
+            "card stays present in source mode"
+        );
+        assert!(
+            cx.debug_bounds("lace-mermaid-diagram-image").is_none(),
+            "source mode hides the SVG image"
+        );
+
+        // Redraw another frame to prove the toggle state persisted in keyed
+        // state rather than resetting each frame.
+        draw_test_frame(cx);
+        assert!(cx.debug_bounds("lace-mermaid-diagram-image").is_none());
+
+        let diagram_button = cx
+            .debug_bounds("lace-mermaid-mode-diagram")
+            .expect("diagram toggle is rendered");
+        cx.simulate_click(diagram_button.center(), Modifiers::default());
+        draw_test_frame(cx);
+        assert!(
+            cx.debug_bounds("lace-mermaid-diagram-image").is_some(),
+            "diagram mode shows the SVG image again"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn blockquote_mermaid_fence_renders_card(cx: &mut gpui_kit::TestAppContext) {
+        init_gpui_test(cx);
+        let source = "> ```mermaid\n> flowchart TD\n> A-->B\n> ```\n\nAfter\n";
+        let (_root, cx) = mermaid_test_window(source, cx);
+        cx.run_until_parked();
+        draw_test_frame(cx);
+        cx.run_until_parked();
+        draw_test_frame(cx);
+        assert!(
+            cx.debug_bounds("lace-mermaid-card").is_some(),
+            "a blockquote-contained closed mermaid fence renders its card"
+        );
+        assert!(cx.debug_bounds("lace-mermaid-diagram-image").is_some());
+    }
+
+    #[gpui_kit::test]
+    fn stale_pending_render_is_dropped_after_source_change(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        init_gpui_test(cx);
+        let palette = SyntaxPalette::default();
+        let source_a = "flowchart TD\nA-->B";
+        let source_b = "flowchart TD\nC-->D";
+        let key_a = DiagramCacheKey::new(source_a, &palette);
+        let key_b = DiagramCacheKey::new(source_b, &palette);
+        let entity: Entity<DiagramBlockState> =
+            cx.update(|cx| cx.new(|_| DiagramBlockState::new()));
+
+        cx.update(|cx| {
+            let request = entity
+                .update(cx, |state, _| {
+                    state.sync_input(key_a, source_a, &palette, None)
+                })
+                .expect("first request");
+            assert!(enqueue_diagram_render(entity.downgrade(), request, cx));
+            // Change source/theme before the worker renders: the queued
+            // request is now superseded and must be dropped.
+            let _ = entity.update(cx, |state, _| {
+                state.sync_input(key_b, source_b, &palette, None)
+            });
+        });
+        cx.run_until_parked();
+        entity.read_with(cx, |state, _| {
+            assert!(state.result.is_none(), "stale result was not applied");
+            assert_eq!(state.input_key, Some(key_b));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn removing_mermaid_card_drops_state_without_stale_updates(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        init_gpui_test(cx);
+        let source = "```mermaid\nflowchart TD\nA-->B\n```\n";
+        let (root, cx) = mermaid_test_window(source, cx);
+        cx.run_until_parked();
+        draw_test_frame(cx);
+        cx.run_until_parked();
+        draw_test_frame(cx);
+        assert!(cx.debug_bounds("lace-mermaid-card").is_some());
+
+        let state = root.read_with(cx, |root, _| root.state.clone());
+        state.update(cx, |state, cx| state.set_text("No diagrams here", cx));
+        cx.run_until_parked();
+        draw_test_frame(cx);
+        assert!(
+            cx.debug_bounds("lace-mermaid-card").is_none(),
+            "removing the fence removes the card"
+        );
+        cx.run_until_parked();
+        draw_test_frame(cx);
+        assert!(cx.debug_bounds("lace-mermaid-card").is_none());
     }
 }
