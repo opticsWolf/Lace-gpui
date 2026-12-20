@@ -167,10 +167,17 @@ unless `mordant` (or an explicit `MarkdownBackend::Mordant`) is selected. The
 first iteration supports core CommonMark, GFM tables/task lists/strikethrough,
 footnotes, YAML frontmatter and math. Raw HTML is literal by default and is
 never executed; links and images are filtered by the shared `MediaPolicy`
-allowlist (the same policy drives GPUI views and HTML export). GFM bare-URL
-linkification is opt-in; deferred extensions (definition lists, fenced divs,
-alerts, sub/superscript, emoji, link attributes and extra tree-sitter
-languages) are not compiled or enabled.
+allowlist (the same policy drives GPUI views and HTML export, with single-pass
+escape/entity decoding shared by both; GPUI callbacks are not invoked for
+blocked inputs and structured returned resources are policy-validated). GFM
+bare-URL linkification is opt-in; deferred extensions (definition lists,
+fenced divs, alerts, sub/superscript, emoji, link attributes and extra
+tree-sitter languages) are not compiled or enabled. Frontmatter delimiters
+follow LF/CRLF lines only, and streaming handles leading indentation, partial
+raw HTML and list-boundary merges without losing blocks. Export math and
+palette-derived theme registration are bounded (`MAX_REGISTERED_EXPORT_THEMES`
+= 32 distinct palettes, then a deterministic registration error; already
+registered entries remain in published Mordant's process-global registry).
 
 `src/syntax.rs` derives a contrast-checked `SyntaxPalette` from all 37 curated
 Lace themes, and `skin::publish` installs the resulting `HighlightTheme` before

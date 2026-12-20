@@ -377,6 +377,20 @@ re-exports `MediaPolicy`).
   `context_text`, `header`, `kind`, `range`.
 - Closed, YAML-looking frontmatter at byte 0 is consumed; unclosed or
   non-YAML leading `---` stays ordinary Markdown so the body survives.
+  Frontmatter delimiters require LF/CRLF lines, so bare-CR input remains
+  ordinary text with no synthetic card or duplicate content.
+- Headless escape/entity decoding is a single non-recursive pass shared with
+  URL-policy destination checks; escaped entities stay literal. Generated
+  footnote anchors/backlinks are exempt from `allow_fragments(false)`.
+- Export math uses Lace's bounded KaTeX renderer (shared context, 64-entry
+  FIFO cache, 16 KiB source / 256 KiB output caps; failures become escaped
+  `katex-error` spans). Export theme registration allows
+  `MAX_REGISTERED_EXPORT_THEMES` (32) distinct palettes, then returns
+  `ExportErrorKind::ThemeRegistration` while same-palette cache hits still
+  succeed.
+- Headless chunk ranges are AST/line-aware and preserve required indentation
+  and reported block kinds when reparsed; link-reference definitions are
+  skipped. Outline builds one line index per request.
 - Panics from third-party parse/render are returned as `ExportError`/
   `HarnessError` (or `MermaidError`); excessive nesting returns the `Limit`
   kind before calling Mordant.
@@ -386,19 +400,29 @@ re-exports `MediaPolicy`).
 - **Mermaid in GPUI (`mordant-diagram`):** `mermaid` fences remain ordinary
   `CodeBlock`s. Closed fences render asynchronously as SVG cards with a
   Diagram/Source toggle and Copy; open/streaming/invalid/oversized blocks stay
-  highlighted source plus a subtle error marker. Results are cached in a
-  bounded LRU keyed by source, palette and renderer schema version, and theme
-  changes invalidate entries. No diagram parser extension is registered and no
-  resvg/raster fallback is implemented.
+  highlighted source plus a subtle error marker. Rendering uses a bounded
+  pending queue (64) with per-entity coalescing and at most two worker tasks,
+  plus a bounded LRU keyed by source, palette and renderer schema version that
+  stores one combined outcome/image payload per key (shared with live cards).
+  Per-result SVG (`MAX_DIAGRAM_SVG_BYTES`, 2 MiB) and error-message
+  (`MAX_DIAGRAM_ERROR_BYTES`, 1 KiB) caps reject or truncate oversized output.
+  Theme changes invalidate cache entries, and live cards retain their current
+  shared payload until replaced or dropped; no resvg/raster fallback is
+  implemented.
 - **Pure Mermaid (`lace-markdown` feature `mermaid`):**
   `lace_markdown::render_svg(source, &palette) -> Result<String, MermaidError>`
   returns bare `<svg>...</svg>` (no HTML wrapper). `render_svg_with_options`
   takes `MermaidRenderOptions` (`with_max_source_bytes`); `MermaidErrorKind`
   distinguishes `EmptySource`, `SourceTooLarge`, `Render` and `Panic`.
 - **Math in GPUI:** inline `$...$` and display `$$...$$` become opaque
-  `math.inline`/`math.block` nodes; `lace_markdown_gpui::math` converts TeX via
-  Mordant to MathML, validates it with `roxmltree`, and lays out supported
-  MathML natively in GPUI (`math_element`, `mathml_element`, `MathStyle`).
+  `math.inline`/`math.block` nodes; `lace_markdown_gpui::math` converts TeX on
+  GPUI background tasks via a shared `KatexContext` and uncached `katex-rs`
+  rendering, validates MathML with `roxmltree`, and lays out supported MathML
+  natively in GPUI (`math_element`, `mathml_element`, `MathStyle`). A bounded
+  keyed scheduler (`MAX_PENDING_MATH_CONVERSIONS` = 64, coalesced identical
+  requests, `MAX_CONCURRENT_MATH_CONVERSIONS` = 2) and a 128-entry / 4 MiB
+  validated layout-model LRU plus 16 KiB TeX / 256 KiB MathML caps bound
+  retained work; live nodes retain their current model until replaced/dropped.
   Failure/unsupported elements fall back to literal TeX with a subtle marker
   (`literal_math_fallback`); no HTML/CSS/JavaScript is injected.
 

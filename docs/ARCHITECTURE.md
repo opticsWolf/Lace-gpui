@@ -242,6 +242,11 @@ source (UTF-8 SharedString)
   sees closed frontmatter is re-parsed whole instead of spliced, and the tail
   heuristic applies only to Mordant Markdown (HTML appends stay on the HTML
   parser; native Markdown keeps its footnote-driven whole-parse path).
+  Mordant appends with no reusable last-block span, raw-HTML boundary changes
+  (partial tags or a tail opening raw HTML) and list-boundary merges parse the
+  whole document so leading indentation and block kinds are preserved.
+  Frontmatter scanning accepts LF/CRLF lines only; bare-CR input stays ordinary
+  text matching the parser.
 - **Opaque extensions.** `DocumentExtensionRegistry` stores block and inline
   renderers keyed by stable kind names (`FRONTMATTER_EXTENSION_KIND`,
   `MATH_BLOCK_EXTENSION_KIND`, `MATH_INLINE_EXTENSION_KIND`,
@@ -349,10 +354,14 @@ uses documented shims with `TODO(release)` markers:
   through published `highlighter::register_custom_theme` under a deterministic
   content-derived name, and caches successful normalized registrations
   process-wide; it skips registration when highlighting is off or the AST has
-  no code blocks. Published Mordant has no theme-removal API, so distinct
-  palettes stay in its process-global registry for the process lifetime (a
-  documented limitation; content names avoid collisions). The TODO is to call
-  `register_syntect_theme` (or a bounded registry) when published.
+  no code blocks. Lace caps distinct palettes registered through this path at
+  `MAX_REGISTERED_EXPORT_THEMES` (32) and fails deterministically with
+  `ExportErrorKind::ThemeRegistration` beyond the cap (same-palette cache hits
+  still succeed). Published Mordant has no theme-removal API, so palettes
+  already registered stay in its process-global registry for the process
+  lifetime (a documented limitation; content names avoid collisions). The TODO
+  is to call `register_syntect_theme` (or a bounded/removable registry) when
+  published.
 - Pure Mermaid renders through published
   `mordant::mermaid_theme::derive_mermaid_theme(&palette_to_syntect(palette))`
   and `mermaid_rs_renderer::render_with_options` directly. Lace's public API
@@ -383,11 +392,15 @@ uses documented shims with `TODO(release)` markers:
   It rejects `javascript:`, `data:`, `file:`, other schemes, control or
   whitespace characters and relative URLs unless callers opt in through
   builders. GPUI blocked links render as plain text and blocked images use a
-  no-load custom source; export checks decoded destinations (entities/backslash
-  escapes resolved) and emits only visible link/alt text when blocked.
-  `MarkdownView::link` / `image_source` overrides compose with the policy by
-  default; `link_unfiltered` / `image_source_unfiltered` are explicit full
-  overrides, and `trusted_document(true)` selects trusted mode.
+  no-load custom source; `MarkdownView::link` / `image_source` reject blocked
+  inputs before invoking caller callbacks and validate returned structured
+  resource URIs/locations, while opaque custom/preloaded image payloads remain
+  callback-owned; `image_resource` provides a structured image rewrite API.
+  Export decodes destinations in a single non-recursive pass shared with GPUI
+  visible text (escaped entities stay literal), emits only visible link/alt
+  text when blocked, and exempts generated footnote anchors/backlinks from
+  fragment filtering. `link_unfiltered` / `image_source_unfiltered` are
+  explicit full overrides, and `trusted_document(true)` selects trusted mode.
 - **Defensive failures.** Mordant parse/conversion runs under `catch_unwind`
   and falls back to a plain-text document. HTML export catches third-party
   panics as `ExportError`; math conversion/validation failures and malformed
@@ -396,22 +409,38 @@ uses documented shims with `TODO(release)` markers:
   and is laid out as native GPUI elements; there is no HTML/CSS/JS injection,
   webview, browser, Node.js or remote rendering service.
 - **Resource bounds.** Export, outline, lint and chunker reject excessive
-  block nesting depth before calling Mordant (`MAX_BLOCK_NESTING_DEPTH`).
+  block nesting depth before calling Mordant (`MAX_BLOCK_NESTING_DEPTH`);
+  headless chunk ranges are AST/line-aware and preserve required indentation so
+  they reparse to their reported blocks, and outline builds one `LineIndex` per
+  request. Export math uses Lace's bounded KaTeX renderer (shared context,
+  64-entry FIFO cache, 16 KiB source / 256 KiB output caps; caught errors become
+  escaped `katex-error` spans). Distinct export palette registrations are
+  capped at `MAX_REGISTERED_EXPORT_THEMES` (32) with a deterministic
+  `ThemeRegistration` error while same-palette cache hits still succeed.
   Mermaid accepts a bounded source size (`MAX_MERMAID_SOURCE_BYTES` /
-  `MermaidRenderOptions`); GPUI diagram results are cached in a bounded LRU
-  keyed by source hash, full palette hash and renderer schema version, with
-  bounded concurrent renders and generation guards that discard stale work
-  when source or theme changes. Rendering is asynchronous on GPUI's background
-  executor and never runs synchronously in parse/render; math conversion is
-  similarly kept off the parse path with bounded caching/fallback to literal
-  TeX.
+  `MermaidRenderOptions`). GPUI diagram cards use a bounded pending queue (64,
+  per-entity coalescing, at most 2 worker tasks, dead/superseded requests
+  dropped before rendering), a bounded LRU keyed by source hash, full palette
+  hash and renderer schema version storing one shared `Arc` outcome+image
+  payload per key, and per-result SVG (`MAX_DIAGRAM_SVG_BYTES`, 2 MiB) /
+  error-message (`MAX_DIAGRAM_ERROR_BYTES`, 1 KiB) caps; live cards hold their
+  current shared payload until replaced or dropped. Math conversion runs on
+  GPUI background tasks via a shared `KatexContext` and uncached `katex-rs`
+  rendering, a bounded keyed scheduler (`MAX_PENDING_MATH_CONVERSIONS` = 64,
+  `MAX_CONCURRENT_MATH_CONVERSIONS` = 2, identical requests coalesced,
+  dead/superseded waiters dropped before conversion), 16 KiB TeX / 256 KiB
+  MathML caps and a validated single-parse layout-model LRU (128 entries /
+  4 MiB); live nodes retain their model outside the LRU while displayed.
+  Rendering never runs synchronously in parse/render and failures fall back to
+  literal TeX.
 
 ### Known limitations and deferred work
 
 - **Default backend.** Mordant is opt-in; `markdown-rs` (`MarkdownBackend::Native`)
-  remains the default. The CommonMark/GFM corpus and 50 KB append-reparse
-  benchmark now pass (Mordant 0.618x native, −38.2%), but feature-matrix CI
-  and an explicit promotion decision remain open.
+  remains the default. The CommonMark/GFM corpus, exhaustive public-state
+  split probe (0 mismatches across 15,470 char-boundary splits) and 50 KB
+  append-reparse benchmark pass (Mordant 0.643x native, −35.7%), but
+  feature-matrix CI and an explicit promotion decision remain open.
 - **Mermaid raster fallback.** Only direct GPUI SVG images
   (`ImageFormat::Svg`) are implemented. `mordant-diagram-raster`
   (resvg/tiny-skia fallback) is reserved and not implemented.
@@ -427,16 +456,19 @@ uses documented shims with `TODO(release)` markers:
   Keyboard-accessible Show all and Fields/Source controls (pointer + Enter/Space)
   and `Role::Group`/`Role::Button` labels expose the full metadata and source;
   keyed state is scoped per card identity.
-- **Published-theme registry lifetime.** Distinct export palettes remain in
-  Mordant 0.12's process-global theme registry because published Mordant has no
-  removal API; the `.tmTheme` and direct Mermaid-renderer shims in
-  `lace-markdown` remain until the `dev_gpui` helpers are published.
+- **Published-theme registry lifetime.** Export palette registration is capped
+  at `MAX_REGISTERED_EXPORT_THEMES` (32) with a deterministic
+  `ThemeRegistration` error past the cap, but palettes already registered
+  remain in Mordant 0.12's process-global theme registry because published
+  Mordant has no removal API; the `.tmTheme` and direct Mermaid-renderer shims
+  in `lace-markdown` remain until the `dev_gpui` helpers are published.
 - **Demo and CI gaps.** There is no dedicated viewer/chat example or Theme
   Studio Markdown pane, and no CI workflow is committed yet (feature-matrix
   checks are run manually). The repository now includes the CommonMark 0.31.2
-  (652) + GFM 0.29 extension (24) corpus tests, streaming split coverage and an
-  ignored 50 KB append-reparse benchmark; isolated highlighter-choice/token
-  snapshots and broader math UI fixtures remain future hardening.
+  (652) + GFM 0.29 extension (24) corpus tests, streaming split coverage, an
+  ignored exhaustive public-state split probe and an ignored 50 KB
+  append-reparse benchmark; isolated highlighter-choice/token snapshots and
+  broader math UI fixtures remain future hardening.
 
 ## The Lace dock
 

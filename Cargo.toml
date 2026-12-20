@@ -80,7 +80,8 @@ mordant-diagram = ["mordant", "lace-markdown-gpui/mordant-diagram", "lace-markdo
 # stack. No linter/chunker or deferred Markdown extensions are enabled.
 mordant-export = ["dep:lace-markdown", "lace-markdown/html-export"]
 # Pure `lace-markdown` headless harness helpers: outline, lint/fix wrapper
-# (Mordant `linter`) and chunker wrapper (Mordant `chunker`). Headless only:
+# (Mordant `linter`) and AST-driven chunker wrapper (does not enable Mordant's
+# `chunker`, Mermaid or Syntect stack). Headless only:
 # does not enable `mordant`, `gpui-kit`, `lace-markdown-gpui` or any GPUI
 # backend. Not part of the interactive default; deferred Markdown extensions
 # are not enabled.

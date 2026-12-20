@@ -75,37 +75,67 @@ All notable changes to lace-gpui are recorded here. The format follows
   document offset zero, closed synthetic frontmatter is never spliced from a
   suffix append, and closed-frontmatter eligibility is shared by the native
   adapter, export, outline, lint and chunker so unclosed or non-YAML leading
-  `---` preserves the document body.
+  `---` preserves the document body. Frontmatter requires LF/CRLF lines; bare
+  CR input remains ordinary text with no synthetic or duplicate card.
 - Streaming append routing: the new tail heuristic applies only to Mordant
   Markdown so HTML appends stay on the HTML parser, and native Markdown keeps
-  its footnote-driven whole-parse path.
+  its footnote-driven whole-parse path. Mordant appends with no reusable
+  last-block span parse the whole document, preserving leading
+  indentation/block kinds; raw-HTML boundary changes (partial/completed tags
+  and raw-HTML openings) and list-boundary merges also whole-parse. Nested
+  fence ancestor offsets are memoized per parse instead of repeated
+  exponentially. An exhaustive public-state probe over all 15,470
+  char-boundary splits of the 652 CommonMark examples found 0 mismatches.
 - Source ranges for fenced code blocks (including quote/list-contained and
   nested fences, using `CodeBlock::fence_closed()` metadata), multiline setext
   headings and header-only GFM tables.
 - Shared `MediaPolicy` parity between GPUI and export: both filter decoded
-  link/image destinations; GPUI `link`/`image_source` overrides compose with
-  policy by default, with explicit `link_unfiltered`/`image_source_unfiltered`
+  link/image destinations using a single-pass escape/entity decoder shared with
+  visible text; GPUI `link`/`image_source` overrides compose with policy by
+  default, with explicit `link_unfiltered`/`image_source_unfiltered`
   overrides; export emits only visible link/alt text for blocked destinations.
-- Export/harness semantics: outline decodes entities/escapes, handles soft
-  line breaks and returns full heading source ranges; chunker classification
-  comes from Lace's configured parser AST so `MarkdownFeatures` switches and
-  frontmatter eligibility agree with export; unclosed frontmatter no longer
-  drops content; parser nesting depth is bounded before calling Mordant.
+- Filtered image callbacks (`MarkdownView::image_source`) reject policy-blocked
+  inputs before invoking the callback and validate returned structured
+  resource URIs/locations; opaque custom/preloaded payloads remain
+  callback-owned. `image_resource` provides a structured rewrite API. Export
+  exempts generated footnote anchors/backlinks from fragment filtering.
+- Export/harness semantics: outline decodes entities/escapes in a single
+  non-recursive pass, handles soft line breaks, builds one `LineIndex` per
+  request and returns full heading source ranges; chunker classification comes
+  from Lace's configured parser AST, chunk ranges are AST/line-aware
+  (preserving indented/fenced code and heading context, skipping
+  link-reference definitions and reparsing to reported block kinds); unclosed
+  frontmatter no longer drops content; bare-CR lines are not frontmatter
+  delimiters; parser nesting depth is bounded before calling Mordant;
+  chunker-only builds no longer enable `mordant/chunker` (no Mermaid/Syntect
+  stack).
 - Mermaid/math robustness: pure Mermaid validates source size and converts
   renderer panics/errors to `MermaidError`; GPUI diagram cards use a bounded
-  LRU cache, a bounded pending queue (64) with per-entity coalescing and at most
-  two worker tasks, `CodeBlock::fence_closed()` nested-fence handling, size
-  prechecks, `Arc`-shared outcomes and `Arc<Image>` reuse, generation guards
-  and background rendering; math conversion runs on GPUI background tasks via
-  a Lace-owned shared `KatexContext` and uncached `katex-rs` `render_to_string`
-  (avoiding Mordant 0.12's unbounded cache), with 16 KiB TeX / 256 KiB MathML
-  caps, a bounded validated single-parse layout-model LRU (128 entries / 4
-  MiB), plain literal TeX while pending, generation-guarded results and a
-  subtle marker only on completed errors.
+  LRU cache storing one shared per-key outcome+`Arc<Image>` payload (bytes
+  include outcome and image), a bounded pending queue (64) with per-entity
+  coalescing and at most two worker tasks dropping dead/superseded work,
+  `CodeBlock::fence_closed()` nested-fence handling, size prechecks,
+  per-result SVG (`MAX_DIAGRAM_SVG_BYTES` = 2 MiB) and error-message
+  (`MAX_DIAGRAM_ERROR_BYTES` = 1 KiB) caps, generation guards and background
+  rendering; live cards retain their current shared payload until replaced or
+  dropped. Math conversion runs on GPUI background tasks via a Lace-owned
+  shared `KatexContext` and uncached `katex-rs` `render_to_string`, with a
+  bounded keyed scheduler (`MAX_PENDING_MATH_CONVERSIONS` = 64,
+  `MAX_CONCURRENT_MATH_CONVERSIONS` = 2, identical requests coalesced,
+  dead/superseded waiters dropped), 16 KiB TeX / 256 KiB MathML caps, a
+  bounded validated single-parse layout-model LRU (128 entries / 4 MiB),
+  plain literal TeX while pending, generation-guarded publication and a subtle
+  marker only on completed errors; live nodes retain their model outside the
+  LRU while displayed. Export math uses Lace's bounded KaTeX renderer
+  (64-entry FIFO cache, 16 KiB source / 256 KiB output caps, caught failures as
+  escaped `katex-error` spans) instead of Mordant 0.12's unbounded cache.
 - Theme export registration is on-demand (skipped without code blocks),
-  content-hash named and cached by normalized theme data; distinct palettes
-  remain in Mordant 0.12's process-global registry because published Mordant
-  has no removal API (documented limitation).
+  content-hash named and cached by normalized theme data; Lace caps distinct
+  registered palettes at `MAX_REGISTERED_EXPORT_THEMES` (32) and returns
+  `ExportErrorKind::ThemeRegistration` past the cap while same-palette cache
+  hits succeed. Palettes already registered remain in Mordant 0.12's
+  process-global registry because published Mordant has no removal API
+  (documented limitation).
 - Native chat segments render in an accessible `Role::Group` with their stored
   or plain-text accessible label; frontmatter cards have keyed-state
   pointer/keyboard (Enter/Space) Show all and Fields/Source controls with
@@ -124,9 +154,19 @@ All notable changes to lace-gpui are recorded here. The format follows
   (24 examples) corpus fixtures with conversion/no-fallback/span-invariant
   validation, representative streaming split/chunk equivalence tests, and an
   ignored 50 KB append-reparse benchmark (`mordant_append_benchmark_vs_native_50kb`).
-  Corpus: zero panics/fallback/span failures. Benchmark (release): Mordant
-  51.11 ms vs native 82.75 ms total (0.618x, −38.2%; per-append 0.746x),
-  within the ≤10% promotion criterion.
+  Corpus: zero panics/fallback/span failures. Exhaustive ignored public-state
+  probe over all 15,470 char-boundary splits of the 652 examples found 0
+  streamed-vs-full mismatches. Benchmark (release): Mordant 56.65 ms vs native
+  88.13 ms total (0.643x, −35.7%; per-append 0.750x), within the ≤10%
+  promotion criterion.
+- Round-2 regression coverage includes streaming split parity for leading
+  whitespace, partial raw HTML, list merges and bare-CR inputs; depth 32/64
+  nested fence range budgets; bare-CR frontmatter; chunk reparsing/default vs
+  `core_only`; single-pass decoding and footnote fragment policy; export math
+  caps/errors; 32-theme cap, failure and concurrent registration; 1000-heading
+  outline; chunker-only dependency isolation; image callback input/return
+  validation; math queue admission/coalescing/liveness; and Mermaid shared
+  payload identity, caps, eviction and live retention.
 
 ### Notes
 
@@ -137,6 +177,13 @@ All notable changes to lace-gpui are recorded here. The format follows
   not implemented; persistent syntax override storage is deferred; and the
   unpublished `dev_gpui` helpers `register_syntect_theme` and
   `render_mermaid_svg` are still shimmed in Lace.
+- Additional documented limits: palettes already registered through the export
+  path remain in Mordant 0.12's process-global theme registry for the process
+  lifetime even after the 32-palette Lace cap; live math nodes and Mermaid
+  cards retain their current payload outside bounded caches until replaced or
+  dropped; opaque custom/preloaded image payloads are callback-owned; export
+  math uses a 64-entry FIFO cache (16 KiB source / 256 KiB output caps); bare-CR
+  lines are ordinary Markdown rather than frontmatter.
 - Feature-matrix CI workflow is not committed yet; feature combinations are
   checked manually (including that Tree-sitter wins when both Tree-sitter and
   Syntect features are enabled). Isolated highlighter-choice/token-color
