@@ -14,17 +14,19 @@
 //!   No raw HTML is ever executed.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
 use gpui_base::{
-    DocumentExtensionContext, DocumentExtensionRegistry, FRONTMATTER_EXTENSION_KIND,
+    Button, DocumentExtensionContext, DocumentExtensionRegistry, FRONTMATTER_EXTENSION_KIND,
     FrontmatterData, InlineElement, InlineRenderContext, MATH_BLOCK_EXTENSION_KIND,
-    MATH_INLINE_EXTENSION_KIND, MathExtensionData,
+    MATH_INLINE_EXTENSION_KIND, MathExtensionData, TestSupportExt as _,
 };
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Styled as _, WeakEntity, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window, div, px,
 };
 
 use crate::math::{
@@ -85,16 +87,156 @@ pub fn registry_arc(compact_frontmatter: bool) -> &'static Arc<DocumentExtension
 
 fn build_registry(compact_frontmatter: bool) -> DocumentExtensionRegistry {
     DocumentExtensionRegistry::default()
-        .block_renderer(FRONTMATTER_EXTENSION_KIND, move |context, _window, cx| {
-            render_frontmatter(context, compact_frontmatter, cx)
+        .block_renderer(FRONTMATTER_EXTENSION_KIND, move |context, window, cx| {
+            render_frontmatter(context, compact_frontmatter, window, cx)
         })
         .block_renderer(MATH_BLOCK_EXTENSION_KIND, render_math_block)
         .inline_renderer(MATH_INLINE_EXTENSION_KIND, render_math_inline)
 }
 
+/// Keyed interaction state for one rendered frontmatter card.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FrontmatterCardState {
+    show_all: bool,
+    show_source: bool,
+}
+
+impl FrontmatterCardState {
+    fn toggle_show_all(&mut self) {
+        self.show_all = !self.show_all;
+    }
+
+    fn toggle_source(&mut self) {
+        self.show_source = !self.show_source;
+    }
+}
+
+fn frontmatter_identity_hash(
+    compact: bool,
+    source_range: Option<Range<usize>>,
+    source_snippet: &str,
+    data: &FrontmatterData,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    "lace-frontmatter-card".hash(&mut hasher);
+    compact.hash(&mut hasher);
+    source_range
+        .map(|range| (range.start, range.end))
+        .hash(&mut hasher);
+    source_snippet.hash(&mut hasher);
+    data.raw_yaml.hash(&mut hasher);
+    data.entries.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn frontmatter_card_label(
+    accessible_name: &str,
+    total_entries: usize,
+    hidden_now: usize,
+    showing_source: bool,
+    showing_all: bool,
+) -> String {
+    let base = if accessible_name.is_empty() {
+        "Frontmatter"
+    } else {
+        accessible_name
+    };
+    if total_entries == 0 {
+        return base.to_string();
+    }
+    let noun = if total_entries == 1 {
+        "entry"
+    } else {
+        "entries"
+    };
+    if showing_source {
+        format!("{base} source, {total_entries} {noun}")
+    } else if hidden_now > 0 {
+        format!("{base}, {total_entries} {noun}, {hidden_now} hidden")
+    } else if showing_all {
+        format!("{base}, {total_entries} {noun}, showing all")
+    } else {
+        format!("{base}, {total_entries} {noun}")
+    }
+}
+
+fn frontmatter_disclosure_text(show_all: bool, hidden_count: usize) -> String {
+    if show_all {
+        "Show less".to_string()
+    } else {
+        format!("Show all ({hidden_count} more)")
+    }
+}
+
+fn frontmatter_disclosure_aria_label(show_all: bool, hidden_count: usize) -> String {
+    if show_all {
+        "Show fewer frontmatter entries".to_string()
+    } else {
+        format!("Show all frontmatter entries ({hidden_count} hidden)")
+    }
+}
+
+fn frontmatter_source_button_text(show_source: bool) -> &'static str {
+    if show_source { "Fields" } else { "Source" }
+}
+
+fn frontmatter_source_aria_label(show_source: bool) -> &'static str {
+    if show_source {
+        "Show frontmatter fields"
+    } else {
+        "Show frontmatter source"
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn frontmatter_control<F>(
+    id: ElementId,
+    debug_selector: &'static str,
+    text: impl Into<SharedString>,
+    aria_label: impl Into<SharedString>,
+    active: bool,
+    palette: &MarkdownPalette,
+    on_click: F,
+) -> Button
+where
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    let hover_bg = palette.foreground.opacity(0.08);
+    let link = palette.link;
+    let foreground = palette.foreground;
+    let muted_foreground = palette.muted_foreground;
+    let border = palette.border;
+    let code_background = palette.code_background;
+    let radius_small = palette.radius_small;
+    let text: SharedString = text.into();
+    Button::new(id)
+        .debug_selector(move || debug_selector.to_string())
+        .cursor_pointer()
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(radius_small)
+        .border_1()
+        .border_color(if active { link } else { border })
+        .bg(if active {
+            link.opacity(0.16)
+        } else {
+            code_background
+        })
+        .text_size(px(11.))
+        .line_height(px(16.))
+        .text_color(if active { foreground } else { muted_foreground })
+        .hover(move |style| style.bg(hover_bg))
+        .focus(move |style| style.border_color(link))
+        .accessibility_label(aria_label)
+        .aria_expanded(active)
+        .on_click(on_click)
+        .child(text)
+}
+
 fn render_frontmatter(
     context: &DocumentExtensionContext<'_>,
     compact: bool,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -102,8 +244,55 @@ fn render_frontmatter(
     let empty = FrontmatterData::default();
     let data = context.data::<FrontmatterData>().unwrap_or(&empty);
     let model = frontmatter_card_model(data, compact);
+    let total_entries = data.entries.len();
 
+    // Key the interaction state to this node's identity, source content and
+    // compact mode. Changing any of these (including streaming content changes
+    // at the same offset) starts a fresh default card instead of leaking a
+    // previous block's expansion or source state.
+    let source_snippet = context.source_snippet().unwrap_or_else(|| context.text());
+    let identity = frontmatter_identity_hash(compact, context.source_range(), source_snippet, data);
+    let state_key = ElementId::Name(format!("lace-frontmatter-state-{identity:016x}").into());
+    let state_entity: Entity<FrontmatterCardState> =
+        window.use_keyed_state(state_key, cx, |_, _| FrontmatterCardState::default());
+    let (requested_show_all, requested_show_source) = {
+        let state = state_entity.read(cx);
+        (state.show_all, state.show_source)
+    };
+
+    let has_entries = total_entries > 0;
+    let raw_source = if data.raw_yaml.is_empty() {
+        context.source_snippet().unwrap_or("")
+    } else {
+        data.raw_yaml.as_str()
+    };
+    let source_available = has_entries && !raw_source.is_empty();
+    let can_expand = compact && model.hidden_count > 0;
+    let show_all = can_expand && requested_show_all;
+    let show_source = source_available && requested_show_source;
+
+    let entries: &[(String, String)] = if compact && !show_all {
+        &model.entries
+    } else {
+        &data.entries
+    };
+    let hidden_now = total_entries.saturating_sub(entries.len());
+    let accessible_name = context.accessibility_name();
+    let base_name = if accessible_name.is_empty() {
+        "Frontmatter"
+    } else {
+        accessible_name
+    };
+    let card_label =
+        frontmatter_card_label(base_name, total_entries, hidden_now, show_source, show_all);
+
+    let card_id = ElementId::Name(format!("lace-frontmatter-card-{identity:016x}").into());
     let mut card = div()
+        .id(card_id)
+        .test_support()
+        .role(Role::Group)
+        .aria_label(card_label)
+        .debug_selector(|| "lace-frontmatter-card".into())
         .w_full()
         .flex()
         .flex_col()
@@ -122,23 +311,55 @@ fn render_frontmatter(
             .child("Frontmatter"),
     );
 
-    if model.entries.is_empty() {
+    if !has_entries {
         let fallback = if model.source_fallback.is_empty() {
             context.text().to_string()
         } else {
-            model.source_fallback
+            model.source_fallback.clone()
         };
         card = card.child(
             div()
+                .debug_selector(|| "lace-frontmatter-fallback".into())
                 .font_family(palette.mono_font.clone())
                 .text_size(palette.mono_size)
                 .text_color(palette.foreground)
                 .child(fallback),
         );
+        return card.into_any_element();
+    }
+
+    if show_source {
+        let source_id =
+            ElementId::Name(format!("lace-frontmatter-source-group-{identity:016x}").into());
+        card = card.child(
+            div()
+                .id(source_id)
+                .test_support()
+                .role(Role::Group)
+                .aria_label(format!("{base_name} source"))
+                .debug_selector(|| "lace-frontmatter-source".into())
+                .w_full()
+                .font_family(palette.mono_font.clone())
+                .text_size(palette.mono_size)
+                .text_color(palette.foreground)
+                .child(raw_source.to_string()),
+        );
     } else {
-        for (key, value) in model.entries {
-            card = card.child(
+        let mut entries_container = div()
+            .debug_selector(|| "lace-frontmatter-entries".into())
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.));
+        for (index, (key, value)) in entries.iter().enumerate() {
+            let entry_id =
+                ElementId::Name(format!("lace-frontmatter-entry-{identity:016x}-{index}").into());
+            entries_container = entries_container.child(
                 div()
+                    .id(entry_id)
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(format!("{key}: {value}"))
                     .flex()
                     .flex_row()
                     .items_start()
@@ -148,24 +369,69 @@ fn render_frontmatter(
                             .min_w(px(72.))
                             .text_size(px(12.))
                             .text_color(palette.muted_foreground)
-                            .child(key),
+                            .child(key.clone()),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
                             .text_color(palette.foreground)
-                            .child(value),
+                            .child(value.clone()),
                     ),
             );
         }
-        if model.hidden_count > 0 {
-            card = card.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(palette.muted_foreground)
-                    .child(format!("+{} more", model.hidden_count)),
-            );
+        card = card.child(entries_container);
+    }
+
+    let show_disclosure = can_expand && !show_source;
+    if show_disclosure || source_available {
+        let mut controls = div()
+            .debug_selector(|| "lace-frontmatter-controls".into())
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.));
+        if show_disclosure {
+            let disclosure_id =
+                ElementId::Name(format!("lace-frontmatter-disclosure-{identity:016x}").into());
+            let entity = state_entity.clone();
+            controls = controls.child(frontmatter_control(
+                disclosure_id,
+                "lace-frontmatter-disclosure",
+                frontmatter_disclosure_text(show_all, model.hidden_count),
+                frontmatter_disclosure_aria_label(show_all, model.hidden_count),
+                show_all,
+                &palette,
+                move |_: &ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    entity.update(cx, |state, cx| {
+                        state.toggle_show_all();
+                        cx.notify();
+                    });
+                },
+            ));
         }
+        if source_available {
+            let source_id =
+                ElementId::Name(format!("lace-frontmatter-source-toggle-{identity:016x}").into());
+            let entity = state_entity.clone();
+            controls = controls.child(frontmatter_control(
+                source_id,
+                "lace-frontmatter-source-toggle",
+                frontmatter_source_button_text(show_source),
+                frontmatter_source_aria_label(show_source),
+                show_source,
+                &palette,
+                move |_: &ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    entity.update(cx, |state, cx| {
+                        state.toggle_source();
+                        cx.notify();
+                    });
+                },
+            ));
+        }
+        card = card.child(controls);
     }
 
     card.into_any_element()
@@ -490,6 +756,357 @@ mod tests {
         let fallback = frontmatter_card_model(&invalid, true);
         assert!(fallback.entries.is_empty());
         assert_eq!(fallback.source_fallback, "not: [valid");
+    }
+
+    #[test]
+    fn frontmatter_state_toggles_and_identity_hash_are_content_sensitive() {
+        let mut state = FrontmatterCardState::default();
+        assert!(!state.show_all);
+        assert!(!state.show_source);
+        state.toggle_show_all();
+        assert!(state.show_all);
+        state.toggle_source();
+        assert!(state.show_source);
+        state.toggle_show_all();
+        assert!(!state.show_all);
+        state.toggle_source();
+        assert!(!state.show_source);
+
+        let data = FrontmatterData {
+            raw_yaml: "title: Hi\nextra: Yes\n".into(),
+            entries: vec![
+                ("title".into(), "Hi".into()),
+                ("extra".into(), "Yes".into()),
+            ],
+        };
+        let base = frontmatter_identity_hash(true, Some(0..20), "---\ntitle: Hi\n---", &data);
+        assert_eq!(
+            base,
+            frontmatter_identity_hash(true, Some(0..20), "---\ntitle: Hi\n---", &data),
+            "identical node identity keeps the same key"
+        );
+        assert_ne!(
+            base,
+            frontmatter_identity_hash(false, Some(0..20), "---\ntitle: Hi\n---", &data),
+            "compact and viewer modes do not share state"
+        );
+        assert_ne!(
+            base,
+            frontmatter_identity_hash(true, Some(1..20), "---\ntitle: Hi\n---", &data),
+            "different source ranges get distinct keys"
+        );
+        assert_ne!(
+            base,
+            frontmatter_identity_hash(true, Some(0..20), "---\ntitle: Hi!\n---", &data),
+            "changed source content invalidates old state"
+        );
+        let changed = FrontmatterData {
+            raw_yaml: "title: Bye\n".into(),
+            entries: vec![("title".into(), "Bye".into())],
+        };
+        assert_ne!(
+            base,
+            frontmatter_identity_hash(true, Some(0..20), "---\ntitle: Hi\n---", &changed),
+            "changed parsed data invalidates old state"
+        );
+    }
+
+    #[test]
+    fn frontmatter_labels_describe_counts_and_toggle_state() {
+        assert_eq!(
+            frontmatter_card_label("Frontmatter", 4, 1, false, false),
+            "Frontmatter, 4 entries, 1 hidden"
+        );
+        assert_eq!(
+            frontmatter_card_label("Frontmatter", 4, 0, false, true),
+            "Frontmatter, 4 entries, showing all"
+        );
+        assert_eq!(
+            frontmatter_card_label("Frontmatter", 4, 0, true, true),
+            "Frontmatter source, 4 entries"
+        );
+        assert_eq!(
+            frontmatter_card_label("Frontmatter", 1, 0, false, false),
+            "Frontmatter, 1 entry"
+        );
+        assert_eq!(
+            frontmatter_card_label("Frontmatter", 0, 0, false, false),
+            "Frontmatter"
+        );
+
+        assert_eq!(frontmatter_disclosure_text(false, 1), "Show all (1 more)");
+        assert_eq!(frontmatter_disclosure_text(true, 1), "Show less");
+        assert_eq!(
+            frontmatter_disclosure_aria_label(false, 1),
+            "Show all frontmatter entries (1 hidden)"
+        );
+        assert_eq!(
+            frontmatter_disclosure_aria_label(true, 1),
+            "Show fewer frontmatter entries"
+        );
+        assert_eq!(frontmatter_source_button_text(false), "Source");
+        assert_eq!(frontmatter_source_button_text(true), "Fields");
+        assert_eq!(
+            frontmatter_source_aria_label(false),
+            "Show frontmatter source"
+        );
+        assert_eq!(
+            frontmatter_source_aria_label(true),
+            "Show frontmatter fields"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn compact_frontmatter_card_exposes_disclosure_source_and_accessibility(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_base::text::{TextView, TextViewState};
+        use gpui_kit::test::TestQueryExt as _;
+        use gpui_kit::{
+            AppContext as _, Context, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Render,
+            Window, div,
+        };
+
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(gpui_kit::component::theme::Theme::default());
+        });
+
+        struct Root {
+            state: Entity<TextViewState>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(640.)).child(TextView::new(&self.state))
+            }
+        }
+
+        const SOURCE: &str = "---\ntitle: Hi\nauthor: Lace\ncount: 2\nextra: Yes\n---\n\nBody\n";
+        let (_root, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|cx| TextViewState::markdown_mordant(SOURCE, cx));
+            let extensions = crate::extension::registry_arc(true).clone();
+            state.update(cx, |state, cx| {
+                state.set_document_extensions(extensions, cx)
+            });
+            Root { state }
+        });
+        cx.run_until_parked();
+
+        let draw = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let press_key = |cx: &mut gpui_kit::VisualTestContext, key: &str| {
+            let keystroke = cx.update(|_, cx| {
+                Keystroke::parse_with_os(key, cx.platform_info().os).expect("valid keystroke")
+            });
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+
+        draw(cx);
+        assert!(cx.debug_bounds("lace-frontmatter-card").is_some());
+        assert!(cx.debug_bounds("lace-frontmatter-entries").is_some());
+        assert!(cx.debug_bounds("lace-frontmatter-source").is_none());
+        assert!(cx.debug_bounds("lace-frontmatter-disclosure").is_some());
+        assert!(cx.debug_bounds("lace-frontmatter-source-toggle").is_some());
+
+        cx.update(|window, _| {
+            let card = window.find_by_label("Frontmatter, 4 entries, 1 hidden");
+            assert_eq!(card.role(), Some(Role::Group));
+            assert!(window.find_by_label("title: Hi").role() == Some(Role::Group));
+            assert!(window.try_find_by_label("extra: Yes").is_none());
+            let disclosure = window.find_by_label("Show all frontmatter entries (1 hidden)");
+            assert_eq!(disclosure.role(), Some(Role::Button));
+            assert_eq!(disclosure.expanded(), Some(false));
+            assert!(disclosure.bounds().size.width > px(0.));
+            let source_toggle = window.find_by_label("Show frontmatter source");
+            assert_eq!(source_toggle.role(), Some(Role::Button));
+            assert_eq!(source_toggle.expanded(), Some(false));
+            assert!(source_toggle.bounds().size.width > px(0.));
+        });
+
+        // Pointer activation reveals the hidden fourth entry.
+        let disclosure_bounds = cx
+            .debug_bounds("lace-frontmatter-disclosure")
+            .expect("disclosure control");
+        cx.simulate_click(disclosure_bounds.center(), Modifiers::default());
+        draw(cx);
+        cx.update(|window, _| {
+            assert_eq!(
+                window
+                    .find_by_label("Frontmatter, 4 entries, showing all")
+                    .role(),
+                Some(Role::Group)
+            );
+            assert!(window.try_find_by_label("extra: Yes").is_some());
+            let disclosure = window.find_by_label("Show fewer frontmatter entries");
+            assert_eq!(disclosure.role(), Some(Role::Button));
+            assert_eq!(disclosure.expanded(), Some(true));
+            assert_eq!(
+                window.find_by_label("Show frontmatter source").expanded(),
+                Some(false)
+            );
+        });
+        // The expanded state persists across another frame.
+        draw(cx);
+        assert!(cx.update(|window, _| window.try_find_by_label("extra: Yes").is_some()));
+
+        // Pointer activation switches to the raw YAML source view.
+        let source_bounds = cx
+            .debug_bounds("lace-frontmatter-source-toggle")
+            .expect("source toggle");
+        cx.simulate_click(source_bounds.center(), Modifiers::default());
+        draw(cx);
+        assert!(cx.debug_bounds("lace-frontmatter-source").is_some());
+        assert!(cx.debug_bounds("lace-frontmatter-entries").is_none());
+        assert!(cx.debug_bounds("lace-frontmatter-disclosure").is_none());
+        cx.update(|window, _| {
+            assert_eq!(
+                window.find_by_label("Frontmatter source, 4 entries").role(),
+                Some(Role::Group)
+            );
+            assert_eq!(
+                window.find_by_label("Frontmatter source").role(),
+                Some(Role::Group)
+            );
+            assert!(window.try_find_by_label("extra: Yes").is_none());
+            assert!(window.try_find_by_label("title: Hi").is_none());
+            let toggle = window.find_by_label("Show frontmatter fields");
+            assert_eq!(toggle.role(), Some(Role::Button));
+            assert_eq!(toggle.expanded(), Some(true));
+            assert_eq!(toggle.focused(), Some(true));
+        });
+
+        // Enter on the focused source toggle returns to fields.
+        press_key(cx, "enter");
+        assert!(cx.debug_bounds("lace-frontmatter-entries").is_some());
+        assert!(cx.debug_bounds("lace-frontmatter-source").is_none());
+        cx.update(|window, _| {
+            assert_eq!(
+                window
+                    .find_by_label("Frontmatter, 4 entries, showing all")
+                    .role(),
+                Some(Role::Group)
+            );
+            let toggle = window.find_by_label("Show frontmatter source");
+            assert_eq!(toggle.expanded(), Some(false));
+            assert_eq!(toggle.focused(), Some(true));
+        });
+
+        // Collapse with the pointer, then expand again with Space on the
+        // focused disclosure control.
+        let disclosure_bounds = cx
+            .debug_bounds("lace-frontmatter-disclosure")
+            .expect("disclosure control");
+        cx.simulate_click(disclosure_bounds.center(), Modifiers::default());
+        draw(cx);
+        cx.update(|window, _| {
+            assert_eq!(
+                window
+                    .find_by_label("Frontmatter, 4 entries, 1 hidden")
+                    .role(),
+                Some(Role::Group)
+            );
+            assert!(window.try_find_by_label("extra: Yes").is_none());
+            let disclosure = window.find_by_label("Show all frontmatter entries (1 hidden)");
+            assert_eq!(disclosure.expanded(), Some(false));
+            assert_eq!(disclosure.focused(), Some(true));
+        });
+        press_key(cx, "space");
+        cx.update(|window, _| {
+            assert!(window.try_find_by_label("extra: Yes").is_some());
+            let disclosure = window.find_by_label("Show fewer frontmatter entries");
+            assert_eq!(disclosure.expanded(), Some(true));
+            assert_eq!(disclosure.focused(), Some(true));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn viewer_frontmatter_shows_source_toggle_and_keeps_fallback(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_base::text::{TextView, TextViewState};
+        use gpui_kit::test::TestQueryExt as _;
+        use gpui_kit::{AppContext as _, Context, Modifiers, Render, Window, div};
+
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(gpui_kit::component::theme::Theme::default());
+        });
+
+        struct Root {
+            state: Entity<TextViewState>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(640.)).child(TextView::new(&self.state))
+            }
+        }
+
+        const SOURCE: &str = "---\ntitle: Hi\nauthor: Lace\n---\n\nBody\n";
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|cx| TextViewState::markdown_mordant(SOURCE, cx));
+            let extensions = crate::extension::registry_arc(false).clone();
+            state.update(cx, |state, cx| {
+                state.set_document_extensions(extensions, cx)
+            });
+            Root { state }
+        });
+        cx.run_until_parked();
+        let draw = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(cx);
+        assert!(cx.debug_bounds("lace-frontmatter-disclosure").is_none());
+        cx.update(|window, _| {
+            assert_eq!(
+                window.find_by_label("Frontmatter, 2 entries").role(),
+                Some(Role::Group)
+            );
+            assert!(window.try_find_by_label("title: Hi").is_some());
+            assert!(window.try_find_by_label("author: Lace").is_some());
+            assert_eq!(
+                window.find_by_label("Show frontmatter source").role(),
+                Some(Role::Button)
+            );
+        });
+
+        let source_bounds = cx
+            .debug_bounds("lace-frontmatter-source-toggle")
+            .expect("viewer source toggle");
+        cx.simulate_click(source_bounds.center(), Modifiers::default());
+        draw(cx);
+        assert!(cx.debug_bounds("lace-frontmatter-source").is_some());
+        assert!(cx.debug_bounds("lace-frontmatter-entries").is_none());
+        cx.update(|window, _| {
+            assert_eq!(
+                window.find_by_label("Show frontmatter fields").expanded(),
+                Some(true)
+            );
+        });
+
+        // A non-mapping YAML block still renders the literal source fallback
+        // without controls.
+        let state = root.read_with(cx, |root, _| root.state.clone());
+        state.update(cx, |state, cx| {
+            state.set_text("---\n- a\n- b\n---\n\nBody\n", cx)
+        });
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("lace-frontmatter-fallback").is_some());
+        assert!(cx.debug_bounds("lace-frontmatter-source-toggle").is_none());
+        assert!(cx.debug_bounds("lace-frontmatter-disclosure").is_none());
+        cx.update(|window, _| {
+            assert_eq!(
+                window.find_by_label("Frontmatter").role(),
+                Some(Role::Group)
+            );
+        });
     }
 
     #[test]
