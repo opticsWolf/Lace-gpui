@@ -64,7 +64,10 @@ impl MediaPolicy {
         self
     }
 
-    /// Whether `#fragment` links are allowed.
+    /// Whether `#fragment` links authored in Markdown are allowed.
+    ///
+    /// Generated footnote anchors and backlinks emitted by the HTML exporter
+    /// are document-internal markup and are not filtered by this setting.
     pub fn allow_fragments(mut self, allow: bool) -> Self {
         self.allow_fragments = allow;
         self

@@ -15,6 +15,10 @@
 //! GPUI adapter accepts:
 //!
 //! - the `---` opener must be on the first line at absolute byte 0;
+//! - the opener line must end with `\n` (or `\r\n`), matching Mordant's
+//!   `MetaParser` and `BasicReader`, which only split lines on LF: bare `\r`
+//!   is not a frontmatter line terminator and is left to the ordinary
+//!   CommonMark/parser behavior;
 //! - the next line (trimmed) must look like YAML: it contains `:`, or starts
 //!   with `- `, `|`, `>`, `---` or `...`; empty, whitespace-only and bare `---`
 //!   lines are not frontmatter;
@@ -31,8 +35,6 @@
 //! (`open`) and closed metadata detection.
 
 use std::ops::Range;
-
-use crate::source::LineIndex;
 
 /// Parser features shared by HTML export and headless harness helpers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,25 +138,68 @@ impl FrontmatterScan {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FrontmatterLine {
+    index: usize,
+    start: usize,
+    content_end: usize,
+    end: usize,
+}
+
+/// Split `source` on LF only, matching published Mordant's `BasicReader`
+/// line model. A `\r` immediately before `\n` is treated as part of the CRLF
+/// terminator for content/range purposes, while a bare `\r` is ordinary line
+/// content rather than a line break.
+fn frontmatter_lines(source: &str) -> Vec<FrontmatterLine> {
+    let bytes = source.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut index = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            let content_end = if i > start && bytes[i - 1] == b'\r' {
+                i - 1
+            } else {
+                i
+            };
+            lines.push(FrontmatterLine {
+                index,
+                start,
+                content_end,
+                end: i + 1,
+            });
+            i += 1;
+            start = i;
+            index += 1;
+        } else {
+            i += 1;
+        }
+    }
+    lines.push(FrontmatterLine {
+        index,
+        start,
+        content_end: bytes.len(),
+        end: bytes.len(),
+    });
+    lines
+}
+
 /// Scan `source` for a closed YAML frontmatter candidate at absolute byte 0.
 ///
 /// Only [`FrontmatterScan::is_closed`] sources should register the `meta`
 /// parser extension; unclosed or non-YAML input must be parsed as ordinary
 /// Markdown so the body is preserved.
 pub fn scan_frontmatter(source: &str) -> FrontmatterScan {
-    let lines = LineIndex::new(source);
-    let first = lines.lines.first().copied().unwrap_or(crate::source::Line {
-        index: 0,
-        start: 0,
-        content_end: 0,
-        end: 0,
-    });
+    let lines = frontmatter_lines(source);
+    let first = lines[0];
     if first.start != 0 || !source[..first.content_end].starts_with("---") {
         return FrontmatterScan::default();
     }
     if first.end == first.content_end {
-        // `---` without a line ending: could still become frontmatter when
-        // the streamed newline and body arrive.
+        // `---` without an LF line ending: could still become frontmatter when
+        // the streamed newline and body arrive. Bare CR is not an LF, so a
+        // CR-only prefix stays non-closed here just like Mordant's meta opener.
         return FrontmatterScan {
             block: None,
             open: true,
@@ -168,11 +213,12 @@ pub fn scan_frontmatter(source: &str) -> FrontmatterScan {
         };
     }
     // Mirror Mordant's meta parser: it only opens on a `---` first line, then
-    // looks at the next line's trimmed text to avoid stealing setext headings.
-    let content_line = lines.lines[lines
-        .line_at(content_start)
-        .index
-        .min(lines.lines.len() - 1)];
+    // looks at the next LF-delimited line's trimmed text to avoid stealing
+    // setext headings.
+    let content_line = *lines
+        .iter()
+        .find(|line| line.start >= content_start)
+        .unwrap_or(&lines[lines.len() - 1]);
     let content = source[content_line.start..content_line.content_end].trim();
     let looks_yaml = content.contains(':')
         || content.starts_with("- ")
@@ -184,12 +230,12 @@ pub fn scan_frontmatter(source: &str) -> FrontmatterScan {
         return FrontmatterScan::default();
     }
 
-    // Mordant's cont() closes on the first following line that starts with
-    // `---`, including a line that starts with it on the first content line.
-    // Such an empty frontmatter is not registered so its lines are parsed
-    // normally rather than hidden.
+    // Mordant's cont() closes on the first following LF-delimited line that
+    // starts with `---`, including a line that starts with it on the first
+    // content line. Such an empty frontmatter is not registered so its lines
+    // are parsed normally rather than hidden.
     let mut closing = None;
-    for line in lines.lines.iter().skip(content_line.index) {
+    for line in lines.iter().skip(content_line.index) {
         let text = &source[line.start..line.content_end];
         if text.starts_with("---") {
             closing = Some(*line);
@@ -466,5 +512,21 @@ mod tests {
         assert!(!scan_frontmatter("--- foo\n---\n").is_closed());
         assert!(!has_closed_frontmatter("---\ntitle: Draft\n"));
         assert!(has_closed_frontmatter("----\ntitle: Draft\n---\n"));
+
+        // Bare CR is not a frontmatter line terminator for published Mordant's
+        // meta opener: the LF-only scanner must not claim a closed candidate.
+        let bare_cr = "---\rtitle: Draft\r---\r\r# Body\r";
+        let scan = scan_frontmatter(bare_cr);
+        assert!(!scan.is_closed(), "{scan:?}");
+        assert!(scan.block.is_none());
+
+        // Mixed CR/CRLF where the closing delimiter is only preceded by a bare
+        // CR (not at an LF-delimited line start) is likewise not closed.
+        assert!(!scan_frontmatter("---\ntitle: Draft\r---\n").is_closed());
+        assert!(!scan_frontmatter("---\r\ntitle: Draft\r---\r\n\r\n# Body\r\n").is_closed());
+
+        // CRLF and mixed LF/CRLF delimiters with LF line starts remain valid.
+        assert!(scan_frontmatter("---\ntitle: Draft\r\n---\n").is_closed());
+        assert!(scan_frontmatter("---\r\ntitle: Draft\n---\r\n\r\n# Body\r\n").is_closed());
     }
 }

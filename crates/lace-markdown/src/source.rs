@@ -1,5 +1,6 @@
-//! Small line-index helper shared by frontmatter scanning and headless
-//! outline range reconstruction.
+//! Small line-index helper shared by headless outline and chunker range
+//! reconstruction. (Frontmatter scanning uses its own LF-only line model to
+//! match published Mordant's meta opener.)
 //!
 //! Line endings follow the native GPUI Mordant adapter's `LineIndex`: `\n`,
 //! `\r\n` and bare `\r` all terminate a line, and `content_end` is the byte

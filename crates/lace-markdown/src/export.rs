@@ -31,8 +31,19 @@
 //! images render only their visible alt text (no `<img>` element and no
 //! network/file read). Autolinks, GFM linkify links and reference-style links
 //! are all represented as AST link nodes and filtered identically. The check
-//! runs against the decoded destination (entities and backslash escapes
-//! resolved) so obfuscated schemes cannot bypass the allowlist.
+//! runs against the destination decoded in a single non-recursive pass
+//! (backslash escapes and HTML character references, matching the native GPUI
+//! adapter's visible-text decoder), and that same canonical destination is
+//! passed to the href/src writer so policy decisions and output cannot
+//! diverge through double-decoding. For example `\&amp;` stays `&amp;`
+//! rather than becoming an exposed entity.
+//!
+//! `MediaPolicy::allow_fragments(false)` filters `#fragment` destinations on
+//! parsed Markdown links. Generated footnote anchors and backlinks emitted by
+//! Mordant's footnote renderer (`#fn:...` / `#fnref:...`) are document-internal
+//! markup rather than caller-authored destinations; they are intentionally
+//! exempt from fragment filtering so footnote references remain navigable
+//! when fragment links are disabled.
 //!
 //! Frontmatter uses Mordant's `meta` parser with its default renderer
 //! behaviour (`MetaParserOptions { table: false }`) only when
@@ -56,6 +67,14 @@
 //! emits a stray closing `</div>` on node exit. When `diagrams` is disabled,
 //! Mermaid fences remain ordinary code blocks.
 //!
+//! Math (`$...$`, `$$...$$` and ```` ```math ```` / ```` ```latex ```` fences)
+//! is rendered by Lace's own renderer in `crate::math_render` using a shared
+//! KaTeX context, a bounded FIFO cache and source/output size caps. Export does
+//! not call published Mordant 0.12's math HTML renderer extensions because
+//! their process-global memoization map is unbounded; parse errors, size-cap
+//! rejections and caught panics render HTML-escaped `katex-error` spans. No
+//! katex or Mordant type appears in the public API.
+//!
 //! Syntax highlighting uses a `.tmTheme` generated from
 //! [`SyntaxPalette`] -> Syntect `Theme` and registered with
 //! `mordant::highlighter::register_custom_theme` under a deterministic
@@ -65,11 +84,20 @@
 //! registrations are cached process-wide in Lace keyed by the normalized
 //! theme data, so repeated exports with the same palette neither re-serialize
 //! the `.tmTheme` nor call into Mordant's globally write-locked registry
-//! again. Distinct palettes remain registered in Mordant's process-global
-//! registry for the lifetime of the process (published 0.12 has no removal
-//! API); content-derived names avoid collisions between Lace themes and a
-//! Lace-side collision guard adds a deterministic suffix if two distinct
-//! palettes ever hash to the same name.
+//! again. Lace bounds the number of distinct export palettes registered through
+//! this path to [`MAX_REGISTERED_EXPORT_THEMES`]: once the bound is reached,
+//! same-palette cache hits still succeed, while a new palette fails
+//! deterministically with [`ExportErrorKind::ThemeRegistration`] explaining the
+//! limit rather than silently using wrong colors. Content-derived names avoid
+//! collisions between Lace themes and a Lace-side collision guard adds a
+//! deterministic suffix if two distinct palettes ever hash to the same name.
+//!
+//! Remaining upstream limitation: published Mordant 0.12's highlighter theme
+//! registry has no removal API, so palettes already registered through Lace
+//! remain in Mordant's process-global registry for the lifetime of the process.
+//! Lace's [`MAX_REGISTERED_EXPORT_THEMES`] bound limits further growth from
+//! export calls, but does not reclaim those entries; a truly bounded/removable
+//! registry requires an upstream Mordant release.
 //!
 //! TODO(release): once `mordant::highlighter::register_syntect_theme` (and a
 //! removable/bounded theme registry) is published on crates.io, register the
@@ -86,12 +114,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use mordant::ast::{
-    Arena, CodeBlock, HtmlBlock, Image, KindData, Link, NodeRef, RawHtml, WalkStatus,
+    Arena, CodeBlock, HtmlBlock, Image, KindData, Link, LinkKind, NodeRef, RawHtml, WalkStatus,
 };
 use mordant::renderer::html::{self, RendererExtension as _};
 use mordant::renderer::{
-    BoxRenderNode, BuiltinNodesRenderer as _, NoRendererOptions, NodeRenderer,
-    NodeRendererRegistry, RenderNode, RendererOptions,
+    BoxRenderNode, NoRendererOptions, NodeRenderer, NodeRendererRegistry, RenderNode,
+    RendererOptions,
 };
 use mordant::text::BasicReader;
 use syntect::highlighting::{
@@ -99,6 +127,8 @@ use syntect::highlighting::{
 };
 
 use crate::config::{self, MarkdownFeatures};
+use crate::decode::decode_text;
+use crate::math_render::render_math_html;
 use crate::policy::MediaPolicy;
 use crate::theme::palette::SyntaxPalette;
 use crate::theme::syntect::palette_to_syntect;
@@ -106,6 +136,16 @@ use crate::theme::syntect::palette_to_syntect;
 /// Resource bound mirroring `crate::mermaid::MAX_MERMAID_SOURCE_BYTES`: larger
 /// Mermaid fences fall back to escaped source in export instead of blocking.
 const MAX_EXPORT_MERMAID_SOURCE_BYTES: usize = 128 * 1024;
+
+/// Maximum number of distinct palette-derived themes Lace registers with
+/// Mordant's process-global highlighter registry for HTML export.
+///
+/// Same-palette exports reuse the cached registration even at the cap. A new
+/// distinct palette beyond this bound fails with
+/// [`ExportErrorKind::ThemeRegistration`]. This limits Lace-initiated growth;
+/// registered themes remain in published Mordant 0.12's registry for the
+/// process lifetime because it has no removal API.
+pub const MAX_REGISTERED_EXPORT_THEMES: usize = 32;
 
 /// How raw HTML (block and inline) is handled during HTML export.
 #[non_exhaustive]
@@ -348,6 +388,9 @@ fn render_html_inner(
     let footnotes_enabled = options.features.footnotes;
     let diagrams_enabled = options.diagrams;
     let highlighting_enabled = options.highlighting;
+    let highlight_theme = theme_name;
+    let highlighting_code_blocks = highlighting_enabled && highlight_theme.is_some();
+    let code_block_renderer = math_enabled || highlighting_code_blocks;
     let diagram_theme = syntect_theme;
     let media_policy = options.media_policy.clone();
 
@@ -377,14 +420,9 @@ fn render_html_inner(
             }
 
             if math_enabled {
-                mordant::math::math_html_renderer_extension(
-                    mordant::math::MathRendererOptions::default(),
-                )
-                .apply(renderer);
-                mordant::math::math_inline_html_renderer_extension(
-                    mordant::math::MathInlineRendererOptions::default(),
-                )
-                .apply(renderer);
+                // Lace-owned bounded KaTeX renderer (not published Mordant's
+                // unbounded process-global math cache extension).
+                renderer.add_node_renderer(LaceMathInlineRenderer::new, NoRendererOptions);
             }
 
             if footnotes_enabled {
@@ -403,35 +441,16 @@ fn render_html_inner(
                 }
             }
 
-            if highlighting_enabled {
-                if let Some(theme) = theme_name {
-                    let highlight_options = mordant::highlighter::HighlightingRendererOptions {
-                        theme,
-                        ..Default::default()
-                    };
-                    if math_enabled {
-                        // Registered last so its CodeBlock renderer wins; it
-                        // also renders ```math fences through KaTeX while the
-                        // math feature is compiled in.
-                        mordant::highlighter::highlighting_html_renderer_extension(
-                            highlight_options,
-                        )
-                        .apply(renderer);
-                    } else {
-                        // Mordant 0.12's highlighting CodeBlock renderer always
-                        // intercepts ```math/```latex when the `math` feature is
-                        // compiled in, even if the math engine is disabled. Use
-                        // the same theme/mode via the public `highlight_code`
-                        // helper so disabled math fences stay code blocks.
-                        renderer.add_node_renderer(
-                            ExportCodeBlockRenderer::new,
-                            ExportCodeBlockOptions {
-                                theme: highlight_options.theme,
-                                mode: highlight_options.mode,
-                            },
-                        );
-                    }
-                }
+            if code_block_renderer {
+                renderer.add_node_renderer(
+                    ExportCodeBlockRenderer::new,
+                    ExportCodeBlockOptions {
+                        theme: highlight_theme,
+                        mode: mordant::highlighter::HighlightingMode::default(),
+                        highlighting: highlighting_code_blocks,
+                        math: math_enabled,
+                    },
+                );
             }
         });
 
@@ -462,19 +481,6 @@ fn arena_has_code_block(arena: &Arena, node_ref: NodeRef) -> bool {
     false
 }
 
-/// Decode a raw link/image destination the same way the native GPUI adapter
-/// decodes text values: backslash escapes and HTML character references are
-/// resolved before the shared [`MediaPolicy`] sees the URL.
-fn normalized_destination(raw: &str) -> String {
-    if !raw.contains(['\\', '&']) {
-        return raw.to_string();
-    }
-    let unescaped = mordant::util::unescape_puncts(raw.as_bytes().to_vec(), false);
-    let numeric = mordant::util::resolve_numeric_references(unescaped);
-    let resolved = mordant::util::resolve_entity_references(numeric);
-    String::from_utf8_lossy(&resolved).into_owned()
-}
-
 // ---------------------------------------------------------------------------
 // Shared MediaPolicy link/image renderers
 // ---------------------------------------------------------------------------
@@ -485,8 +491,21 @@ struct PolicyRendererOptions {
 
 impl RendererOptions for PolicyRendererOptions {}
 
+fn write_canonical_url<W: mordant::renderer::TextWrite + ?Sized>(
+    writer: &mut W,
+    html_writer: &html::Writer,
+    destination: &str,
+) -> mordant::Result<()> {
+    let escaped = mordant::util::escape_url(
+        destination.as_bytes(),
+        &mordant::util::EscapeUrlOptions::for_url(),
+    );
+    let escaped = String::from_utf8_lossy(&escaped);
+    html_writer.raw_write(writer, &escaped)
+}
+
 struct PolicyLinkRenderer {
-    allowed_options: html::Options,
+    writer: html::Writer,
     policy: MediaPolicy,
 }
 
@@ -498,7 +517,7 @@ impl PolicyLinkRenderer {
         let mut allowed_options = html_options;
         allowed_options.allows_unsafe = true;
         Self {
-            allowed_options,
+            writer: html::Writer::with_options(allowed_options),
             policy: options.policy,
         }
     }
@@ -512,21 +531,42 @@ impl<W: mordant::renderer::TextWrite> RenderNode<W> for PolicyLinkRenderer {
         arena: &'a Arena,
         node_ref: NodeRef,
         entering: bool,
-        context: &mut mordant::renderer::Context,
+        _context: &mut mordant::renderer::Context,
     ) -> mordant::Result<WalkStatus> {
         let link = mordant::as_kind_data!(arena, node_ref, Link);
-        let destination = normalized_destination(link.destination_str(source));
-        if self.policy.allows_link(&destination) {
-            let builtin = html::BuiltinNodesRenderer::<W>::new(self.allowed_options.clone());
-            builtin.render_link(writer, source, arena, node_ref, entering, context)
-        } else {
+        let destination = decode_text(link.destination_str(source));
+        if !self.policy.allows_link(&destination) {
             // Neutralize the anchor: render only the link's visible children
             // as ordinary inline content (no `<a>` element or destination).
             // For links this returns Continue on both enter and exit so the
             // walker renders children; autolink/GFM linkify nodes have a text
             // child which renders as plain escaped text.
-            Ok(WalkStatus::Continue)
+            return Ok(WalkStatus::Continue);
         }
+        let is_auto = matches!(link.link_kind(), LinkKind::Auto(_));
+        if entering {
+            self.writer.write_safe_str(writer, "<a href=\"")?;
+            write_canonical_url(writer, &self.writer, &destination)?;
+            self.writer.write_safe_str(writer, "\"")?;
+            if let Some(title) = link.title() {
+                self.writer.write_safe_str(writer, " title=\"")?;
+                self.writer.write(writer, &title.str(source))?;
+                self.writer.write_safe_str(writer, "\"")?;
+            }
+            self.writer.write_safe_str(writer, ">")?;
+            if is_auto {
+                if let Some(first_child) = arena[node_ref].first_child()
+                    && let KindData::Text(text) = arena[first_child].kind_data()
+                {
+                    self.writer.raw_write(writer, text.str(source))?;
+                    self.writer.write_safe_str(writer, "</a>")?;
+                }
+                return Ok(WalkStatus::SkipChildren);
+            }
+        } else if !is_auto {
+            self.writer.write_safe_str(writer, "</a>")?;
+        }
+        Ok(WalkStatus::Continue)
     }
 }
 
@@ -541,7 +581,8 @@ where
 }
 
 struct PolicyImageRenderer {
-    allowed_options: html::Options,
+    writer: html::Writer,
+    options: html::Options,
     policy: MediaPolicy,
 }
 
@@ -550,10 +591,39 @@ impl PolicyImageRenderer {
         let mut allowed_options = html_options;
         allowed_options.allows_unsafe = true;
         Self {
-            allowed_options,
+            writer: html::Writer::with_options(allowed_options.clone()),
+            options: allowed_options,
             policy: options.policy,
         }
     }
+}
+
+fn write_alt_text<W: mordant::renderer::TextWrite>(
+    writer: &mut W,
+    html_writer: &html::Writer,
+    options: &html::Options,
+    source: &str,
+    arena: &Arena,
+    node_ref: NodeRef,
+) -> mordant::Result<()> {
+    for child in arena[node_ref].children(arena) {
+        if let KindData::Text(text) = arena[child].kind_data() {
+            html_writer.write(writer, text.str(source))?;
+            if text.has_qualifiers(mordant::ast::TextQualifier::HARD_LINE_BREAK)
+                || (text.has_qualifiers(mordant::ast::TextQualifier::SOFT_LINE_BREAK)
+                    && options.hard_wraps)
+            {
+                if options.xhtml {
+                    html_writer.write_safe_str(writer, "<br />\n")?;
+                } else {
+                    html_writer.write_safe_str(writer, "<br>\n")?;
+                }
+            }
+        } else {
+            write_alt_text(writer, html_writer, options, source, arena, child)?;
+        }
+    }
+    Ok(())
 }
 
 impl<W: mordant::renderer::TextWrite> RenderNode<W> for PolicyImageRenderer {
@@ -564,18 +634,34 @@ impl<W: mordant::renderer::TextWrite> RenderNode<W> for PolicyImageRenderer {
         arena: &'a Arena,
         node_ref: NodeRef,
         entering: bool,
-        context: &mut mordant::renderer::Context,
+        _context: &mut mordant::renderer::Context,
     ) -> mordant::Result<WalkStatus> {
+        if !entering {
+            return Ok(WalkStatus::Continue);
+        }
         let image = mordant::as_kind_data!(arena, node_ref, Image);
-        let destination = normalized_destination(image.destination_str(source));
-        if self.policy.allows_image(&destination) {
-            let builtin = html::BuiltinNodesRenderer::<W>::new(self.allowed_options.clone());
-            builtin.render_image(writer, source, arena, node_ref, entering, context)
-        } else {
+        let destination = decode_text(image.destination_str(source));
+        if !self.policy.allows_image(&destination) {
             // Neutralize the image: render only its visible alt text as
             // inline content (no `<img>` element and no URL).
-            Ok(WalkStatus::Continue)
+            return Ok(WalkStatus::Continue);
         }
+        self.writer.write_safe_str(writer, "<img src=\"")?;
+        write_canonical_url(writer, &self.writer, &destination)?;
+        self.writer.write_safe_str(writer, "\" alt=\"")?;
+        write_alt_text(writer, &self.writer, &self.options, source, arena, node_ref)?;
+        self.writer.write_safe_str(writer, "\"")?;
+        if let Some(title) = image.title() {
+            self.writer.write_safe_str(writer, " title=\"")?;
+            self.writer.write(writer, &title.str(source))?;
+            self.writer.write_safe_str(writer, "\"")?;
+        }
+        if self.options.xhtml {
+            writer.write_str(" />")?;
+        } else {
+            writer.write_str(">")?;
+        }
+        Ok(WalkStatus::SkipChildren)
     }
 }
 
@@ -678,12 +764,53 @@ where
 }
 
 // ---------------------------------------------------------------------------
-// Highlighting code-block renderer used when math is disabled
+// Code-block/math renderers (Lace-owned bounded export engines)
 // ---------------------------------------------------------------------------
 
+struct LaceMathInlineRenderer;
+
+impl LaceMathInlineRenderer {
+    fn new(_html_options: html::Options) -> Self {
+        Self
+    }
+}
+
+impl<W: mordant::renderer::TextWrite> RenderNode<W> for LaceMathInlineRenderer {
+    fn render_node<'a>(
+        &self,
+        writer: &mut W,
+        _source: &'a str,
+        arena: &'a Arena,
+        node_ref: NodeRef,
+        entering: bool,
+        _context: &mut mordant::renderer::Context,
+    ) -> mordant::Result<WalkStatus> {
+        if entering {
+            let math = mordant::as_extension_data!(arena, node_ref, mordant::math::MathData);
+            let markup = render_math_html(math.latex(), math.display());
+            writer.write_str(&markup)?;
+        }
+        Ok(WalkStatus::Continue)
+    }
+}
+
+impl<'r, W> NodeRenderer<'r, W> for LaceMathInlineRenderer
+where
+    W: mordant::renderer::TextWrite + 'r,
+{
+    fn register_node_renderer_fn(self, registry: &mut impl NodeRendererRegistry<'r, W>) {
+        registry.register_node_renderer_fn(
+            std::any::TypeId::of::<mordant::math::MathData>(),
+            BoxRenderNode::new(self),
+        );
+    }
+}
+
 struct ExportCodeBlockOptions {
-    theme: String,
+    theme: Option<String>,
     mode: mordant::highlighter::HighlightingMode,
+    highlighting: bool,
+    math: bool,
 }
 
 impl RendererOptions for ExportCodeBlockOptions {}
@@ -721,26 +848,34 @@ impl<W: mordant::renderer::TextWrite> RenderNode<W> for ExportCodeBlockRenderer 
             code.push_str(&line);
         }
         let language = block.language_str(source).unwrap_or("");
-        if language == "math" || language == "latex" {
-            // The math engine is disabled, so keep ```math / ```latex as an
-            // ordinary escaped code block instead of letting Mordant's
-            // highlighter turn it into KaTeX unconditionally.
-            self.writer
-                .write_safe_str(writer, "<pre><code class=\"language-")?;
-            self.writer.raw_write(writer, language)?;
-            self.writer.write_safe_str(writer, "\">")?;
+        let is_math_fence = language == "math" || language == "latex";
+        if is_math_fence && self.options.math {
+            // Render fenced display math with Lace's own bounded KaTeX path;
+            // never call published Mordant's unbounded math cache extension.
+            let latex = code.trim_end_matches('\n');
+            let markup = render_math_html(latex, true);
+            writer.write_str(&markup)?;
+        } else if !is_math_fence
+            && self.options.highlighting
+            && let Some(theme) = &self.options.theme
+        {
+            let html =
+                mordant::highlighter::highlight_code(language, &code, theme, &self.options.mode);
+            writer.write_str(&html)?;
+        } else {
+            // Math disabled (or highlighting disabled): keep fenced math as an
+            // ordinary escaped code block and other code plain.
+            self.writer.write_safe_str(writer, "<pre><code")?;
+            if let Some(language) = block.language_str(source) {
+                self.writer.write_safe_str(writer, " class=\"language-")?;
+                self.writer.write(writer, language)?;
+                self.writer.write_safe_str(writer, "\"")?;
+            }
+            self.writer.write_safe_str(writer, ">")?;
             for line in block.value().iter(source) {
                 self.writer.raw_write(writer, &line)?;
             }
             self.writer.write_safe_str(writer, "</code></pre>\n")?;
-        } else {
-            let html = mordant::highlighter::highlight_code(
-                language,
-                &code,
-                &self.options.theme,
-                &self.options.mode,
-            );
-            writer.write_str(&html)?;
         }
         Ok(WalkStatus::Continue)
     }
@@ -1005,6 +1140,64 @@ struct ThemeCache {
     names: HashMap<String, Vec<u8>>,
 }
 
+impl ThemeCache {
+    /// Ensure `theme` is registered with the injected registrar, capping the
+    /// number of distinct registered palettes at `max_entries`.
+    fn ensure<F>(
+        &mut self,
+        theme: &SyntectTheme,
+        max_entries: usize,
+        register: F,
+    ) -> Result<String, ExportError>
+    where
+        F: FnOnce(&str, &str) -> Result<(), String>,
+    {
+        let signature = theme_signature(theme);
+        if let Some(name) = self.entries.get(&signature) {
+            return Ok(name.clone());
+        }
+        if self.entries.len() >= max_entries {
+            return Err(ExportError::new(
+                ExportErrorKind::ThemeRegistration,
+                format!(
+                    "Lace Markdown export theme registration limit reached: at most {max_entries} distinct palette themes may be registered per process; \
+                     reuse a previously exported palette or restart the process to register new palettes"
+                ),
+            ));
+        }
+
+        // TODO(release): replace this `.tmTheme` shim with
+        // `mordant::highlighter::register_syntect_theme` once it is published.
+        // TODO(release): upstream 0.12 has no theme removal API, so already
+        // registered entries remain in Mordant's process-global registry for
+        // the process lifetime; this cap only bounds further Lace growth.
+        let tmtheme = theme_to_tmtheme(theme);
+        let base_name = theme_name_for_tmtheme(&tmtheme);
+        let mut name = base_name.clone();
+        let mut suffix = 2u32;
+        let existing_names = mordant::highlighter::list_themes();
+        while self
+            .names
+            .get(&name)
+            .is_some_and(|existing| existing != &signature)
+            || (!self.names.contains_key(&name)
+                && existing_names.iter().any(|existing| existing == &name))
+        {
+            name = format!("{base_name}-{suffix}");
+            suffix += 1;
+        }
+        register(&name, &tmtheme).map_err(|message| {
+            ExportError::new(
+                ExportErrorKind::ThemeRegistration,
+                format!("could not register Lace Markdown theme `{name}`: {message}"),
+            )
+        })?;
+        self.entries.insert(signature.clone(), name.clone());
+        self.names.insert(name.clone(), signature);
+        Ok(name)
+    }
+}
+
 static THEME_CACHE: LazyLock<Mutex<ThemeCache>> =
     LazyLock::new(|| Mutex::new(ThemeCache::default()));
 
@@ -1085,38 +1278,8 @@ fn ensure_theme_registered_with<F>(theme: &SyntectTheme, register: F) -> Result<
 where
     F: FnOnce(&str, &str) -> Result<(), String>,
 {
-    let signature = theme_signature(theme);
     let mut cache = lock_theme_cache();
-    if let Some(name) = cache.entries.get(&signature) {
-        return Ok(name.clone());
-    }
-
-    // TODO(release): replace this `.tmTheme` shim with
-    // `mordant::highlighter::register_syntect_theme` once it is published.
-    let tmtheme = theme_to_tmtheme(theme);
-    let base_name = theme_name_for_tmtheme(&tmtheme);
-    let mut name = base_name.clone();
-    let mut suffix = 2u32;
-    let existing_names = mordant::highlighter::list_themes();
-    while cache
-        .names
-        .get(&name)
-        .is_some_and(|existing| existing != &signature)
-        || (!cache.names.contains_key(&name)
-            && existing_names.iter().any(|existing| existing == &name))
-    {
-        name = format!("{base_name}-{suffix}");
-        suffix += 1;
-    }
-    register(&name, &tmtheme).map_err(|message| {
-        ExportError::new(
-            ExportErrorKind::ThemeRegistration,
-            format!("could not register Lace Markdown theme `{name}`: {message}"),
-        )
-    })?;
-    cache.entries.insert(signature.clone(), name.clone());
-    cache.names.insert(name.clone(), signature);
-    Ok(name)
+    cache.ensure(theme, MAX_REGISTERED_EXPORT_THEMES, register)
 }
 
 #[cfg(test)]
@@ -1304,5 +1467,82 @@ mod tests {
         let odd = outputs[1].to_ascii_lowercase();
         // Distinct palettes must produce distinct output colors.
         assert_ne!(even, odd);
+    }
+
+    fn theme_with_background(r: u8, g: u8, b: u8) -> SyntectTheme {
+        let mut palette = sample_palette();
+        palette.editor.background = Color::rgb(r, g, b);
+        palette_to_syntect(&palette)
+    }
+
+    #[test]
+    fn theme_registration_cap_rejects_new_palettes_but_keeps_cache_hits() {
+        let mut cache = ThemeCache::default();
+        let theme_a = theme_with_background(0x11, 0x22, 0x33);
+        let theme_b = theme_with_background(0x44, 0x55, 0x66);
+        let name_a = cache
+            .ensure(&theme_a, 1, |_, _| Ok::<(), String>(()))
+            .expect("first palette registers under cap");
+
+        let error = cache
+            .ensure(&theme_b, 1, |_, _| {
+                unreachable!("register must not run at cap")
+            })
+            .expect_err("new palette beyond cap is rejected");
+        assert_eq!(error.kind(), ExportErrorKind::ThemeRegistration);
+        assert!(error.message().contains("at most 1"), "{}", error.message());
+        assert!(
+            error.message().contains("limit reached"),
+            "{}",
+            error.message()
+        );
+        assert_eq!(cache.entries.len(), 1);
+        assert!(!cache.entries.contains_key(&theme_signature(&theme_b)));
+
+        let cached = cache
+            .ensure(&theme_a, 1, |_, _| {
+                unreachable!("cache hit must not re-register")
+            })
+            .expect("same palette still hits cache at cap");
+        assert_eq!(cached, name_a);
+        assert_eq!(cache.entries.len(), 1);
+    }
+
+    #[test]
+    fn concurrent_theme_registration_respects_cap() {
+        let cache = std::sync::Arc::new(Mutex::new(ThemeCache::default()));
+        let successes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let failures = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handles: Vec<_> = (0..8u8)
+            .map(|index| {
+                let cache = std::sync::Arc::clone(&cache);
+                let successes = std::sync::Arc::clone(&successes);
+                let failures = std::sync::Arc::clone(&failures);
+                let theme = theme_with_background(0xe0, index, 0x5a);
+                std::thread::spawn(move || {
+                    let result = cache
+                        .lock()
+                        .expect("cache mutex")
+                        .ensure(&theme, 4, |_, _| Ok::<(), String>(()));
+                    match result {
+                        Ok(_) => {
+                            successes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        Err(error) => {
+                            assert_eq!(error.kind(), ExportErrorKind::ThemeRegistration);
+                            failures.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle
+                .join()
+                .expect("theme registration thread should not panic");
+        }
+        assert_eq!(successes.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(failures.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(cache.lock().expect("cache mutex").entries.len(), 4);
     }
 }

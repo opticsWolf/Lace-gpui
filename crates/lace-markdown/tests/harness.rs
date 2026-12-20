@@ -156,6 +156,65 @@ mod outline {
             .expect_err("pathological nesting is rejected");
         assert_eq!(error.kind(), HarnessErrorKind::Limit);
     }
+
+    #[test]
+    fn outline_decodes_escapes_and_entities_like_native_visible_text() {
+        let source = "# Escaped \\&amp; and literal &amp; and \\&#65;\n\n# Numeric &#65; &#x41;\n\n# Slash \\\\ &amp; escape \\&amp;\n";
+        let items = outline(source, &OutlineOptions::default()).unwrap();
+        let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Escaped &amp; and literal & and &#65;",
+                "Numeric A A",
+                "Slash \\ & escape &amp;",
+            ],
+            "{items:?}"
+        );
+    }
+
+    #[test]
+    fn bare_cr_frontmatter_uses_mordant_lf_line_model() {
+        // Bare CR is not a frontmatter line ending for Mordant's meta opener,
+        // and published Mordant parses the CR-only fixture as one paragraph
+        // rather than an LF-delimited heading.
+        let bare = "---\rtitle: Draft\r---\r\r# Body\r";
+        let items = outline(bare, &OutlineOptions::default()).unwrap();
+        assert!(
+            items.is_empty(),
+            "bare CR should not synthesize metadata: {items:?}"
+        );
+
+        // CRLF-delimited closed frontmatter is still consumed; mixed fixtures
+        // where a heading is on an LF line preserve that heading.
+        let crlf = "---\r\ntitle: Draft\r\n---\r\n\r\n# Body\r\n";
+        let items = outline(crlf, &OutlineOptions::default()).unwrap();
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].title, "Body");
+        assert_eq!(&crlf[items[0].range.clone().unwrap()], "# Body");
+
+        let mixed = "---\r\ntitle: Draft\r---\r\n\r\n# Body\r\n";
+        let items = outline(mixed, &OutlineOptions::default()).unwrap();
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].title, "Body");
+    }
+
+    #[test]
+    fn outline_handles_many_headings_with_a_shared_line_index() {
+        let mut source = String::new();
+        for index in 0..1000 {
+            source.push_str(&format!("# Heading {index}\n\nParagraph {index}.\n\n"));
+        }
+        let items = outline(&source, &OutlineOptions::default()).unwrap();
+        assert_eq!(items.len(), 1000);
+        assert_eq!(items[0].title, "Heading 0");
+        assert_eq!(items[999].title, "Heading 999");
+        for (index, item) in items.iter().enumerate() {
+            let expected = format!("# Heading {index}");
+            let range = item.range.clone().expect("heading range");
+            assert_eq!(&source[range], expected);
+        }
+    }
 }
 
 #[cfg(feature = "lint")]
@@ -351,6 +410,162 @@ mod chunker {
         assert_eq!(invalid_closed.len(), 1, "{invalid_closed:?}");
         assert_eq!(invalid_closed[0].text, "paragraph");
         assert_eq!(invalid_closed[0].header, None);
+    }
+
+    #[test]
+    fn raw_chunk_content_reparses_for_default_and_core_only_features() {
+        let fixtures: &[(&str, &[(&str, ChunkKind)])] = &[
+            (
+                "Intro\n\n    alpha\n    beta\n\nAfter\n",
+                &[
+                    ("Intro", ChunkKind::Paragraph),
+                    ("    alpha\n    beta", ChunkKind::CodeBlock),
+                    ("After", ChunkKind::Paragraph),
+                ],
+            ),
+            (
+                "```rust\nfn x() {}\n```\n",
+                &[("```rust\nfn x() {}\n```", ChunkKind::CodeBlock)],
+            ),
+            (
+                "[id]: https://example.com\nvisible\n",
+                &[("visible", ChunkKind::Paragraph)],
+            ),
+            (
+                "Intro\n\n[id]: https://example.com\n\nvisible\n",
+                &[
+                    ("Intro", ChunkKind::Paragraph),
+                    ("visible", ChunkKind::Paragraph),
+                ],
+            ),
+            (
+                "# Top\n\n- outer\n  - inner\n\n> quoted\n> > nested\n\nParagraph\n",
+                &[
+                    ("- outer\n  - inner", ChunkKind::List),
+                    ("> quoted\n> > nested", ChunkKind::Blockquote),
+                    ("Paragraph", ChunkKind::Paragraph),
+                ],
+            ),
+            (
+                "- item\n\n  ```rust\n  fn x() {}\n  ```\n",
+                &[("- item\n\n  ```rust\n  fn x() {}\n  ```", ChunkKind::List)],
+            ),
+            (
+                "# ATX\n\nBody\n\nSetext\n------\n\nAfter\n",
+                &[
+                    ("Body", ChunkKind::Paragraph),
+                    ("After", ChunkKind::Paragraph),
+                ],
+            ),
+        ];
+        let feature_sets = [MarkdownFeatures::default(), MarkdownFeatures::core_only()];
+        for features in feature_sets {
+            let options = ChunkerOptions::default().with_features(features.clone());
+            for (source, expected) in fixtures {
+                let chunks = chunk(source, &options).expect("chunk succeeds");
+                let actual: Vec<(&str, ChunkKind)> = chunks
+                    .iter()
+                    .map(|chunk| (chunk.text.as_str(), chunk.kind))
+                    .collect();
+                assert_eq!(actual, *expected, "source {source:?} features {features:?}");
+                for markdown_chunk in &chunks {
+                    assert_eq!(&source[markdown_chunk.range.clone()], markdown_chunk.text);
+                    assert!(source.is_char_boundary(markdown_chunk.range.start));
+                    assert!(source.is_char_boundary(markdown_chunk.range.end));
+                    let reparsed =
+                        chunk(&markdown_chunk.text, &options).expect("chunk reparse succeeds");
+                    assert_eq!(
+                        reparsed.len(),
+                        1,
+                        "reparse of {:?} yielded {reparsed:?}",
+                        markdown_chunk.text
+                    );
+                    assert_eq!(
+                        reparsed[0].kind, markdown_chunk.kind,
+                        "{:?}",
+                        markdown_chunk.text
+                    );
+                    assert_eq!(
+                        reparsed[0].text, markdown_chunk.text,
+                        "{:?}",
+                        markdown_chunk.text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chunk_ranges_handle_nested_blocks_headers_crlf_and_definitions() {
+        let source = "# Intro\r\n\r\n- outer\r\n  - inner\r\n\r\n> quoted\r\n\r\n[ref]: https://example.com\r\n\r\n    café\r\n    más\r\n\r\nAfter\r\n";
+        let options = ChunkerOptions::default();
+        let chunks = chunk(source, &options).unwrap();
+        let actual: Vec<(&str, ChunkKind, Option<&str>)> = chunks
+            .iter()
+            .map(|chunk| (chunk.text.as_str(), chunk.kind, chunk.header.as_deref()))
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                ("- outer\r\n  - inner", ChunkKind::List, Some("# Intro")),
+                ("> quoted", ChunkKind::Blockquote, Some("# Intro")),
+                ("    café\r\n    más", ChunkKind::CodeBlock, Some("# Intro")),
+                ("After", ChunkKind::Paragraph, Some("# Intro")),
+            ],
+            "{chunks:?}"
+        );
+        for markdown_chunk in &chunks {
+            assert_eq!(&source[markdown_chunk.range.clone()], markdown_chunk.text);
+            assert!(!markdown_chunk.text.contains("[ref]"));
+            let reparsed = chunk(&markdown_chunk.text, &options).unwrap();
+            assert_eq!(reparsed.len(), 1, "{reparsed:?}");
+            assert_eq!(reparsed[0].kind, markdown_chunk.kind);
+        }
+
+        // Setext header context preserves the full raw heading source.
+        let setext = "# ATX\n\nBody\n\nSetext\n------\n\nAfter\n";
+        let chunks = chunk(setext, &ChunkerOptions::default()).unwrap();
+        assert_eq!(chunks[0].header.as_deref(), Some("# ATX"));
+        assert_eq!(chunks[0].context_text, "# ATX\n\nBody");
+        assert_eq!(chunks[1].header.as_deref(), Some("Setext\n------"));
+        assert_eq!(chunks[1].context_text, "Setext\n------\n\nAfter");
+        assert_eq!(&setext[chunks[1].range.clone()], "After");
+    }
+
+    #[test]
+    fn footnote_definitions_are_skipped_from_chunks() {
+        let source = "text[^a]\n\n[^a]: footnote body\n";
+        let chunks = chunk(source, &ChunkerOptions::default()).unwrap();
+        assert_eq!(chunks.len(), 1, "{chunks:?}");
+        assert_eq!(chunks[0].kind, ChunkKind::Paragraph);
+        assert_eq!(chunks[0].text, "text[^a]");
+        assert!(!chunks[0].text.contains("footnote body"));
+        assert_eq!(&source[chunks[0].range.clone()], chunks[0].text);
+    }
+
+    #[test]
+    fn bare_cr_and_mixed_frontmatter_do_not_hide_chunk_content() {
+        let bare = "---\rtitle: Draft\r---\r\r# Body\r";
+        let chunks = chunk(bare, &ChunkerOptions::default()).unwrap();
+        assert_eq!(chunks.len(), 1, "{chunks:?}");
+        assert_eq!(chunks[0].kind, ChunkKind::Paragraph);
+        assert_eq!(chunks[0].header, None);
+        assert!(chunks[0].text.contains("title: Draft"), "{chunks:?}");
+        assert!(chunks[0].text.contains("Body"), "{chunks:?}");
+        assert_eq!(&bare[chunks[0].range.clone()], chunks[0].text);
+
+        let mixed = "---\r\ntitle: Draft\r---\r\n\r\n# Body\r\n\r\nparagraph\r\n";
+        let chunks = chunk(mixed, &ChunkerOptions::default()).unwrap();
+        assert!(
+            chunks
+                .iter()
+                .any(|chunk| chunk.text.contains("title: Draft")),
+            "mixed fixture must not hide metadata as frontmatter: {chunks:?}"
+        );
+        assert!(
+            chunks.iter().any(|chunk| chunk.text == "paragraph"),
+            "{chunks:?}"
+        );
     }
 
     #[test]

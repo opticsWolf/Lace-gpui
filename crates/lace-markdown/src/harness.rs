@@ -72,6 +72,7 @@ pub mod outline {
 
     use super::{HarnessError, HarnessErrorKind};
     use crate::config::{self, MarkdownFeatures};
+    use crate::decode::decode_text;
     use crate::source::LineIndex;
 
     /// A heading extracted from a Markdown document.
@@ -139,7 +140,8 @@ pub mod outline {
             let mut reader = BasicReader::new(source);
             let (arena, document_ref) = parser.parse(&mut reader);
             let mut items = Vec::new();
-            collect_headings(&arena, document_ref, source, &mut items);
+            let lines = LineIndex::new(source);
+            collect_headings(&arena, document_ref, source, &lines, &mut items);
             items
         }));
         match result {
@@ -155,6 +157,7 @@ pub mod outline {
         arena: &Arena,
         node_ref: NodeRef,
         source: &str,
+        lines: &LineIndex,
         out: &mut Vec<OutlineItem>,
     ) {
         if let KindData::Heading(heading) = arena[node_ref].kind_data() {
@@ -163,13 +166,13 @@ pub mod outline {
             out.push(OutlineItem {
                 level: heading.level(),
                 title: title.trim().to_string(),
-                range: heading_range(arena, node_ref, source),
+                range: heading_range(arena, node_ref, source, lines),
             });
             return;
         }
         let mut child = arena[node_ref].first_child();
         while let Some(child_ref) = child {
-            collect_headings(arena, child_ref, source, out);
+            collect_headings(arena, child_ref, source, lines, out);
             child = arena[child_ref].next_sibling();
         }
     }
@@ -178,7 +181,7 @@ pub mod outline {
         for child_ref in arena[node_ref].children(arena) {
             match arena[child_ref].kind_data() {
                 KindData::Text(text) => {
-                    out.push_str(&decode_inline_text(text.str(source)));
+                    out.push_str(&decode_text(text.str(source)));
                     if text.has_qualifiers(TextQualifier::SOFT_LINE_BREAK)
                         || text.has_qualifiers(TextQualifier::HARD_LINE_BREAK)
                     {
@@ -197,21 +200,12 @@ pub mod outline {
         }
     }
 
-    /// Decode backslash escapes and HTML character references in a raw text
-    /// node into the visible text Mordant would render, using Mordant's own
-    /// entity tables (the `html-entities` feature is enabled for `outline`).
-    fn decode_inline_text(raw: &str) -> String {
-        if !raw.contains(['\\', '&']) {
-            return raw.to_string();
-        }
-        let unescaped = mordant::util::unescape_puncts(raw.as_bytes().to_vec(), false);
-        let numeric = mordant::util::resolve_numeric_references(unescaped);
-        let resolved = mordant::util::resolve_entity_references(numeric);
-        String::from_utf8_lossy(&resolved).into_owned()
-    }
-
-    fn heading_range(arena: &Arena, node_ref: NodeRef, source: &str) -> Option<Range<usize>> {
-        let lines = LineIndex::new(source);
+    fn heading_range(
+        arena: &Arena,
+        node_ref: NodeRef,
+        source: &str,
+        lines: &LineIndex,
+    ) -> Option<Range<usize>> {
         let segments = match arena[node_ref].type_data() {
             TypeData::Block(block) => block.source(),
             _ => &[],
@@ -472,11 +466,12 @@ pub mod chunker {
     use std::ops::Range;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    use mordant::ast::{Arena, KindData, NodeRef};
-    use mordant::text::BasicReader;
+    use mordant::ast::{Arena, CodeBlockKind, HeadingKind, KindData, NodeRef, TypeData};
+    use mordant::text::{BasicReader, Lines};
 
     use super::{HarnessError, HarnessErrorKind};
     use crate::config::{self, MarkdownFeatures};
+    use crate::source::LineIndex;
 
     /// Lace-owned block kind for a chunk.
     #[non_exhaustive]
@@ -577,34 +572,378 @@ pub mod chunker {
     }
 
     fn raw_chunks(source: &str, arena: &Arena, document_ref: NodeRef) -> Vec<RawChunk> {
-        let mut starts: Vec<(ChunkKind, usize)> = Vec::new();
-        let mut child = arena[document_ref].first_child();
-        while let Some(child_ref) = child {
-            if let Some(start) = arena[child_ref].pos() {
-                starts.push((classify_node(arena, child_ref), start));
+        let lines = LineIndex::new(source);
+        let mut chunks = Vec::new();
+        for child_ref in arena[document_ref].children(arena) {
+            let kind = classify_node(arena, child_ref);
+            // Definition blocks (link reference definitions and extension
+            // nodes such as footnote definitions), thematic breaks and raw
+            // HTML blocks are non-content: skipping them entirely also keeps
+            // their source lines out of adjacent chunks.
+            if kind == ChunkKind::Other {
+                continue;
             }
-            child = arena[child_ref].next_sibling();
-        }
-        starts.retain(|&(_, start)| start <= source.len() && source.is_char_boundary(start));
-        starts.sort_by_key(|&(_, start)| start);
-
-        let mut chunks = Vec::with_capacity(starts.len());
-        for (index, (kind, start)) in starts.iter().copied().enumerate() {
-            let end = starts
-                .get(index + 1)
-                .map(|&(_, next_start)| next_start)
-                .unwrap_or(source.len());
-            let raw = source
-                .get(start..end.max(start).min(source.len()))
-                .unwrap_or("")
-                .trim_end();
+            let Some(range) = block_chunk_range(arena, child_ref, kind, source, &lines) else {
+                continue;
+            };
+            let Some(slice) = source.get(range.clone()) else {
+                continue;
+            };
+            let trimmed = slice.trim_end();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let start = range.start;
+            let end = start + trimmed.len();
             chunks.push(RawChunk {
                 kind,
-                text: raw.to_string(),
-                range: start..start + raw.len(),
+                text: trimmed.to_string(),
+                range: start..end,
             });
         }
         chunks
+    }
+
+    fn block_chunk_range(
+        arena: &Arena,
+        node_ref: NodeRef,
+        kind: ChunkKind,
+        source: &str,
+        lines: &LineIndex,
+    ) -> Option<Range<usize>> {
+        let raw_start = chunk_start_raw(arena, node_ref)?.min(source.len());
+        let start = lines.line_start(raw_start).min(source.len());
+        let end = match kind {
+            ChunkKind::Heading => heading_end(arena, node_ref, source, lines),
+            ChunkKind::Paragraph => paragraph_end(arena, node_ref, source, lines),
+            ChunkKind::CodeBlock => code_block_end(arena, node_ref, source, lines),
+            ChunkKind::List | ChunkKind::Blockquote => {
+                container_end(arena, node_ref, source, lines)
+            }
+            ChunkKind::Table => table_end(arena, node_ref, source, lines),
+            _ => Some(lines.line_content_end(raw_start)),
+        }
+        .unwrap_or_else(|| lines.line_content_end(raw_start))
+        .clamp(start, source.len());
+        if source.is_char_boundary(start) && source.is_char_boundary(end) {
+            Some(start..end)
+        } else {
+            None
+        }
+    }
+
+    /// First source byte belonging to a block's visible content. A paragraph
+    /// node position can survive link-reference definition extraction at the
+    /// definition line, so paragraphs use their first remaining source
+    /// segment instead.
+    fn chunk_start_raw(arena: &Arena, node_ref: NodeRef) -> Option<usize> {
+        let node = &arena[node_ref];
+        if matches!(node.kind_data(), KindData::Paragraph(_))
+            && let TypeData::Block(block) = node.type_data()
+            && let Some(first) = block.source().first()
+        {
+            return Some(first.start());
+        }
+        node.pos()
+            .or_else(|| match node.type_data() {
+                TypeData::Block(block) => block.source().first().map(|segment| segment.start()),
+                _ => None,
+            })
+            .or_else(|| {
+                node.children(arena)
+                    .find_map(|child| chunk_start_raw(arena, child))
+            })
+    }
+
+    fn paragraph_end(
+        arena: &Arena,
+        node_ref: NodeRef,
+        source: &str,
+        lines: &LineIndex,
+    ) -> Option<usize> {
+        let source_len = source.len();
+        let node = &arena[node_ref];
+        let mut probe = node.pos();
+        if let TypeData::Block(block) = node.type_data()
+            && let Some(last) = block.source().last()
+        {
+            let stop = last.stop().min(source_len);
+            let last_probe = if stop > last.start().min(source_len) {
+                stop.saturating_sub(1)
+            } else {
+                stop
+            };
+            probe = Some(probe.map_or(last_probe, |pos| pos.max(last_probe)));
+        }
+        if probe.is_none() {
+            probe = subtree_max_probe(arena, node_ref);
+        }
+        Some(
+            probe
+                .map(|pos| lines.line_content_end(pos.min(source_len)))
+                .unwrap_or(source_len),
+        )
+    }
+
+    fn heading_end(
+        arena: &Arena,
+        node_ref: NodeRef,
+        source: &str,
+        lines: &LineIndex,
+    ) -> Option<usize> {
+        let node = &arena[node_ref];
+        let KindData::Heading(heading) = node.kind_data() else {
+            return None;
+        };
+        let source_len = source.len();
+        let raw_start = node
+            .pos()
+            .or_else(|| match node.type_data() {
+                TypeData::Block(block) => block.source().first().map(|segment| segment.start()),
+                _ => None,
+            })
+            .unwrap_or(0)
+            .min(source_len);
+        match heading.heading_kind() {
+            HeadingKind::Setext => {
+                let last_content_line = match node.type_data() {
+                    TypeData::Block(block) => block
+                        .source()
+                        .last()
+                        .map(|segment| lines.line_at(segment.start().min(source_len)).index),
+                    _ => None,
+                }
+                .unwrap_or_else(|| lines.line_at(raw_start).index);
+                Some(
+                    lines
+                        .lines
+                        .get(last_content_line + 1)
+                        .map(|underline| underline.content_end)
+                        .unwrap_or_else(|| lines.line_content_end(raw_start)),
+                )
+            }
+            _ => Some(lines.line_content_end(raw_start)),
+        }
+    }
+
+    fn code_block_end(
+        arena: &Arena,
+        node_ref: NodeRef,
+        source: &str,
+        lines: &LineIndex,
+    ) -> Option<usize> {
+        let source_len = source.len();
+        let node = &arena[node_ref];
+        let KindData::CodeBlock(code) = node.kind_data() else {
+            return None;
+        };
+        let raw_start = node
+            .pos()
+            .or_else(|| match node.type_data() {
+                TypeData::Block(block) => block.source().first().map(|segment| segment.start()),
+                _ => None,
+            })
+            .unwrap_or(0)
+            .min(source_len);
+        let start = lines.line_start(raw_start);
+        match code.code_block_kind() {
+            CodeBlockKind::Indented => {
+                let probe = match code.value() {
+                    Lines::Segments(segments) => segments.last().map(|segment| {
+                        let stop = segment.stop().min(source_len);
+                        if stop > segment.start().min(source_len) {
+                            stop.saturating_sub(1)
+                        } else {
+                            stop
+                        }
+                    }),
+                    Lines::String(text) => {
+                        Some((start + text.len()).min(source_len).saturating_sub(1))
+                    }
+                    _ => None,
+                };
+                Some(
+                    probe
+                        .map(|pos| lines.line_content_end(pos.max(start).min(source_len)))
+                        .unwrap_or_else(|| lines.line_content_end(raw_start)),
+                )
+            }
+            _ => fenced_code_block_end(code, source, lines, raw_start, start),
+        }
+    }
+
+    fn fenced_code_block_end(
+        code: &mordant::ast::CodeBlock,
+        source: &str,
+        lines: &LineIndex,
+        raw_start: usize,
+        start: usize,
+    ) -> Option<usize> {
+        let source_len = source.len();
+        let opening = lines.line_at(raw_start.min(source_len));
+        let fence_char = source
+            .get(raw_start..)
+            .and_then(|rest| rest.bytes().next())
+            .filter(|byte| matches!(byte, b'`' | b'~'));
+        let Some(fence_char) = fence_char else {
+            return Some(lines.line_content_end(raw_start));
+        };
+        let run_len = source[raw_start..]
+            .bytes()
+            .take_while(|&byte| byte == fence_char)
+            .count();
+        let last_value_line = match code.value() {
+            Lines::Segments(segments) => segments
+                .last()
+                .map(|segment| lines.line_at(segment.start().min(source_len)).index)
+                .filter(|&index| index > opening.index),
+            _ => None,
+        };
+        let candidate_ix = last_value_line
+            .map(|index| index + 1)
+            .unwrap_or(opening.index + 1);
+        if let Some(close_line) = lines.lines.get(candidate_ix).copied()
+            && close_line.start < source_len
+            && line_is_closing_fence(
+                source
+                    .get(close_line.start..close_line.content_end)
+                    .unwrap_or(""),
+                fence_char,
+                run_len,
+            )
+        {
+            return Some(close_line.content_end);
+        }
+        let end = last_value_line
+            .and_then(|index| lines.lines.get(index))
+            .map(|line| line.content_end)
+            .unwrap_or(opening.content_end);
+        Some(end.max(start).min(source_len))
+    }
+
+    fn line_is_closing_fence(line: &str, fence_char: u8, run_len: usize) -> bool {
+        let mut rest = line;
+        loop {
+            let trimmed = rest.trim_start_matches([' ', '\t']);
+            if let Some(after_quote) = trimmed.strip_prefix('>') {
+                rest = after_quote.strip_prefix(' ').unwrap_or(after_quote);
+            } else {
+                rest = trimmed;
+                break;
+            }
+        }
+        let bytes = rest.as_bytes();
+        if bytes.first() != Some(&fence_char) {
+            return false;
+        }
+        let run = bytes.iter().take_while(|&&byte| byte == fence_char).count();
+        if run < run_len {
+            return false;
+        }
+        bytes[run..]
+            .iter()
+            .all(|&byte| matches!(byte, b' ' | b'\t' | b'\r'))
+    }
+
+    fn container_end(
+        arena: &Arena,
+        node_ref: NodeRef,
+        source: &str,
+        lines: &LineIndex,
+    ) -> Option<usize> {
+        let source_len = source.len();
+        let node = &arena[node_ref];
+        let mut end = node
+            .pos()
+            .map(|pos| lines.line_content_end(pos.min(source_len)));
+        for child in node.children(arena) {
+            if let Some(child_end) = node_content_end(arena, child, source, lines) {
+                end = Some(end.map_or(child_end, |current| current.max(child_end)));
+            }
+        }
+        end
+    }
+
+    fn node_content_end(
+        arena: &Arena,
+        node_ref: NodeRef,
+        source: &str,
+        lines: &LineIndex,
+    ) -> Option<usize> {
+        let source_len = source.len();
+        let node = &arena[node_ref];
+        match node.kind_data() {
+            KindData::Paragraph(_) => paragraph_end(arena, node_ref, source, lines),
+            KindData::Heading(_) => heading_end(arena, node_ref, source, lines),
+            KindData::CodeBlock(_) => code_block_end(arena, node_ref, source, lines),
+            KindData::List(_) | KindData::Blockquote(_) | KindData::ListItem(_) => {
+                container_end(arena, node_ref, source, lines)
+            }
+            KindData::Table(_) => table_end(arena, node_ref, source, lines),
+            KindData::TableHeader(_)
+            | KindData::TableBody(_)
+            | KindData::TableRow(_)
+            | KindData::TableCell(_) => subtree_max_probe(arena, node_ref)
+                .map(|pos| lines.line_content_end(pos.min(source_len))),
+            _ => node
+                .pos()
+                .or_else(|| subtree_max_probe(arena, node_ref))
+                .map(|pos| lines.line_content_end(pos.min(source_len))),
+        }
+    }
+
+    fn table_end(
+        arena: &Arena,
+        node_ref: NodeRef,
+        source: &str,
+        lines: &LineIndex,
+    ) -> Option<usize> {
+        let source_len = source.len();
+        let node = &arena[node_ref];
+        let start_raw = node
+            .pos()
+            .or_else(|| subtree_max_probe(arena, node_ref))
+            .unwrap_or(0)
+            .min(source_len);
+        let max_probe = subtree_max_probe(arena, node_ref)
+            .unwrap_or(start_raw)
+            .min(source_len);
+        let header_index = lines.line_at(start_raw).index;
+        let last_index = lines.line_at(max_probe).index;
+        // A GFM table with only a header row still has its delimiter row in
+        // the source immediately after the header line.
+        let end_index = if last_index <= header_index {
+            header_index + 1
+        } else {
+            last_index
+        };
+        lines
+            .lines
+            .get(end_index)
+            .map(|line| line.content_end)
+            .or_else(|| Some(lines.line_content_end(max_probe)))
+    }
+
+    fn subtree_max_probe(arena: &Arena, node_ref: NodeRef) -> Option<usize> {
+        let node = &arena[node_ref];
+        let mut max = node.pos();
+        if let TypeData::Block(block) = node.type_data() {
+            for segment in block.source() {
+                let stop = segment.stop();
+                let probe = if stop > segment.start() {
+                    stop.saturating_sub(1)
+                } else {
+                    stop
+                };
+                max = Some(max.map_or(probe, |current| current.max(probe)));
+            }
+        }
+        for child in node.children(arena) {
+            if let Some(pos) = subtree_max_probe(arena, child) {
+                max = Some(max.map_or(pos, |current| current.max(pos)));
+            }
+        }
+        max
     }
 
     /// Split `source` into top-level bounded content chunks with heading

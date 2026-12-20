@@ -28,12 +28,17 @@
 //! constructible from outside `gpui-component`.
 
 pub mod config;
+#[cfg(any(feature = "outline", feature = "html-export"))]
+mod decode;
 pub mod policy;
+#[cfg(any(feature = "outline", feature = "chunker"))]
 mod source;
 pub mod theme;
 
 #[cfg(feature = "html-export")]
 pub mod export;
+#[cfg(feature = "html-export")]
+mod math_render;
 
 #[cfg(any(feature = "outline", feature = "lint", feature = "chunker"))]
 pub mod harness;
@@ -59,7 +64,8 @@ pub use theme::zed::{
 
 #[cfg(feature = "html-export")]
 pub use export::{
-    ExportError, ExportErrorKind, HtmlExportOptions, LineBreakStrategy, RawHtmlPolicy, render_html,
+    ExportError, ExportErrorKind, HtmlExportOptions, LineBreakStrategy,
+    MAX_REGISTERED_EXPORT_THEMES, RawHtmlPolicy, render_html,
 };
 #[cfg(feature = "chunker")]
 pub use harness::{ChunkKind, ChunkerOptions, MarkdownChunk, chunk};

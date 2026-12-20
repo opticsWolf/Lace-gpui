@@ -580,6 +580,115 @@ fn closed_frontmatter_behaviour_matches_native_eligibility() {
 }
 
 #[test]
+fn bare_cr_frontmatter_is_not_consumed_or_hidden() {
+    let bare = "---\rtitle: Draft\r---\r\r# Body\r";
+    let html = render_default(bare);
+    assert!(!html.contains("YAML metadata"), "{html}");
+    assert!(html.contains("title: Draft"), "{html}");
+    assert!(html.contains("Body"), "{html}");
+
+    // Mixed CR/CRLF where the closing delimiter only has a bare CR before it
+    // must not be treated as closed frontmatter and hidden.
+    let no_body = "---\ntitle: Draft\r---\n";
+    let html = render_default(no_body);
+    assert!(!html.contains("YAML metadata"), "{html}");
+    assert!(html.contains("title: Draft"), "{html}");
+
+    let mixed = "---\r\ntitle: Draft\r---\r\n\r\n# Body\r\n";
+    let html = render_default(mixed);
+    assert!(!html.contains("YAML metadata"), "{html}");
+    assert!(html.contains("title: Draft"), "{html}");
+    assert!(html.contains("<h1>Body</h1>"), "{html}");
+
+    // LF/CRLF closed frontmatter still consumes metadata and renders body.
+    let closed = "---\r\ntitle: Draft\r\n---\r\n\r\n# Body\r\n";
+    let html = render_default(closed);
+    assert!(!html.contains("title: Draft"), "{html}");
+    assert!(html.contains("<h1>Body</h1>"), "{html}");
+}
+
+#[test]
+fn destinations_use_single_pass_decoding_for_policy_and_output() {
+    let source = "[escaped](https://example.com/?q=\\&amp;x=1) [entity](https://example.com/?a=1&amp;b=2) [numeric](https://example.com/?c=&#49;)\n";
+    let html = render_default(source);
+    // `\&amp;` decodes once to the literal text `&amp;`, not to `&`; the
+    // canonical decoded destination is then URL-escaped and HTML-escaped once
+    // (`;` is percent-encoded by Mordant's URL escaper).
+    assert!(
+        html.contains(r#"href="https://example.com/?q=&amp;amp%3Bx=1""#),
+        "{html}"
+    );
+    assert!(
+        !html.contains(r#"href="https://example.com/?q=&amp;x=1""#),
+        "escaped ampersand must not be double-decoded: {html}"
+    );
+    assert!(
+        html.contains(r#"href="https://example.com/?a=1&amp;b=2""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"href="https://example.com/?c=1""#),
+        "{html}"
+    );
+    // A destination that only looks safe after double-decoding stays blocked
+    // or resolves consistently with the same single-pass decoder.
+    let obfuscated = render_default("[bad](javascript&#x3a;alert(1))\n");
+    assert!(!obfuscated.contains("href=\"javascript"), "{obfuscated}");
+}
+
+#[test]
+fn disabling_fragments_filters_markdown_links_but_exempts_generated_footnotes() {
+    let source = "[section](#section) and a note[^1]\n\n[^1]: Footnote text.\n";
+    let policy = MediaPolicy::default().allow_fragments(false);
+    let html = render_html(
+        source,
+        &palette_a(),
+        &HtmlExportOptions::default().with_media_policy(policy),
+    )
+    .unwrap();
+    assert!(!html.contains(r##"href="#section""##), "{html}");
+    assert!(html.contains("section"), "{html}");
+    assert!(html.contains("footnote-ref"), "{html}");
+    assert!(html.contains(r##"href="#fn:1""##), "{html}");
+    assert!(html.contains(r##"href="#fnref:1""##), "{html}");
+    assert!(html.contains("Footnote text"), "{html}");
+}
+
+#[test]
+fn export_math_renders_through_lace_bounded_renderer() {
+    let source = "Inline $x^2$ math.\n\n$$\nE = mc^2\n$$\n\n```math\n\\frac{1}{2}\n```\n";
+    let html = render_default(source);
+    assert!(html.contains("katex"), "{html}");
+    assert!(html.contains("katex-display"), "{html}");
+    assert!(
+        html.matches("katex-display").count() >= 2,
+        "display math and math fence should both be display output:\n{html}"
+    );
+    assert!(!html.contains("language-math"), "{html}");
+
+    // HTML-like math input is safely escaped rather than emitted raw.
+    let unsafe_math = render_default("$<script>alert(1)</script>$\n");
+    assert!(!unsafe_math.contains("<script>"), "{unsafe_math}");
+    assert!(unsafe_math.contains("&lt;script&gt;"), "{unsafe_math}");
+
+    // Invalid LaTeX produces an escaped error span, not a panic or raw HTML.
+    let invalid = render_default("$\\unknowncommand{x}$\n");
+    assert!(!invalid.contains("<script>"), "{invalid}");
+    assert!(invalid.contains("katex-error"), "{invalid}");
+    assert!(!invalid.contains("<span class=\"katex\">"), "{invalid}");
+
+    // Re-enabling math disabled behavior still keeps fences as code.
+    let disabled = render_html(
+        source,
+        &palette_a(),
+        &HtmlExportOptions::default().with_features(MarkdownFeatures::default().with_math(false)),
+    )
+    .unwrap();
+    assert!(!disabled.contains("katex"), "{disabled}");
+    assert!(disabled.contains("language-math"), "{disabled}");
+}
+
+#[test]
 fn public_render_signature_is_lace_owned() {
     let render: fn(
         &str,

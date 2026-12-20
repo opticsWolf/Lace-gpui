@@ -31,6 +31,7 @@ html-export = [
     "syntect",
     "dep:mordant",
     "dep:mermaid-rs-renderer",
+    "dep:katex",
     "mordant/std",
     "mordant/html-entities",
     "mordant/meta",
@@ -55,8 +56,10 @@ lint = ["outline", "mordant/linter"]
 # Optional chunker wrapper. Top-level chunk classification is driven from
 # Lace's configured parser AST so `MarkdownFeatures` semantics (including GFM
 # table on/off and closed-frontmatter eligibility) match export/outline rather
-# than published `MarkdownChunker`'s unconditional table parser.
-chunker = ["outline", "mordant/chunker"]
+# than published `MarkdownChunker`'s unconditional table parser. It does not
+# enable `mordant/chunker`, so a chunker-only build does not pull Mordant's
+# unused Mermaid/Syntect/diagram stack.
+chunker = ["outline"]
 # Unified headless harness: outline + lint + chunker.
 harness = ["outline", "lint", "chunker"]
 
@@ -75,6 +78,10 @@ mordant = { version = "0.12", optional = true, default-features = false }
 # same 0.3 line as Mordant so the derived theme types unify to one crate
 # instance.
 mermaid-rs-renderer = { version = "0.3", optional = true, default-features = false }
+# Direct KaTeX rendering for export math with Lace-owned bounded scheduling;
+# same version already pulled by Mordant's `math` engine (`default-features =
+# false` adds no new transitive crates).
+katex = { package = "katex-rs", version = "0.4.1", optional = true, default-features = false }
 
 [lints.cargo]
 unused_dependencies = "allow"
