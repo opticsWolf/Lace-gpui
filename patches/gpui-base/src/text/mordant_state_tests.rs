@@ -55,17 +55,124 @@ fn append(content: &mut ParsedContent, chunk: &str, revision: usize) -> ParsedUp
 fn assert_matches_full(content: &ParsedContent, source: &str) {
     let full = parse_full(source);
     assert_eq!(content.document.source.as_ref(), source);
-    assert_eq!(content.document.blocks, full.document.blocks, "source {source:?}");
-    assert_eq!(content.document.footnotes, full.document.footnotes);
     assert_eq!(
-        content.document.link_definitions,
-        full.document.link_definitions
+        content.document.blocks, full.document.blocks,
+        "source {source:?}"
     );
     assert_eq!(
-        content.document.frontmatter_open,
-        full.document.frontmatter_open
+        content.document.footnotes, full.document.footnotes,
+        "footnotes {source:?}"
     );
-    assert_eq!(content.document.whole_parse, full.document.whole_parse);
+    assert_eq!(
+        content.document.link_definitions, full.document.link_definitions,
+        "link definitions {source:?}"
+    );
+    assert_eq!(
+        content.document.frontmatter_open, full.document.frontmatter_open,
+        "frontmatter_open {source:?}"
+    );
+    assert_eq!(
+        content.document.frontmatter_block, full.document.frontmatter_block,
+        "frontmatter_block {source:?}"
+    );
+    assert_eq!(
+        content.document.whole_parse, full.document.whole_parse,
+        "whole_parse {source:?}"
+    );
+}
+
+fn assert_streamed_source_matches_full(source: &str, chunk_size: usize) {
+    let chars: Vec<(usize, usize)> = source
+        .char_indices()
+        .map(|(ix, ch)| (ix, ix + ch.len_utf8()))
+        .collect();
+    let mut current = String::new();
+    let mut content = parse_full("");
+    let mut revision = 1;
+    for chunk_chars in chars.chunks(chunk_size) {
+        let start = chunk_chars[0].0;
+        let end = chunk_chars[chunk_chars.len() - 1].1;
+        let chunk = &source[start..end];
+        current.push_str(chunk);
+        revision += 1;
+        append(&mut content, chunk, revision);
+        assert_matches_full(&content, &current);
+    }
+    assert_eq!(current, source);
+}
+
+#[test]
+fn streamed_thematic_break_never_becomes_frontmatter_at_any_split() {
+    let source = "Intro\n\n---\nkey: value\n---\n";
+
+    // Every single split boundary, committed as one append.
+    for split in 0..=source.len() {
+        if !source.is_char_boundary(split) {
+            continue;
+        }
+        let (prefix, tail) = source.split_at(split);
+        let mut content = parse_full(prefix);
+        append(&mut content, tail, 2);
+        assert_matches_full(&content, source);
+        assert!(
+            content
+                .document
+                .blocks
+                .iter()
+                .all(|block| !matches!(block, BlockNode::Custom { .. })),
+            "split {split} synthesized frontmatter"
+        );
+    }
+
+    // Repeated one-character appends.
+    assert_streamed_source_matches_full(source, 1);
+    // Repeated small multi-character appends.
+    assert_streamed_source_matches_full(source, 3);
+
+    // A follow-up footnote whole parse must not hide an earlier divergence:
+    // intermediate appends are compared above, and the final document still
+    // matches a fresh full parse.
+    let follow_up = "Intro\n\n---\nkey: value\n---\n\n[^n]\n\n[^n]: note\n";
+    let mut content = parse_full("Intro\n\n---");
+    let mut current = "Intro\n\n---".to_string();
+    let mut revision = 1;
+    for chunk in [
+        "\nkey",
+        ": value",
+        "\n---",
+        "\n",
+        "\n[^n]",
+        "\n\n[^n]: note",
+        "\n",
+    ] {
+        current.push_str(chunk);
+        revision += 1;
+        append(&mut content, chunk, revision);
+        assert_matches_full(&content, &current);
+    }
+    assert_eq!(current, follow_up);
+}
+
+#[test]
+fn streamed_leading_break_and_frontmatter_documents_match_full_parse() {
+    for source in [
+        "---\n\nIntro\n\n---\nkey: value\n---\n",
+        "---\ntitle: Hi\n---\n\nIntro\n\n---\nkey: value\n---\n",
+        "---\ntitle: Draft\n\n# Body\n\nparagraph\n",
+        "---\ntitle: Hi\n---\n\nBody\n",
+    ] {
+        assert_streamed_source_matches_full(source, 1);
+        assert_streamed_source_matches_full(source, 2);
+        for split in 0..=source.len() {
+            if !source.is_char_boundary(split) {
+                continue;
+            }
+            let (prefix, tail) = source.split_at(split);
+            let mut content = parse_full(prefix);
+            append(&mut content, tail, 2);
+            assert_matches_full(&content, source);
+        }
+    }
 }
 
 #[test]

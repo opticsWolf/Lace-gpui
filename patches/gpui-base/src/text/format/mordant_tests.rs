@@ -1339,3 +1339,295 @@ fn parser_panic_and_conversion_error_fall_back_to_plain_text() {
     let document = parse_doc(native_panic_input, &MordantOptions::default());
     validate_document(native_panic_input, 0, &document);
 }
+
+fn assert_exact_span(span: Option<Span>, source: &str, snippet: &str) {
+    let span = span.expect("block span");
+    let start = source
+        .find(snippet)
+        .unwrap_or_else(|| panic!("snippet not found: {snippet:?} in {source:?}"));
+    assert_eq!(
+        span.start..span.end,
+        start..start + snippet.len(),
+        "span snippet for {snippet:?} in {source:?}"
+    );
+    assert_eq!(&source[span.start..span.end], snippet);
+}
+
+#[test]
+fn fenced_code_block_ranges_follow_container_and_closing_fence() {
+    let options = MordantOptions::default();
+
+    // A blockquote fence must stop at its closing fence, not include the
+    // following sibling paragraph.
+    let quote = "> ```mermaid\n> flowchart TD\n>```\n\nAfter";
+    let document = parse_doc(quote, &options);
+    validate_document(quote, 0, &document);
+    let mut blocks = Vec::new();
+    collect_code_blocks(&document.blocks, &mut blocks);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].code(), "flowchart TD\n");
+    assert_eq!(blocks[0].lang().as_deref(), Some("mermaid"));
+    assert_eq!(blocks[0].fence_closed(), Some(true));
+    assert_exact_span(blocks[0].span, quote, "> ```mermaid\n> flowchart TD\n>```");
+    assert!(!quote[blocks[0].span.unwrap().start..blocks[0].span.unwrap().end].contains("After"));
+
+    // Nested blockquote with a shorter closing marker prefix.
+    let nested_quote = "> > ```rust\n> > fn main() {}\n> >```\n\nAfter";
+    let document = parse_doc(nested_quote, &options);
+    validate_document(nested_quote, 0, &document);
+    let mut blocks = Vec::new();
+    collect_code_blocks(&document.blocks, &mut blocks);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].fence_closed(), Some(true));
+    assert_exact_span(
+        blocks[0].span,
+        nested_quote,
+        "> > ```rust\n> > fn main() {}\n> >```",
+    );
+
+    // List-indented fence.
+    let list_fence = "- item\n\n  ```rust\n  fn main() {}\n  ```\n\nAfter";
+    let document = parse_doc(list_fence, &options);
+    validate_document(list_fence, 0, &document);
+    let mut blocks = Vec::new();
+    collect_code_blocks(&document.blocks, &mut blocks);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].code(), "fn main() {}\n");
+    assert_eq!(blocks[0].fence_closed(), Some(true));
+    assert_exact_span(
+        blocks[0].span,
+        list_fence,
+        "  ```rust\n  fn main() {}\n  ```",
+    );
+
+    // Blockquote containing a list item containing a fence.
+    let quote_list = "> - item\n>\n>   ```rust\n>   fn main() {}\n>   ```\n>\n> After";
+    let document = parse_doc(quote_list, &options);
+    validate_document(quote_list, 0, &document);
+    let mut blocks = Vec::new();
+    collect_code_blocks(&document.blocks, &mut blocks);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].fence_closed(), Some(true));
+    assert_exact_span(
+        blocks[0].span,
+        quote_list,
+        ">   ```rust\n>   fn main() {}\n>   ```",
+    );
+
+    // Ordered list item with a wider marker.
+    let ordered_list = "1. item\n\n   ```rust\n   fn main() {}\n   ```\n\nAfter";
+    let document = parse_doc(ordered_list, &options);
+    validate_document(ordered_list, 0, &document);
+    let mut blocks = Vec::new();
+    collect_code_blocks(&document.blocks, &mut blocks);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].fence_closed(), Some(true));
+    assert_exact_span(
+        blocks[0].span,
+        ordered_list,
+        "   ```rust\n   fn main() {}\n   ```",
+    );
+
+    // Opening and closing fences may have different indentation widths.
+    let varied_indent = "  ```rust\ncode\n```\n\nAfter";
+    let document = parse_doc(varied_indent, &options);
+    validate_document(varied_indent, 0, &document);
+    let BlockNode::CodeBlock(code_block) = &document.blocks[0] else {
+        panic!("expected code block");
+    };
+    assert_eq!(code_block.fence_closed(), Some(true));
+    assert_exact_span(code_block.span, varied_indent, "  ```rust\ncode\n```");
+
+    let wider_closing = "```rust\ncode\n   ```\n\nAfter";
+    let document = parse_doc(wider_closing, &options);
+    validate_document(wider_closing, 0, &document);
+    let BlockNode::CodeBlock(code_block) = &document.blocks[0] else {
+        panic!("expected code block");
+    };
+    assert_eq!(code_block.fence_closed(), Some(true));
+    assert_exact_span(code_block.span, wider_closing, "```rust\ncode\n   ```");
+
+    // Closing fence run at least as long as the opening run, with tilde fences.
+    let longer_close = "```\ncode\n````\n\nAfter";
+    let document = parse_doc(longer_close, &options);
+    validate_document(longer_close, 0, &document);
+    let BlockNode::CodeBlock(code_block) = &document.blocks[0] else {
+        panic!("expected code block");
+    };
+    assert_eq!(code_block.fence_closed(), Some(true));
+    assert_exact_span(code_block.span, longer_close, "```\ncode\n````");
+
+    // Empty body.
+    let empty_body = "```\n```\n\nAfter";
+    let document = parse_doc(empty_body, &options);
+    validate_document(empty_body, 0, &document);
+    let BlockNode::CodeBlock(code_block) = &document.blocks[0] else {
+        panic!("expected empty code block");
+    };
+    assert_eq!(code_block.code(), "");
+    assert_eq!(code_block.fence_closed(), Some(true));
+    assert_exact_span(code_block.span, empty_body, "```\n```");
+
+    let empty_tilde = "~~~~\n~~~~\n";
+    let document = parse_doc(empty_tilde, &options);
+    validate_document(empty_tilde, 0, &document);
+    let BlockNode::CodeBlock(code_block) = &document.blocks[0] else {
+        panic!("expected empty tilde code block");
+    };
+    assert_eq!(code_block.fence_closed(), Some(true));
+    assert_exact_span(code_block.span, empty_tilde, "~~~~\n~~~~");
+
+    // CRLF fences.
+    let crlf = "```rust\r\nlet x = 1;\r\n```\r\n\r\nAfter";
+    let document = parse_doc(crlf, &options);
+    validate_document(crlf, 0, &document);
+    let BlockNode::CodeBlock(code_block) = &document.blocks[0] else {
+        panic!("expected CRLF code block");
+    };
+    assert_eq!(code_block.fence_closed(), Some(true));
+    assert_exact_span(code_block.span, crlf, "```rust\r\nlet x = 1;\r\n```");
+
+    // A closing fence terminated by a bare CR is still a closed fence, and
+    // the range stops at the closing fence's content end.
+    let bare_cr_close = "```\ncode\n```\r";
+    let document = parse_doc(bare_cr_close, &options);
+    validate_document(bare_cr_close, 0, &document);
+    let BlockNode::CodeBlock(code_block) = &document.blocks[0] else {
+        panic!("expected bare-CR-terminated code block");
+    };
+    assert_eq!(code_block.fence_closed(), Some(true));
+    assert_exact_span(code_block.span, bare_cr_close, "```\ncode\n```");
+
+    // Unclosed fence inside a blockquote stays inside the container and does
+    // not spill into the following sibling paragraph.
+    let unclosed_quote = "> ```mermaid\n> flowchart TD\n\nAfter";
+    let document = parse_doc(unclosed_quote, &options);
+    validate_document(unclosed_quote, 0, &document);
+    let mut blocks = Vec::new();
+    collect_code_blocks(&document.blocks, &mut blocks);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].fence_closed(), Some(false));
+    let span = blocks[0].span.unwrap();
+    assert!(
+        span.end <= unclosed_quote.find("After").unwrap(),
+        "unclosed fence spilled into following sibling: {span:?}"
+    );
+    assert!(&unclosed_quote[span.start..span.end].starts_with("> ```mermaid\n> flowchart TD"));
+    assert!(!unclosed_quote[span.start..span.end].contains("After"));
+
+    let unclosed_eof = "```rust\nlet x = 1;\n";
+    let document = parse_doc(unclosed_eof, &options);
+    validate_document(unclosed_eof, 0, &document);
+    let BlockNode::CodeBlock(code_block) = &document.blocks[0] else {
+        panic!("expected unclosed code block");
+    };
+    assert_eq!(code_block.fence_closed(), Some(false));
+    assert_eq!(
+        code_block.span.unwrap().start..code_block.span.unwrap().end,
+        0..unclosed_eof.len()
+    );
+
+    // An unclosed fence in a list item does not spill into the next item.
+    let unclosed_list = "- ```\n  code\n- next";
+    let document = parse_doc(unclosed_list, &options);
+    validate_document(unclosed_list, 0, &document);
+    let mut blocks = Vec::new();
+    collect_code_blocks(&document.blocks, &mut blocks);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].fence_closed(), Some(false));
+    let span = blocks[0].span.unwrap();
+    assert!(!unclosed_list[span.start..span.end].contains("next"));
+    assert!(unclosed_list[span.start..span.end].starts_with("- ```\n  code"));
+
+    let non_fenced = "    indented code\n\nAfter";
+    let document = parse_doc(non_fenced, &options);
+    validate_document(non_fenced, 0, &document);
+    let BlockNode::CodeBlock(code_block) = &document.blocks[0] else {
+        panic!("expected indented code block");
+    };
+    assert_eq!(code_block.fence_closed(), None);
+}
+
+fn find_heading(block: &BlockNode) -> Option<(&u8, Option<Span>, &Paragraph)> {
+    match block {
+        BlockNode::Heading {
+            level,
+            span,
+            children,
+        } => Some((level, *span, children)),
+        BlockNode::Blockquote { children, .. }
+        | BlockNode::List { children, .. }
+        | BlockNode::ListItem { children, .. }
+        | BlockNode::Root { children, .. } => children.iter().find_map(find_heading),
+        _ => None,
+    }
+}
+
+#[test]
+fn setext_heading_ranges_include_content_and_underline() {
+    let options = MordantOptions::default();
+    for (source, level, snippet) in [
+        ("one\ntwo\n===", 1, "one\ntwo\n==="),
+        (
+            "first line\nsecond line\nthird\n---\n\nAfter",
+            2,
+            "first line\nsecond line\nthird\n---",
+        ),
+        ("> one\n> two\n> ===\n\nAfter", 1, "> one\n> two\n> ==="),
+    ] {
+        let document = parse_doc(source, &options);
+        validate_document(source, 0, &document);
+        let Some((actual_level, span, children)) = document.blocks.iter().find_map(find_heading)
+        else {
+            panic!("expected setext heading for {source:?}");
+        };
+        assert_eq!(*actual_level, level);
+        assert_exact_span(span, source, snippet);
+        assert!(!children.text().is_empty());
+    }
+}
+
+#[test]
+fn table_ranges_include_header_delimiter_and_body_rows() {
+    let options = MordantOptions::default();
+
+    let header_only = "| a | b |\n| :-- | --: |\n\nAfter";
+    let document = parse_doc(header_only, &options);
+    validate_document(header_only, 0, &document);
+    let BlockNode::Table(table) = &document.blocks[0] else {
+        panic!("expected header-only table");
+    };
+    assert_eq!(table.children.len(), 1);
+    assert_exact_span(table.span, header_only, "| a | b |\n| :-- | --: |");
+
+    let header_only_eof = "| a | b |\n| - | - |";
+    let document = parse_doc(header_only_eof, &options);
+    validate_document(header_only_eof, 0, &document);
+    let BlockNode::Table(table) = &document.blocks[0] else {
+        panic!("expected header-only table at EOF");
+    };
+    assert_eq!(
+        table.span.unwrap().start..table.span.unwrap().end,
+        0..header_only_eof.len()
+    );
+
+    let with_body = "| a | b |\n| - | - |\n| 1 | 2 |\n\nAfter";
+    let document = parse_doc(with_body, &options);
+    validate_document(with_body, 0, &document);
+    let BlockNode::Table(table) = &document.blocks[0] else {
+        panic!("expected body table");
+    };
+    assert_eq!(table.children.len(), 2);
+    assert_exact_span(table.span, with_body, "| a | b |\n| - | - |\n| 1 | 2 |");
+
+    let quoted = "> | a | b |\n> | - | - |\n\nAfter";
+    let document = parse_doc(quoted, &options);
+    validate_document(quoted, 0, &document);
+    let BlockNode::Blockquote { children, .. } = &document.blocks[0] else {
+        panic!("expected quoted table");
+    };
+    let BlockNode::Table(table) = &children[0] else {
+        panic!("expected table in quote");
+    };
+    assert_exact_span(table.span, quoted, "> | a | b |\n> | - | - |");
+}

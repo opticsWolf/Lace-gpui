@@ -2645,6 +2645,10 @@ impl Paragraph {
 pub struct CodeBlock {
     lang: Option<SharedString>,
     meta: Option<SharedString>,
+    /// Whether a fenced block's closing fence was present in the source.
+    /// `None` for indented blocks and blocks built without source closure
+    /// metadata.
+    fence_closed: Option<bool>,
     state: Arc<Mutex<InlineState>>,
     highlight_cache: Arc<Mutex<Option<CachedCodeBlockHighlights>>>,
     /// Rendered UTF-8 byte spans of the code paired with their exact Markdown
@@ -2670,6 +2674,7 @@ impl PartialEq for CodeBlock {
     fn eq(&self, other: &Self) -> bool {
         self.lang == other.lang
             && self.meta == other.meta
+            && self.fence_closed == other.fence_closed
             && self.code() == other.code()
             && self.span == other.span
     }
@@ -2690,6 +2695,18 @@ impl CodeBlock {
     /// fenced code block, when parsed from a source-mapped document.
     pub fn source_range(&self) -> Option<Range<usize>> {
         self.span.map(|span| span.start..span.end)
+    }
+
+    /// Whether a fenced code block's closing fence was present in the source.
+    ///
+    /// Returns `Some(true)` when the block is a fenced code block and its
+    /// closing fence was found inside its containing block, `Some(false)` when
+    /// a fenced block was still open at the end of its containing block or
+    /// document (for example while a streamed fenced block is incomplete), and
+    /// `None` for indented code blocks or blocks built without source closure
+    /// information such as [`Self::from_code`].
+    pub fn fence_closed(&self) -> Option<bool> {
+        self.fence_closed
     }
 
     /// Sets the fence's info string after the language. It is kept for
@@ -2737,6 +2754,7 @@ impl CodeBlock {
         Self {
             lang,
             meta: None,
+            fence_closed: None,
             state,
             highlight_cache: Arc::new(Mutex::new(None)),
             source_segments: vec![],
@@ -2746,6 +2764,12 @@ impl CodeBlock {
 
     pub(crate) fn source_segments(mut self, source_segments: Vec<SourceSegment>) -> Self {
         self.source_segments = source_segments;
+        self
+    }
+
+    #[cfg(feature = "mordant")]
+    pub(crate) fn with_fence_closed(mut self, fence_closed: Option<bool>) -> Self {
+        self.fence_closed = fence_closed;
         self
     }
 
@@ -5430,6 +5454,7 @@ mod tests {
             footnotes: None,
             link_definitions: false,
             frontmatter_open: false,
+            frontmatter_block: false,
             whole_parse: false,
             blocks: Arc::new(vec![block.clone()]),
         };
@@ -7528,6 +7553,7 @@ mod tests {
             footnotes: None,
             link_definitions: false,
             frontmatter_open: false,
+            frontmatter_block: false,
             whole_parse: false,
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("start")),
@@ -7578,6 +7604,7 @@ mod tests {
             footnotes: None,
             link_definitions: false,
             frontmatter_open: false,
+            frontmatter_block: false,
             whole_parse: false,
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("before")),
@@ -7603,6 +7630,7 @@ mod tests {
             footnotes: None,
             link_definitions: false,
             frontmatter_open: false,
+            frontmatter_block: false,
             whole_parse: false,
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("before")),
@@ -7677,6 +7705,7 @@ mod tests {
             footnotes: None,
             link_definitions: false,
             frontmatter_open: false,
+            frontmatter_block: false,
             whole_parse: false,
             blocks: vec![
                 BlockNode::Heading {

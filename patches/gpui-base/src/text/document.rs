@@ -33,6 +33,13 @@ pub(crate) struct ParsedDocument {
     /// has not been written yet (or changed). Appending to it must reparse
     /// from the start rather than only the last block.
     pub(crate) frontmatter_open: bool,
+    /// Whether the parse produced a closed frontmatter block. Only a parse
+    /// starting at absolute document offset zero may do so; seeing this on a
+    /// suffix append means the append must be redone as a whole-document parse
+    /// rather than spliced. It is not a persistent whole-parse requirement:
+    /// once a document has closed frontmatter, ordinary appends may still use
+    /// the last-block fast path.
+    pub(crate) frontmatter_block: bool,
     /// Cross-block constructs declared by a backend that require whole
     /// document parsing on append (reserved for deferred extensions).
     pub(crate) whole_parse: bool,
@@ -101,7 +108,9 @@ impl ParsedDocument {
     /// with all of it rather than from its last block: its footnotes are
     /// paired with their references, link reference definitions can resolve
     /// earlier labels, frontmatter is still open, or a backend declared a
-    /// cross-block construct.
+    /// cross-block construct. Closed frontmatter is handled separately (see
+    /// [`Self::frontmatter_block`]) because it only guards a suffix parse that
+    /// unexpectedly synthesized frontmatter, not later ordinary appends.
     pub(crate) fn parses_whole(&self) -> bool {
         self.footnotes.is_some()
             || self.link_definitions
@@ -367,12 +376,14 @@ pub(crate) fn tail_requires_whole_parse(document: &ParsedDocument, appended_tail
     if starts_with_setext_or_delimiter_line(appended_tail) {
         return true;
     }
-    // Trigger 4: frontmatter is open or the tail may close/change it.
+    // Trigger 4: frontmatter is open, its header line can still change how the
+    // block is recognized, or the tail may close/change it.
     if document.frontmatter_open {
         return true;
     }
     if source_starts_frontmatter(document.source.as_ref())
-        && tail_has_frontmatter_delimiter_line(appended_tail)
+        && (tail_has_frontmatter_delimiter_line(appended_tail)
+            || frontmatter_header_incomplete(document.source.as_ref()))
     {
         return true;
     }
@@ -510,6 +521,26 @@ fn starts_with_setext_or_delimiter_line(tail: &str) -> bool {
 fn source_starts_frontmatter(source: &str) -> bool {
     let first = source.split(['\r', '\n']).next().unwrap_or("");
     first.starts_with("---")
+}
+
+/// Whether the source starts with `---` and its second line is not yet ended.
+/// Appending to that line can turn it from ordinary text into the YAML-looking
+/// line that unlocks frontmatter, so the whole document must be reparsed.
+fn frontmatter_header_incomplete(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && !matches!(bytes[i], b'\r' | b'\n') {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return false;
+    }
+    if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+        i += 2;
+    } else {
+        i += 1;
+    }
+    !bytes[i..].iter().any(|&byte| matches!(byte, b'\r' | b'\n'))
 }
 
 fn tail_has_frontmatter_delimiter_line(tail: &str) -> bool {

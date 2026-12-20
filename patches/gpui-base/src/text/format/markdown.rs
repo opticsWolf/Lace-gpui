@@ -1638,7 +1638,6 @@ fn html_block_div(node: &Node) -> Option<HtmlBlockDiv> {
 fn ast_to_document(source: &str, mut root: mdast::Node, cx: &mut NodeContext) -> ParsedDocument {
     let mut definitions = BTreeMap::new();
     collect_definitions(&root, &mut definitions);
-    let link_definitions = !definitions.is_empty();
     for (identifier, definition) in definitions {
         cx.add_ref(identifier.into(), definition);
     }
@@ -1699,7 +1698,10 @@ fn ast_to_document(source: &str, mut root: mdast::Node, cx: &mut NodeContext) ->
         source: source.to_string().into(),
         blocks: Arc::new(blocks),
         footnotes,
-        link_definitions,
+        // Native `markdown-rs` only forces whole-document appends for
+        // footnotes, as before; link definitions do not opt into repeated
+        // whole parses here.
+        link_definitions: false,
         ..Default::default()
     }
 }

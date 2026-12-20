@@ -1732,12 +1732,22 @@ fn parse_content(
         markdown_extensions: options.markdown_extensions.clone(),
         ..NodeContext::default()
     };
+    let mordant_markdown =
+        format == TextViewFormat::Markdown && options.markdown_backend == MarkdownBackend::Mordant;
 
-    if options.append
-        && (content.document.parses_whole()
-            || tail_requires_whole_parse(&content.document, &options.pending_text))
-    {
-        return parse_whole_append(content, options);
+    if options.append {
+        // HTML has no source spans, so the delta cannot be located in the
+        // existing block list. Reparse the whole HTML document with the HTML
+        // parser rather than ever routing it through the Markdown backend.
+        if format == TextViewFormat::Html {
+            return parse_whole_append(format, content, options);
+        }
+        if content.document.parses_whole()
+            || (mordant_markdown
+                && tail_requires_whole_parse(&content.document, &options.pending_text))
+        {
+            return parse_whole_append(format, content, options);
+        }
     }
 
     // Re-parse the last block together with the appended text, so a block the
@@ -1780,9 +1790,11 @@ fn parse_content(
 
     if options.append {
         // The appended text defines a footnote, whose references may come
-        // before it.
-        if new_document.parses_whole() {
-            return parse_whole_append(content, options);
+        // before it. A Mordant suffix parse also must never be allowed to
+        // splice a closed frontmatter block: only a whole-document parse from
+        // offset zero may produce frontmatter.
+        if new_document.parses_whole() || (mordant_markdown && new_document.frontmatter_block) {
+            return parse_whole_append(format, content, options);
         }
         let blocks = Arc::make_mut(&mut content.document.blocks);
         if last_span.is_some() {
@@ -1798,14 +1810,14 @@ fn parse_content(
     Ok(content)
 }
 
-/// Parses the Markdown of `content` together with the text `options` appends,
-/// for a source that has to be parsed whole (see
-/// [`ParsedDocument::parses_whole`]).
+/// Parses `content` together with the text `options` appends, for a source
+/// that has to be parsed whole (see [`ParsedDocument::parses_whole`]).
 ///
 /// Each block that comes out as it was is kept, with its selection and the
 /// layout drawn for it, as an append keeps the blocks it does not parse
-/// again.
+/// again. HTML documents use the HTML parser, never the Markdown backend.
 fn parse_whole_append(
+    format: TextViewFormat,
     mut content: ParsedContent,
     options: &UpdateOptions,
 ) -> Result<ParsedContent, SharedString> {
@@ -1814,12 +1826,15 @@ fn parse_whole_append(
         ..NodeContext::default()
     };
     let source = format!("{}{}", content.document.source, options.pending_text);
-    let mut document = format::parse_markdown(
-        &source,
-        &options.markdown_backend,
-        &options.mordant_options,
-        &mut node_cx,
-    )?;
+    let mut document = match format {
+        TextViewFormat::Markdown => format::parse_markdown(
+            &source,
+            &options.markdown_backend,
+            &options.mordant_options,
+            &mut node_cx,
+        )?,
+        TextViewFormat::Html => format::html::parse(&source, &mut node_cx)?,
+    };
     for (block, old) in Arc::make_mut(&mut document.blocks)
         .iter_mut()
         .zip(content.document.blocks.iter())
@@ -2439,6 +2454,106 @@ mod tests {
             assert!(text.contains("first"), "lost the first block: {text:?}");
             assert!(text.contains("second"), "lost the appended block: {text:?}");
         });
+    }
+
+    #[gpui::test]
+    fn html_push_str_bracket_text_matches_full_render(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let streamed = cx.update(|cx| cx.new(|cx| TextViewState::html("<p>first</p>", cx)));
+        cx.run_until_parked();
+
+        streamed.update(cx, |state, cx| {
+            state.push_str("<p>[label]</p>", cx);
+        });
+        cx.run_until_parked();
+
+        let source = "<p>first</p><p>[label]</p>";
+        let full = cx.update(|cx| cx.new(|cx| TextViewState::html(source, cx)));
+        cx.run_until_parked();
+
+        let streamed_text = streamed.read_with(cx, |state, _| {
+            assert_eq!(state.source().as_str(), source);
+            state.rendered_text().as_str().to_string()
+        });
+        let full_text = full.read_with(cx, |state, _| state.rendered_text().as_str().to_string());
+        assert_eq!(streamed_text, full_text);
+        assert_eq!(streamed_text, "first\n\n[label]\n\n\n");
+        let streamed_blocks =
+            streamed.read_with(cx, |state, _| state.parsed_content.document.blocks.clone());
+        let full_blocks =
+            full.read_with(cx, |state, _| state.parsed_content.document.blocks.clone());
+        assert_eq!(streamed_blocks, full_blocks);
+    }
+
+    #[test]
+    fn native_markdown_link_definitions_do_not_opt_into_whole_appends() {
+        let document =
+            format::markdown::parse("[label]: https://example.com", &mut NodeContext::default())
+                .expect("native markdown parse");
+        assert!(!document.link_definitions);
+        assert!(!document.parses_whole());
+
+        let options = UpdateOptions {
+            revision: 2,
+            pending_text: "\n\n[label]".to_string(),
+            append: true,
+            mode: ParseMode::Compatible,
+            markdown_extensions: Arc::default(),
+            markdown_backend: MarkdownBackend::Native,
+            mordant_options: MordantOptions::default(),
+        };
+        let content = parse_content(
+            TextViewFormat::Markdown,
+            ParsedContent {
+                document,
+                ..Default::default()
+            },
+            &options,
+        )
+        .expect("native append");
+        let update = ParsedUpdate::new(&options, Ok(content));
+        assert!(
+            !update.full_parse,
+            "native definition append reparsed whole"
+        );
+        assert!(!update.whole_append);
+
+        let footnotes =
+            format::markdown::parse("Text[^n]\n\n[^n]: note", &mut NodeContext::default())
+                .expect("native footnote parse");
+        assert!(footnotes.parses_whole());
+    }
+
+    #[test]
+    fn html_append_does_not_route_through_markdown_tail_guard() {
+        let initial =
+            format::html::parse("<p>first</p>", &mut NodeContext::default()).expect("html parse");
+        let options = UpdateOptions {
+            revision: 2,
+            pending_text: "<p>[label]</p>".to_string(),
+            append: true,
+            mode: ParseMode::Compatible,
+            markdown_extensions: Arc::default(),
+            markdown_backend: MarkdownBackend::Native,
+            mordant_options: MordantOptions::default(),
+        };
+        let content = parse_content(
+            TextViewFormat::Html,
+            ParsedContent {
+                document: initial,
+                ..Default::default()
+            },
+            &options,
+        )
+        .expect("html append");
+        let full = format::html::parse("<p>first</p><p>[label]</p>", &mut NodeContext::default())
+            .expect("html full");
+        assert_eq!(
+            content.document.source.as_ref(),
+            "<p>first</p><p>[label]</p>"
+        );
+        assert_eq!(content.document.blocks, full.blocks);
+        assert_eq!(content.document.text(), full.text());
     }
 
     #[gpui::test]
