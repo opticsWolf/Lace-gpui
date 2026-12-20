@@ -642,3 +642,367 @@ fn code_block_renderer_hook_receives_block_source_and_default(cx: &mut TestAppCo
         Some("```mermaid\nflowchart TD\nA-->B\n```")
     );
 }
+
+fn assert_all_char_splits_match_full(source: &str) {
+    for split in 0..=source.len() {
+        if !source.is_char_boundary(split) {
+            continue;
+        }
+        let (prefix, tail) = source.split_at(split);
+        let mut content = parse_full(prefix);
+        append(&mut content, tail, 2);
+        assert_matches_full(&content, source);
+    }
+}
+
+#[test]
+fn streaming_representative_constructs_match_full_parse() {
+    // Representative documents cover every construct called out by the plan:
+    // GFM tables/tasks/strikethrough, footnotes, link reference definitions,
+    // frontmatter (closed and unclosed), setext headings, open/closed fences,
+    // blockquotes/lists with lazy continuation, math and currency prose, raw
+    // HTML, CRLF, CJK/emoji, and hard breaks/entities/tabs.
+    let documents = [
+        "# Title\n\n- [x] done **bold** _em_ ~~strike~~ `code`\n- [ ] todo [link](https://example.com/a?b=c)\n\n| left | center | right |\n| :--- | :---: | ---: |\n| 1 | `a|b` | **c** |\n\n> quote line\nlazy continuation\n\nAfter.\n",
+        "Text with note[^a] and again[^a].\n\n[^a]: Footnote **body**.\n\nTail.\n",
+        "See [label][id] and [id].\n\n[id]: https://example.com \"Title\"\n\nTail.\n",
+        "---\ntitle: Chat\ncount: 2\n---\n\n# Body\n\n- item\n\n---\n\nAfter.\n",
+        "---\ntitle: Draft\n\n# Body\n\nparagraph\n",
+        "one\ntwo\n===\n\nthree\n---\n\nAfter\n",
+        "```rust\nfn main() {\n    let x = 1;\n}\n```\n\n```mermaid\ngraph TD; A-->B\n```\n\n~~~~\ntilde\n~~~~\n\nTail\n",
+        "> quote\n> more\nlazy\n\n- item\n  continued\n\n  - nested\n\n1. one\n2. two\n\nAfter\n",
+        "Cost $5 and $10. Inline $a^2 + b^2$ done.\n\n$$\n\\frac{1}{2}\n$$\n\nEscaped \\$5 and \\$10.\n",
+        "<div>\nraw <span>html</span>\n</div>\n\nInline <em>tag</em> and <!-- comment -->.\n",
+        "# Title\r\n\r\nPara **bold**\r\nnext\r\n\r\n```rust\r\nfn x() {}\r\n```\r\n\r\n- a\r\n- b\r\n",
+        "# 标题 🚀\n\n你好，世界！**粗体** `代码` 😀\n\n- 项目一\n- 项目二\n\n| 列 | 值 |\n| --- | --- |\n| 日本 | 👨‍👩‍👧‍👦 |\n\nTail.\n",
+        "Intro\n\n---\nkey: value\n---\n\nTail\n",
+        "line  \nbreak\\\nnext &amp; &#35; \\*literal\\*\n\n\tindented code\n\n    four spaces\n",
+    ];
+
+    for source in documents {
+        // Chunk sizes exercise every character boundary, multi-character
+        // splits inside UTF-8/CRLF/fence markers, and larger streaming chunks.
+        for chunk_size in [1, 2, 3, 7] {
+            assert_streamed_source_matches_full(source, chunk_size);
+        }
+    }
+
+    // Every single split point on the compact tricky fixtures (including
+    // unclosed frontmatter and the streamed thematic-break/frontmatter case).
+    for source in [
+        "Intro\n\n---\nkey: value\n---\n",
+        "---\ntitle: Draft\n\n# Body\n\nparagraph\n",
+        "one\ntwo\n===\n",
+        "| a | b |\n| :-- | --: |\n\nAfter",
+        "Cost $5 and $10.",
+        "你好 😀\r\nnext",
+    ] {
+        assert_all_char_splits_match_full(source);
+    }
+}
+
+/// Deterministic ~50 KiB streaming chat fixture used by the promotion
+/// benchmark. It contains frontmatter, headings, paragraphs with emphasis,
+/// links and inline code, ordered/unordered/task lists, a blockquote with a
+/// lazy continuation, fenced code, GFM tables, currency prose, and a final
+/// footnote reference/definition (so the final appends exercise the
+/// whole-document path while earlier appends use the last-block fast path).
+fn streaming_chat_fixture(target_bytes: usize) -> String {
+    let mut source = String::from(
+        "---\ntitle: Streaming chat benchmark\ntags: [chat, streaming]\n---\n\n",
+    );
+    let mut index = 0usize;
+    while source.len() < target_bytes {
+        index += 1;
+        source.push_str(&format!(
+            "## Section {index}\n\nParagraph {index} with **bold text**, *italic text*, ~~strikethrough~~, `inline code`, and a [documentation link](https://example.com/docs/{index}). Prices like $5 and $10 stay prose.\n\n- first item {index}\n- second item with `code`\n  - nested item\n- third item\n\n1. ordered one\n2. ordered two\n\n- [x] completed task {index}\n- [ ] open task {index}\n\n> Blockquote {index}\nlazy continuation line\n\n```rust\nfn section_{index}(value: usize) -> usize {{\n    value + {index}\n}}\n```\n\n| name | value | note |\n| :--- | ---: | :--- |\n| alpha | {index} | **bold** |\n| beta | {index} | `code` |\n\n"
+        ));
+    }
+    source.push_str("Final paragraph references a note[^note].\n\n[^note]: Final footnote body.\n");
+    source
+}
+
+const STREAMING_CHAT_FIXTURE_BYTES: usize = 50 * 1024;
+
+fn benchmark_options(
+    backend: MarkdownBackend,
+    revision: usize,
+    pending_text: &str,
+    append: bool,
+) -> UpdateOptions {
+    UpdateOptions {
+        revision,
+        pending_text: pending_text.to_string(),
+        append,
+        mode: if append {
+            ParseMode::Compatible
+        } else {
+            ParseMode::Replace
+        },
+        markdown_extensions: Arc::default(),
+        markdown_backend: backend,
+        mordant_options: MordantOptions::default(),
+    }
+}
+
+fn stream_fixture(
+    backend: &MarkdownBackend,
+    fixture: &str,
+    chunk_bytes: usize,
+) -> (ParsedContent, usize, usize) {
+    let mut content = parse_content(
+        TextViewFormat::Markdown,
+        ParsedContent::default(),
+        &benchmark_options(backend.clone(), 1, "", false),
+    )
+    .expect("initial empty parse");
+    let mut revision = 1usize;
+    let mut full_parses = 0usize;
+    let mut whole_appends = 0usize;
+    let mut cursor = 0usize;
+    while cursor < fixture.len() {
+        let mut end = (cursor + chunk_bytes).min(fixture.len());
+        while end < fixture.len() && !fixture.is_char_boundary(end) {
+            end += 1;
+        }
+        let chunk = &fixture[cursor..end];
+        revision += 1;
+        let options = benchmark_options(backend.clone(), revision, chunk, true);
+        let next = parse_content(TextViewFormat::Markdown, content.clone(), &options)
+            .expect("append parse");
+        let update = ParsedUpdate::new(&options, Ok(next.clone()));
+        if update.full_parse {
+            full_parses += 1;
+        }
+        if update.whole_append {
+            whole_appends += 1;
+        }
+        content = next;
+        cursor = end;
+    }
+    (content, full_parses, whole_appends)
+}
+
+#[test]
+fn streaming_chat_fixture_harness_sanity() {
+    let fixture = streaming_chat_fixture(STREAMING_CHAT_FIXTURE_BYTES);
+    assert!(
+        (48 * 1024..=54 * 1024).contains(&fixture.len()),
+        "fixture size {} is not about 50 KB",
+        fixture.len()
+    );
+
+    let (mordant, _, _) = stream_fixture(&MarkdownBackend::Mordant, &fixture, 4096);
+    assert_eq!(mordant.document.source.as_ref(), fixture.as_str());
+    let full = parse_full(&fixture);
+    assert_eq!(mordant.document.blocks, full.document.blocks);
+    assert_eq!(mordant.document.footnotes, full.document.footnotes);
+
+    let (native, _, _) = stream_fixture(&MarkdownBackend::Native, &fixture, 4096);
+    assert_eq!(native.document.source.as_ref(), fixture.as_str());
+}
+
+/// Promotion benchmark: Mordant append/reparse latency vs the existing
+/// `markdown-rs` native backend on a ~50 KiB streaming chat fixture.
+///
+/// Run in release with:
+///   cargo test --release --manifest-path patches/gpui-base/Cargo.toml --features test-support,mordant --lib mordant_append_benchmark_vs_native_50kb -- --ignored --nocapture
+///
+/// The benchmark drives the same `parse_content` append path used by
+/// `TextViewState` streaming (last-block fast path, whole-append guards, and
+/// `ParsedUpdate::new` accounting), with 256-byte streaming chunks.
+#[test]
+#[ignore = "run explicitly with --ignored --nocapture to measure append latency"]
+fn mordant_append_benchmark_vs_native_50kb() {
+    use std::time::{Duration, Instant};
+
+    fn median(mut values: Vec<Duration>) -> Duration {
+        values.sort_unstable();
+        values[values.len() / 2]
+    }
+
+    fn run_once(
+        backend: &MarkdownBackend,
+        fixture: &str,
+        chunk_bytes: usize,
+    ) -> (Duration, Duration, usize, usize, usize, usize) {
+        let mut content = parse_content(
+            TextViewFormat::Markdown,
+            ParsedContent::default(),
+            &benchmark_options(backend.clone(), 1, "", false),
+        )
+        .expect("initial empty parse");
+        let mut revision = 1usize;
+        let mut per_append = Vec::new();
+        let mut full_parses = 0usize;
+        let mut whole_appends = 0usize;
+        let mut cursor = 0usize;
+        while cursor < fixture.len() {
+            let mut end = (cursor + chunk_bytes).min(fixture.len());
+            while end < fixture.len() && !fixture.is_char_boundary(end) {
+                end += 1;
+            }
+            let chunk = &fixture[cursor..end];
+            revision += 1;
+            let options = benchmark_options(backend.clone(), revision, chunk, true);
+            let start = Instant::now();
+            let next = parse_content(TextViewFormat::Markdown, content.clone(), &options)
+                .expect("append parse");
+            per_append.push(start.elapsed());
+            let update = ParsedUpdate::new(&options, Ok(next.clone()));
+            if update.full_parse {
+                full_parses += 1;
+            }
+            if update.whole_append {
+                whole_appends += 1;
+            }
+            content = next;
+            cursor = end;
+        }
+        assert_eq!(content.document.source.as_ref(), fixture);
+        let appends = per_append.len();
+        (
+            per_append.iter().copied().sum(),
+            median(per_append),
+            appends,
+            full_parses,
+            whole_appends,
+            content.document.blocks.len(),
+        )
+    }
+
+    let fixture = streaming_chat_fixture(STREAMING_CHAT_FIXTURE_BYTES);
+    let chunk_bytes = 256usize;
+    let mut append_count = 0usize;
+    let mut cursor = 0usize;
+    while cursor < fixture.len() {
+        let mut end = (cursor + chunk_bytes).min(fixture.len());
+        while end < fixture.len() && !fixture.is_char_boundary(end) {
+            end += 1;
+        }
+        append_count += 1;
+        cursor = end;
+    }
+    let reps = 5usize;
+
+    // Warm up both parsers before measuring.
+    let _ = run_once(&MarkdownBackend::Mordant, &fixture, chunk_bytes);
+    let _ = run_once(&MarkdownBackend::Native, &fixture, chunk_bytes);
+
+    let mut mordant_totals = Vec::new();
+    let mut native_totals = Vec::new();
+    let mut mordant_medians = Vec::new();
+    let mut native_medians = Vec::new();
+    let mut mordant_counts = (0, 0, 0, 0);
+    let mut native_counts = (0, 0, 0, 0);
+    for _ in 0..reps {
+        let (total, median, appends, full, whole, blocks) =
+            run_once(&MarkdownBackend::Mordant, &fixture, chunk_bytes);
+        mordant_totals.push(total);
+        mordant_medians.push(median);
+        mordant_counts = (appends, full, whole, blocks);
+
+        let (total, median, appends, full, whole, blocks) =
+            run_once(&MarkdownBackend::Native, &fixture, chunk_bytes);
+        native_totals.push(total);
+        native_medians.push(median);
+        native_counts = (appends, full, whole, blocks);
+    }
+
+    let mordant_total_median = median(mordant_totals.clone());
+    let native_total_median = median(native_totals.clone());
+    let mordant_append_median = median(mordant_medians);
+    let native_append_median = median(native_medians);
+    let total_ratio = mordant_total_median.as_secs_f64() / native_total_median.as_secs_f64();
+    let median_ratio =
+        mordant_append_median.as_secs_f64() / native_append_median.as_secs_f64();
+
+    println!("=== Mordant vs native 50 KB streaming append benchmark ===");
+    println!(
+        "fixture: {} bytes, {} appends at {} byte chunks, {reps} measured reps after warmup",
+        fixture.len(),
+        append_count,
+        chunk_bytes
+    );
+    println!(
+        "mordant: total median {:?}, per-append median {:?}, appends={} full_parses={} whole_appends={} final_blocks={}",
+        mordant_total_median,
+        mordant_append_median,
+        mordant_counts.0,
+        mordant_counts.1,
+        mordant_counts.2,
+        mordant_counts.3
+    );
+    println!(
+        "native:  total median {:?}, per-append median {:?}, appends={} full_parses={} whole_appends={} final_blocks={}",
+        native_total_median,
+        native_append_median,
+        native_counts.0,
+        native_counts.1,
+        native_counts.2,
+        native_counts.3
+    );
+    println!(
+        "mordant total samples: {:?}",
+        mordant_totals
+            .iter()
+            .map(|duration| duration.as_secs_f64() * 1000.0)
+            .collect::<Vec<_>>()
+    );
+    println!(
+        "native total samples: {:?}",
+        native_totals
+            .iter()
+            .map(|duration| duration.as_secs_f64() * 1000.0)
+            .collect::<Vec<_>>()
+    );
+    println!(
+        "ratio (mordant/native): total {:.3}x ({:+.1}%), per-append median {:.3}x ({:+.1}%)",
+        total_ratio,
+        (total_ratio - 1.0) * 100.0,
+        median_ratio,
+        (median_ratio - 1.0) * 100.0
+    );
+    println!(
+        "promotion criterion (no >10% append-reparse regression): {}",
+        if total_ratio <= 1.10 && median_ratio <= 1.10 {
+            "PASS"
+        } else {
+            "FAIL"
+        }
+    );
+    assert!(mordant_counts.0 == append_count && native_counts.0 == append_count);
+
+    // Diagnostic: isolate the checked task-list `[x]` marker, which the
+    // Mordant tail guard conservatively treats as a possible reference label
+    // and therefore re-parses the whole document once per section.
+    let diagnostic_fixture = fixture.replace("- [x] ", "- [ ] ");
+    if diagnostic_fixture != fixture {
+        let _ = run_once(&MarkdownBackend::Mordant, &diagnostic_fixture, chunk_bytes);
+        let _ = run_once(&MarkdownBackend::Native, &diagnostic_fixture, chunk_bytes);
+        let mut diag_mordant = Vec::new();
+        let mut diag_native = Vec::new();
+        let mut diag_mordant_full = 0usize;
+        let mut diag_native_full = 0usize;
+        for _ in 0..3 {
+            let (total, _, _, full, _, _) =
+                run_once(&MarkdownBackend::Mordant, &diagnostic_fixture, chunk_bytes);
+            diag_mordant.push(total);
+            diag_mordant_full = full;
+            let (total, _, _, full, _, _) =
+                run_once(&MarkdownBackend::Native, &diagnostic_fixture, chunk_bytes);
+            diag_native.push(total);
+            diag_native_full = full;
+        }
+        let diag_mordant = median(diag_mordant);
+        let diag_native = median(diag_native);
+        let diag_ratio = diag_mordant.as_secs_f64() / diag_native.as_secs_f64();
+        println!(
+            "diagnostic without checked `[x]` markers: mordant total median {:?} (full_parses={diag_mordant_full}), native total median {:?} (full_parses={diag_native_full}), ratio {:.3}x ({:+.1}%)",
+            diag_mordant,
+            diag_native,
+            diag_ratio,
+            (diag_ratio - 1.0) * 100.0
+        );
+    }
+}
