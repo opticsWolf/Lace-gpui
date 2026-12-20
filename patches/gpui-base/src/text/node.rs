@@ -20,8 +20,8 @@ use crate::{
     GlobalState, ScrollableMask, Scrollbar, StyledExt, h_flex,
     scrollable_mask::horizontal_scroll_area,
     text::{
-        CodeBlockActionsFn, CodeBlockHighlighterFn, DocumentExtensionRegistry, Link,
-        LinkClickHandlerFn, LinkFn, MarkdownExtensions, MarkdownNode, TableActionsFn,
+        CodeBlockActionsFn, CodeBlockHighlighterFn, CodeBlockRendererFn, DocumentExtensionRegistry,
+        Link, LinkClickHandlerFn, LinkFn, MarkdownExtensions, MarkdownNode, TableActionsFn,
         TaskToggleEvent, TaskToggleHandlerFn,
         document::{NodeRenderOptions, PrevBlock, flow_position},
         hit_test::PaintedImage,
@@ -2686,6 +2686,12 @@ impl CodeBlock {
         self.meta.clone()
     }
 
+    /// Full-document UTF-8 byte range of this block, including fences for a
+    /// fenced code block, when parsed from a source-mapped document.
+    pub fn source_range(&self) -> Option<Range<usize>> {
+        self.span.map(|span| span.start..span.end)
+    }
+
     /// Sets the fence's info string after the language. It is kept for
     /// round trips and is not rendered.
     pub fn with_meta(mut self, meta: Option<SharedString>) -> Self {
@@ -2924,7 +2930,7 @@ impl CodeBlock {
         // The id scopes the caller's action ids per code block, so plain ids
         // like `"copy"` don't collide across blocks.
         let id = block_element_id("codeblock", self.span, options.ix);
-        let block = if matches!(style.code_block().overflow.y, Some(Overflow::Scroll)) {
+        let default_block = if matches!(style.code_block().overflow.y, Some(Overflow::Scroll)) {
             let scroll_handle = window
                 .use_keyed_state(
                     block_element_id("codeblock-scroll", self.span, options.ix),
@@ -2963,6 +2969,23 @@ impl CodeBlock {
             }
         };
 
+        // Optional presentation hook: receives the parsed code block, its
+        // untouched default rendering and the document source/range. Without
+        // a hook (or when the hook returns the default) behavior is unchanged.
+        let block = match &node_cx.code_block_renderer {
+            Some(renderer) => renderer(
+                self,
+                CodeBlockRenderContext::new(
+                    default_block,
+                    &node_cx.source,
+                    self.source_range(),
+                ),
+                window,
+                cx,
+            ),
+            None => default_block,
+        };
+
         gapped(
             block,
             if options.is_last {
@@ -2971,6 +2994,55 @@ impl CodeBlock {
                 style.paragraph_gap()
             },
         )
+    }
+}
+
+/// The default rendering of one [`CodeBlock`] and its document source,
+/// passed to a [`crate::text::TextView::code_block_renderer`] presentation hook.
+///
+/// A hook can return [`Self::into_default`] unchanged to keep the built-in
+/// source rendering (selection, highlighting and copy actions included), or
+/// replace it with a custom presentation such as a Mermaid diagram card.
+/// The default element is owned by this context and is consumed exactly once.
+pub struct CodeBlockRenderContext<'a> {
+    default: AnyElement,
+    source: &'a str,
+    source_range: Option<Range<usize>>,
+}
+
+impl<'a> CodeBlockRenderContext<'a> {
+    pub(crate) fn new(
+        default: AnyElement,
+        source: &'a str,
+        source_range: Option<Range<usize>>,
+    ) -> Self {
+        Self {
+            default,
+            source,
+            source_range,
+        }
+    }
+
+    /// Consume the context and return the built-in code-block element.
+    pub fn into_default(self) -> AnyElement {
+        self.default
+    }
+
+    /// Full document source the block came from.
+    pub fn source(&self) -> &'a str {
+        self.source
+    }
+
+    /// Full-document UTF-8 byte range of the block, including its fences for
+    /// a fenced block, when known.
+    pub fn source_range(&self) -> Option<Range<usize>> {
+        self.source_range.clone()
+    }
+
+    /// The exact source snippet covered by [`Self::source_range`], when the
+    /// range lies on UTF-8 boundaries of [`Self::source`].
+    pub fn source_snippet(&self) -> Option<&'a str> {
+        self.source.get(self.source_range.clone()?)
     }
 }
 
@@ -2986,6 +3058,8 @@ pub(crate) struct NodeContext {
     pub(crate) style: Arc<TextViewStyle>,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
+    /// Optional presentation override/decorator for code blocks.
+    pub(crate) code_block_renderer: Option<Arc<CodeBlockRendererFn>>,
     pub(crate) table_actions: Option<Arc<TableActionsFn>>,
     pub(crate) image_source: Option<Arc<super::text_view::ImageSourceFn>>,
     pub(crate) link_click_handler: Option<Arc<LinkClickHandlerFn>>,

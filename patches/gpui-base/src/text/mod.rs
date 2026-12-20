@@ -29,7 +29,7 @@ use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};
 pub use hit_test::SourceHit;
 pub use inline_element::*;
 pub use markdown_ext::*;
-pub use node::{CodeBlock, TableData};
+pub use node::{CodeBlock, CodeBlockRenderContext, Span, TableData};
 pub use range_highlight::{RangeHighlight, RangeHighlightError, RenderedText};
 pub use state::*;
 pub use stream_fade::TextViewMotion;

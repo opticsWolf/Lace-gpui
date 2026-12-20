@@ -22,6 +22,9 @@
 
 pub mod theme;
 
+#[cfg(feature = "mermaid")]
+pub mod mermaid;
+
 pub use theme::mapping::{RoleMapping, MAPPINGS};
 pub use theme::palette::{
     Color, EditorColors, FontStyle, RoleStyle, StatusColors, SyntaxColors, SyntaxPalette,
@@ -33,4 +36,10 @@ pub use theme::report::{
 pub use theme::zed::{
     Appearance, HighlightTheme, HighlightThemeStyle, ZedJsonError, ZedStatusColors,
     ZedSyntaxColors, ZedThemeStyle,
+};
+
+#[cfg(feature = "mermaid")]
+pub use mermaid::{
+    MAX_MERMAID_SOURCE_BYTES, MermaidError, MermaidErrorKind, MermaidRenderOptions, render_svg,
+    render_svg_with_options,
 };

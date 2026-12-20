@@ -230,7 +230,7 @@ pub enum FontStyle {
 }
 
 /// Foreground and optional typographic styling for one syntax role.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RoleStyle {
     pub foreground: Color,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -472,7 +472,7 @@ impl fmt::Display for SyntaxRole {
 }
 
 /// All 41 syntax roles, keyed exactly as GPUI/Zed names them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SyntaxColors {
     pub attribute: RoleStyle,
@@ -707,7 +707,7 @@ impl std::ops::IndexMut<SyntaxRole> for SyntaxColors {
 
 /// Editor surface colours (GPUI `HighlightThemeStyle` editor fields plus the
 /// optional caret/selection carried for Syntect theme settings).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct EditorColors {
     pub background: Color,
     pub foreground: Color,
@@ -768,7 +768,7 @@ impl EditorColors {
 
 /// Status colours carried by GPUI `HighlightThemeStyle` (flattened into
 /// `style` in JSON, exactly like GPUI).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StatusColors {
     pub error: Color,
     #[serde(rename = "error.background")]
@@ -877,7 +877,7 @@ impl StatusColors {
 }
 
 /// The canonical syntax/editor/status palette.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SyntaxPalette {
     pub editor: EditorColors,
     pub status: StatusColors,

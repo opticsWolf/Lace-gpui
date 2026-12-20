@@ -14,6 +14,10 @@ default = []
 syntect = ["dep:syntect"]
 # VSCode JSONC colour-theme import.
 vscode-jsonc = ["dep:jsonc-parser"]
+# Pure Mermaid theme derivation + standalone SVG rendering. Implies
+# `syntect` because the canonical `SyntaxPalette` is first converted to a
+# Syntect theme. No GPUI dependency and no HTML wrapper.
+mermaid = ["syntect", "dep:mordant", "dep:mermaid-rs-renderer"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -22,6 +26,16 @@ syntect = { version = "5.3", optional = true, default-features = false, features
     "plist-load",
 ] }
 jsonc-parser = { version = "0.34", optional = true, default-features = false }
+# Minimal Mordant feature set for Mermaid theme derivation. `diagram` brings
+# `mermaid_rs_renderer` 0.3 (SVG only, no PNG/resvg) and Syntect, but Lace's
+# parser/GPUI path never registers Mordant's diagram parser extension.
+mordant = { version = "0.12", optional = true, default-features = false, features = [
+    "std",
+    "diagram",
+] }
+# Direct renderer call for `render_with_options`; same 0.3 line as Mordant so
+# the derived theme types unify to one crate instance.
+mermaid-rs-renderer = { version = "0.3", optional = true, default-features = false }
 
 [lints.cargo]
 unused_dependencies = "allow"

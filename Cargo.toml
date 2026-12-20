@@ -66,6 +66,12 @@ mordant-tree-sitter = [
     "gpui-kit/tree-sitter-html",
     "gpui-kit/tree-sitter-css",
 ]
+# `mordant` plus lazy, cached Mermaid SVG rendering for closed `mermaid`
+# code blocks (Diagram/Source toggle, copy, error fallback). Does not enable
+# the diagram parser extension: mermaid fences remain ordinary CodeBlocks.
+# Optional `mordant-diagram-raster` (resvg fallback) is intentionally not
+# implemented yet; direct GPUI SVG images are used.
+mordant-diagram = ["mordant", "lace-markdown-gpui/mordant-diagram", "lace-markdown/mermaid"]
 
 [dependencies]
 # Without default features, so only the chosen backend is built.

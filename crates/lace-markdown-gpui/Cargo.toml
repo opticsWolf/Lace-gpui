@@ -15,6 +15,11 @@ default = ["gpui-fast"]
 # `gpui-base/mordant` seam resolves to one crate instance.
 gpui-fast = ["gpui-kit/gpui-fast", "gpui-base/gpui-fast"]
 gpui-pre = ["gpui-kit/gpui-pre", "gpui-base/gpui-pre"]
+# Lazy Mermaid SVG diagrams for closed `mermaid` code blocks: enables the
+# pure crate's `mermaid` feature (which implies `syntect`), background
+# rendering, bounded cache and Diagram/Source toggle. Never registers
+# Mordant's diagram parser extension; mermaid fences stay `CodeBlock`s.
+mordant-diagram = ["lace-markdown/mermaid", "lace-markdown/syntect", "dep:serde_json"]
 
 [dependencies]
 gpui-kit = { version = "1.0", default-features = false, features = [
@@ -34,6 +39,9 @@ lace-markdown = { path = "../lace-markdown", default-features = false }
 mordant = { version = "0.12", default-features = false, features = ["std", "math"] }
 # Safe XML parsing of Mordant's MathML output.
 roxmltree = "0.21"
+# Bridges the installed GPUI `HighlightTheme` back to the canonical
+# `SyntaxPalette` for Mermaid theme derivation (`mordant-diagram`).
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 # TestAppContext from the selected GPUI backend (enabled by the normal dep's

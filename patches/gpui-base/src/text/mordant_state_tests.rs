@@ -456,3 +456,82 @@ fn stateless_text_view_builders_select_mordant_backend(cx: &mut TestAppContext) 
     assert!(calls.load(Ordering::Relaxed) >= 2);
     assert!(cx.debug_bounds("stateless-mordant-block").is_some());
 }
+
+#[gpui::test]
+fn code_block_renderer_hook_receives_block_source_and_default(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let records_c = records.clone();
+    let source = "```rust\nlet x = 1;\n```\n\n```mermaid\nflowchart TD\nA-->B\n```\n";
+    let hook = move |block: &crate::text::CodeBlock,
+                     context: crate::text::CodeBlockRenderContext<'_>,
+                     _: &mut Window,
+                     _: &mut gpui::App| {
+        let lang = block.lang().unwrap_or_default().to_string();
+        let range = context.source_range();
+        let snippet = context.source_snippet().map(str::to_string);
+        let default = context.into_default();
+        records_c.lock().unwrap().push((lang.clone(), range, snippet));
+        if lang == "mermaid" {
+            div()
+                .debug_selector(|| "custom-mermaid-block".into())
+                .w(px(180.))
+                .h(px(32.))
+                .into_any_element()
+        } else {
+            default
+        }
+    };
+    struct Root {
+        source: &'static str,
+        hook: Arc<
+            dyn for<'a> Fn(
+                    &crate::text::CodeBlock,
+                    crate::text::CodeBlockRenderContext<'a>,
+                    &mut Window,
+                    &mut gpui::App,
+                ) -> gpui::AnyElement
+                + Send
+                + Sync,
+        >,
+    }
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let hook = self.hook.clone();
+            div().w(px(420.)).child(
+                TextView::markdown_mordant(
+                    "hook",
+                    self.source,
+                    MordantOptions::default(),
+                )
+                .code_block_renderer(move |block, context, window, cx| {
+                    hook(block, context, window, cx)
+                }),
+            )
+        }
+    }
+    let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view(|_, _| Root {
+        source,
+        hook: Arc::new(hook),
+    });
+    cx.run_until_parked();
+    records.lock().unwrap().clear();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("custom-mermaid-block").is_some());
+    let records = records.lock().unwrap();
+    assert_eq!(records.len(), 2, "hook runs once per code block per frame");
+    assert_eq!(records[0].0, "rust");
+    assert!(
+        records[0].1.is_some(),
+        "context exposes the block's source range"
+    );
+    assert_eq!(
+        records[0].2.as_deref(),
+        Some("```rust\nlet x = 1;\n```")
+    );
+    assert_eq!(records[1].0, "mermaid");
+    assert_eq!(
+        records[1].2.as_deref(),
+        Some("```mermaid\nflowchart TD\nA-->B\n```")
+    );
+}

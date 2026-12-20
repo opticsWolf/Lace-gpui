@@ -16,7 +16,7 @@ use crate::text::format::{MarkdownBackend, MordantOptions};
 use crate::text::markdown_ext::{
     DocumentExtensionRegistry, MarkdownExtensions, MarkdownNode, MarkdownPlugin,
 };
-use crate::text::node::{CodeBlock, TableData};
+use crate::text::node::{CodeBlock, CodeBlockRenderContext, TableData};
 use crate::text::range_highlight::{PendingReveal, RevealProgress};
 use crate::text::selection_adapter::PaintedHitTest;
 use crate::text::state::{LineSpan, SelectionFormat, TextViewState};
@@ -29,6 +29,21 @@ pub(crate) type CodeBlockActionsFn =
 
 pub(crate) type CodeBlockHighlighterFn =
     dyn Fn(&CodeBlock) -> Vec<(Range<usize>, gpui::HighlightStyle)> + Send + Sync;
+
+/// Type for a code-block presentation hook.
+///
+/// It receives the parsed [`CodeBlock`] and a [`CodeBlockRenderContext`]
+/// containing the built-in rendering and the document source/range, and
+/// returns the element to draw in its place.
+pub type CodeBlockRendererFn = dyn for<'a> Fn(
+        &CodeBlock,
+        CodeBlockRenderContext<'a>,
+        &mut Window,
+        &mut App,
+    ) -> AnyElement
+    + Send
+    + Sync
+    + 'static;
 
 /// Application-wide defaults for TextViews that do not provide explicit
 /// presentation or syntax-highlighting overrides.
@@ -293,6 +308,7 @@ pub struct TextView {
     max_lines: Option<usize>,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
+    code_block_renderer: Option<Arc<CodeBlockRendererFn>>,
     table_actions: Option<Arc<TableActionsFn>>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     link_hook: Option<Arc<LinkFn>>,
@@ -350,6 +366,7 @@ impl TextView {
             max_lines: None,
             code_block_actions: None,
             code_block_highlighter: None,
+            code_block_renderer: None,
             table_actions: None,
             link_click_handler: None,
             link_hook: None,
@@ -384,6 +401,7 @@ impl TextView {
             max_lines: None,
             code_block_actions: None,
             code_block_highlighter: None,
+            code_block_renderer: None,
             table_actions: None,
             link_click_handler: None,
             link_hook: None,
@@ -448,6 +466,7 @@ impl TextView {
             max_lines: None,
             code_block_actions: None,
             code_block_highlighter: None,
+            code_block_renderer: None,
             table_actions: None,
             link_click_handler: None,
             link_hook: None,
@@ -482,6 +501,7 @@ impl TextView {
             max_lines: None,
             code_block_actions: None,
             code_block_highlighter: None,
+            code_block_renderer: None,
             table_actions: None,
             link_click_handler: None,
             link_hook: None,
@@ -623,6 +643,37 @@ impl TextView {
     {
         self.code_block_actions = Some(Arc::new(move |code_block, window, cx| {
             f(&code_block, window, cx).into_any_element()
+        }));
+        self
+    }
+
+    /// Set a presentation hook for code blocks.
+    ///
+    /// The callback receives the parsed [`CodeBlock`] and a
+    /// [`CodeBlockRenderContext`] holding the built-in rendering plus the
+    /// document source and the block's source range. Return
+    /// [`CodeBlockRenderContext::into_default`] unchanged for blocks the hook
+    /// does not handle: the default path keeps selection, highlighting, copy
+    /// and source mapping exactly as before. Without a hook, code blocks
+    /// render unchanged.
+    ///
+    /// The hook runs on the UI thread during render; start any expensive work
+    /// (such as Mermaid layout/SVG rendering) asynchronously and cache it.
+    pub fn code_block_renderer<F, E>(mut self, renderer: F) -> Self
+    where
+        F: for<'a> Fn(
+                &CodeBlock,
+                CodeBlockRenderContext<'a>,
+                &mut Window,
+                &mut App,
+            ) -> E
+            + Send
+            + Sync
+            + 'static,
+        E: IntoElement + 'static,
+    {
+        self.code_block_renderer = Some(Arc::new(move |block, context, window, cx| {
+            renderer(block, context, window, cx).into_any_element()
         }));
         self
     }
@@ -1094,6 +1145,7 @@ impl Element for TextView {
             }
             state.code_block_actions = self.code_block_actions.clone();
             state.code_block_highlighter = code_block_highlighter;
+            state.code_block_renderer = self.code_block_renderer.clone();
             state.table_actions = self.table_actions.clone();
             state.link_click_handler = self.link_click_handler.clone();
             state.link_hook = self.link_hook.clone();

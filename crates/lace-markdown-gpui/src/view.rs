@@ -30,6 +30,8 @@ use gpui_kit::{
 };
 
 use crate::code;
+#[cfg(feature = "mordant-diagram")]
+use crate::diagram;
 use crate::extension;
 use crate::theme::MarkdownPalette;
 
@@ -504,6 +506,10 @@ impl MarkdownView {
             Some(actions) => actions(block, window, cx),
             None => code::render_code_block_actions(block, window, cx),
         });
+        #[cfg(feature = "mordant-diagram")]
+        {
+            view = view.code_block_renderer(diagram::render_mermaid_code_block);
+        }
         if let Some(highlighter) = self.code_highlighter_override.clone() {
             view = view.code_block_highlighter(move |block| highlighter(block));
         }
