@@ -113,6 +113,12 @@ pub mod restore;
 #[cfg(all(feature = "gpui-kit", feature = "mordant"))]
 pub mod syntax;
 
+/// Native GPUI Markdown surface on the Mordant backend (Phase 3):
+/// `MarkdownView`, `ChatMarkdown`, shared code styling, frontmatter cards and
+/// native MathML layout.
+#[cfg(all(feature = "gpui-kit", feature = "mordant"))]
+pub mod markdown;
+
 #[cfg(feature = "gpui-kit")]
 mod typography;
 

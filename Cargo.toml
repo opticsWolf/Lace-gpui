@@ -18,8 +18,8 @@ default = []
 # Pick a GPUI backend; `gpui-kit` alone names none:
 # - `gpui-fast`: GPUI Fast (longbridge/gpui-fast), the recommended backend.
 # - `gpui-pre`:  gpui 0.3.
-gpui-fast = ["gpui-kit", "gpui-kit/gpui-fast", "viz", "lace-viz-gpui/gpui-fast"]
-gpui-pre = ["gpui-kit", "gpui-kit/gpui-pre", "viz", "lace-viz-gpui/gpui-pre"]
+gpui-fast = ["gpui-kit", "gpui-kit/gpui-fast", "viz", "lace-viz-gpui/gpui-fast", "lace-markdown-gpui?/gpui-fast"]
+gpui-pre = ["gpui-kit", "gpui-kit/gpui-pre", "viz", "lace-viz-gpui/gpui-pre", "lace-markdown-gpui?/gpui-pre"]
 # Backend-neutral bridge; enabled by either backend feature.
 gpui-kit = ["dep:gpui-kit", "dep:serde", "dep:serde_json"]
 # `lace-viz` (pure mesh/scene/raster core) and its GPUI adapters, which back
@@ -34,14 +34,38 @@ wgpu = ["viz", "lace-viz-gpui/wgpu"]
 # gpui-fast's D3D11 dynamic textures. Windows + gpui-fast only; implies `wgpu`
 # and falls back to readback then CPU when sharing is unavailable.
 shared-texture = ["viz", "wgpu", "lace-viz-gpui/shared-texture"]
-# Lace's pure Markdown theme bridge (crates/lace-markdown) and, from Phase 1,
-# the derived GPUI HighlightTheme installed by `skin::publish`. Later phases
-# add the Mordant parser backend behind the same feature.
-mordant = ["gpui-kit", "dep:lace-markdown"]
+# Lace's pure Markdown theme bridge (crates/lace-markdown), its GPUI surface
+# (crates/lace-markdown-gpui: MarkdownView/ChatMarkdown/code/math/frontmatter)
+# and, from Phase 1, the derived GPUI HighlightTheme installed by
+# `skin::publish`. The Mordant parser backend itself is enabled in the patched
+# gpui-base crate through this feature.
+mordant = ["gpui-kit", "dep:lace-markdown", "dep:lace-markdown-gpui"]
 # `mordant` plus gpui-component's Syntect fallback highlighter and the pure
 # crate's Syntect conversion/import. When Tree-sitter is also enabled,
 # gpui-component chooses Tree-sitter and Syntect highlighting is not used.
 mordant-syntect = ["mordant", "gpui-kit/syntect", "lace-markdown/syntect"]
+# `mordant` plus gpui-component's preferred Tree-sitter highlighter with the
+# explicit desktop core language set (no `tree-sitter-languages`/all-grammars).
+# `gpui-kit/tree-sitter` itself supplies JSON support; the remaining features
+# add the explicit core languages. When both this and `mordant-syntect` are
+# enabled, Tree-sitter wins inside gpui-component.
+mordant-tree-sitter = [
+    "mordant",
+    "gpui-kit/tree-sitter",
+    "gpui-kit/tree-sitter-rust",
+    "gpui-kit/tree-sitter-toml",
+    "gpui-kit/tree-sitter-yaml",
+    "gpui-kit/tree-sitter-markdown",
+    "gpui-kit/tree-sitter-markdown-inline",
+    "gpui-kit/tree-sitter-bash",
+    "gpui-kit/tree-sitter-python",
+    "gpui-kit/tree-sitter-javascript",
+    "gpui-kit/tree-sitter-typescript",
+    "gpui-kit/tree-sitter-tsx",
+    "gpui-kit/tree-sitter-diff",
+    "gpui-kit/tree-sitter-html",
+    "gpui-kit/tree-sitter-css",
+]
 
 [dependencies]
 # Without default features, so only the chosen backend is built.
@@ -59,6 +83,9 @@ lace-viz = { path = "crates/lace-viz", optional = true }
 lace-viz-gpui = { path = "crates/lace-viz-gpui", optional = true, default-features = false }
 # Pure Markdown theme bridge; no GPUI dependency of its own.
 lace-markdown = { path = "crates/lace-markdown", optional = true, default-features = false }
+# GPUI Markdown surface on the Mordant backend. Backend feature mirrors this
+# crate's selected GPUI backend through the weak `?/` forwarding above.
+lace-markdown-gpui = { path = "crates/lace-markdown-gpui", optional = true, default-features = false }
 
 [dev-dependencies]
 # The backend follows this crate's own feature.
@@ -71,7 +98,7 @@ lace-widgets = { path = "lace-widgets", default-features = false }
 unused_dependencies = "allow"
 
 [workspace]
-members = [".", "crates/lace-markdown", "crates/lace-viz", "crates/lace-viz-gpui", "lace-widgets", "theme-studio"]
+members = [".", "crates/lace-markdown", "crates/lace-markdown-gpui", "crates/lace-viz", "crates/lace-viz-gpui", "lace-widgets", "theme-studio"]
 exclude = ["patches"]
 resolver = "3"
 

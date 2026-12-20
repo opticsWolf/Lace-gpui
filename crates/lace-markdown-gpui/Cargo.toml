@@ -1,0 +1,44 @@
+[package]
+name = "lace-markdown-gpui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "Lace's GPUI Markdown surface: MarkdownView, streaming chat segments, shared code styling, frontmatter cards and native MathML layout on the Mordant parser backend."
+repository = "https://github.com/opticsWolf/Lace-gpui"
+publish = false
+
+[features]
+default = ["gpui-fast"]
+# Pick a GPUI backend; mirrors the root crate and gpui-kit. The feature enables
+# the same backend on the direct gpui-base dependency so the patched
+# `gpui-base/mordant` seam resolves to one crate instance.
+gpui-fast = ["gpui-kit/gpui-fast", "gpui-base/gpui-fast"]
+gpui-pre = ["gpui-kit/gpui-pre", "gpui-base/gpui-pre"]
+
+[dependencies]
+gpui-kit = { version = "1.0", default-features = false, features = [
+    "component",
+    "assets",
+    "x11",
+    "web-threads",
+] }
+# The patched gpui-base crate provides the opt-in Mordant parser adapter and
+# the backend-neutral opaque extension registry.
+gpui-base = { version = "1.0.0", default-features = false, features = ["mordant"] }
+# Pure Lace Markdown theme types; no GPUI dependency.
+lace-markdown = { path = "../lace-markdown", default-features = false }
+# Minimal Mordant feature set needed for native math layout: the interactive
+# parser itself lives behind gpui-base's `mordant` feature. No diagram/linter/
+# chunker/highlighter/emoji features are enabled here.
+mordant = { version = "0.12", default-features = false, features = ["std", "math"] }
+# Safe XML parsing of Mordant's MathML output.
+roxmltree = "0.21"
+
+[dev-dependencies]
+# TestAppContext from the selected GPUI backend (enabled by the normal dep's
+# backend feature and unified with `test-support`).
+gpui-kit = { version = "1.0", default-features = false, features = ["test-support"] }
+
+[lints.cargo]
+unused_dependencies = "allow"
