@@ -569,6 +569,233 @@ impl MarkdownExtensions {
     }
 }
 
+/// Stable kind name for an opaque frontmatter block.
+pub const FRONTMATTER_EXTENSION_KIND: &str = "frontmatter";
+/// Stable kind name for opaque display math (`$$...$$`).
+pub const MATH_BLOCK_EXTENSION_KIND: &str = "math.block";
+/// Stable kind name for opaque inline math (`$...$`).
+pub const MATH_INLINE_EXTENSION_KIND: &str = "math.inline";
+/// Stable kind name for an opaque raw HTML block when `raw_html` is enabled.
+pub const HTML_BLOCK_EXTENSION_KIND: &str = "html.block";
+/// Stable kind name for an opaque raw HTML inline node when `raw_html` is enabled.
+pub const HTML_INLINE_EXTENSION_KIND: &str = "html.inline";
+
+/// Parsed data of the opaque `frontmatter` extension block.
+///
+/// The node's fallback text and Markdown are the exact original source range,
+/// so copying and selection stay lossless without a renderer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrontmatterData {
+    /// The YAML text between the opening and closing `---` delimiter lines,
+    /// without those delimiters.
+    pub raw_yaml: String,
+    /// Top-level YAML mapping entries rendered as plain strings, in source
+    /// order. Empty when the YAML was invalid or not a mapping.
+    pub entries: Vec<(String, String)>,
+}
+
+/// Parsed data of an opaque inline or display math node.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MathExtensionData {
+    /// The TeX source without its `$`/`$$` delimiters.
+    pub tex: String,
+    /// `true` for display math (`$$...$$`), `false` for inline `$...$`.
+    pub display: bool,
+}
+
+impl MathExtensionData {
+    pub fn new(tex: impl Into<String>, display: bool) -> Self {
+        Self {
+            tex: tex.into(),
+            display,
+        }
+    }
+
+    pub fn tex(&self) -> &str {
+        &self.tex
+    }
+
+    pub fn display(&self) -> bool {
+        self.display
+    }
+}
+
+/// Source payload of an opaque raw HTML node when `raw_html` is enabled.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RawHtmlExtensionData {
+    pub source: String,
+}
+
+/// Source payload of an unrecognized future parser extension node.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpaqueExtensionData {
+    pub kind: String,
+    pub source: String,
+}
+
+/// Context passed to backend-neutral renderers registered in
+/// [`DocumentExtensionRegistry`].
+///
+/// It carries no `markdown-rs`/`mdast` types: a renderer sees only the stable
+/// kind name, its parsed data, the source snippet/range and fallbacks.
+pub struct DocumentExtensionContext<'a> {
+    node: &'a MarkdownNode,
+    source: &'a str,
+}
+
+impl<'a> DocumentExtensionContext<'a> {
+    pub(crate) fn new(node: &'a MarkdownNode, source: &'a str) -> Self {
+        Self { node, source }
+    }
+
+    /// Stable kind name, e.g. `"frontmatter"`, `"math.block"`, `"math.inline"`.
+    pub fn kind(&self) -> &str {
+        self.node.name()
+    }
+
+    /// Read the typed payload stored on the opaque node.
+    pub fn data<T>(&self) -> Option<&T>
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        self.node.data::<T>()
+    }
+
+    /// Full document source the node's range indexes.
+    pub fn source(&self) -> &'a str {
+        self.source
+    }
+
+    /// Exact source bytes covered by the node, when it has a source range.
+    pub fn source_snippet(&self) -> Option<&'a str> {
+        let range = self.node.source_range()?;
+        self.source.get(range)
+    }
+
+    /// Full-document UTF-8 byte range of the node, delimiters included.
+    pub fn source_range(&self) -> Option<Range<usize>> {
+        self.node.source_range()
+    }
+
+    /// Plain-text fallback for copying/accessibility.
+    pub fn text(&self) -> &str {
+        self.node.as_text()
+    }
+
+    /// Markdown fallback for copy-as-source.
+    pub fn markdown(&self) -> &str {
+        self.node.as_markdown()
+    }
+
+    /// Accessible name, defaulting to the plain-text fallback.
+    pub fn accessibility_name(&self) -> &str {
+        self.node.accessibility_name()
+    }
+}
+
+/// Type for a backend-neutral opaque block renderer.
+pub type DocumentExtensionBlockRenderFn =
+    dyn for<'a> Fn(&DocumentExtensionContext<'a>, &mut Window, &mut App) -> AnyElement + Send + Sync;
+
+/// Type for a backend-neutral opaque inline renderer.
+///
+/// Returning `None` falls back to the Markdown extension renderers and then to
+/// the node's plain-text fallback.
+pub type DocumentExtensionInlineRenderFn = dyn for<'a> Fn(
+        &DocumentExtensionContext<'a>,
+        &InlineRenderContext,
+        &mut Window,
+        &mut App,
+    ) -> Option<InlineElement>
+    + Send
+    + Sync;
+
+/// Registry of native renderers for backend-neutral opaque extension nodes.
+///
+/// The Mordant adapter produces [`MarkdownNode`]s with kind names such as
+/// `"frontmatter"`, `"math.block"` and `"math.inline"`. Registering a renderer
+/// here replaces only the presentation: the parsed payload, source range,
+/// selection/copy mapping and plain/Markdown fallbacks stay on the node.
+/// Without a registered renderer the node renders as its fallback text and
+/// remains selectable/copyable.
+///
+/// Register it on the view with [`TextView::document_extensions`](super::TextView::document_extensions)
+/// or on a state with [`TextViewState::set_document_extensions`](super::TextViewState::set_document_extensions).
+/// Renderers run on the UI thread during render; do parsing/extraction ahead
+/// of time (on the parse thread), not inside the renderer.
+#[derive(Clone, Default)]
+pub struct DocumentExtensionRegistry {
+    block_renderers: HashMap<SharedString, Arc<DocumentExtensionBlockRenderFn>>,
+    inline_renderers: HashMap<SharedString, Arc<DocumentExtensionInlineRenderFn>>,
+}
+
+impl DocumentExtensionRegistry {
+    /// Register a native renderer for opaque blocks of `kind`.
+    pub fn block_renderer<F, E>(mut self, kind: impl Into<SharedString>, renderer: F) -> Self
+    where
+        F: for<'a> Fn(&DocumentExtensionContext<'a>, &mut Window, &mut App) -> E
+            + Send
+            + Sync
+            + 'static,
+        E: IntoElement,
+    {
+        let kind = kind.into();
+        self.block_renderers.insert(
+            kind,
+            Arc::new(move |context, window, cx| renderer(context, window, cx).into_any_element()),
+        );
+        self
+    }
+
+    /// Register a native renderer for opaque inlines of `kind`.
+    pub fn inline_renderer<F>(mut self, kind: impl Into<SharedString>, renderer: F) -> Self
+    where
+        F: for<'a> Fn(
+                &DocumentExtensionContext<'a>,
+                &InlineRenderContext,
+                &mut Window,
+                &mut App,
+            ) -> Option<InlineElement>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.inline_renderers
+            .insert(kind.into(), Arc::new(renderer));
+        self
+    }
+
+    /// Whether no renderers are registered.
+    pub fn is_empty(&self) -> bool {
+        self.block_renderers.is_empty() && self.inline_renderers.is_empty()
+    }
+
+    pub(crate) fn render_block(
+        &self,
+        node: &MarkdownNode,
+        source: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let renderer = self.block_renderers.get(node.name())?;
+        let context = DocumentExtensionContext::new(node, source);
+        Some(renderer(&context, window, cx))
+    }
+
+    pub(crate) fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        source: &str,
+        context: &InlineRenderContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<InlineElement> {
+        let renderer = self.inline_renderers.get(node.name())?;
+        let extension_context = DocumentExtensionContext::new(node, source);
+        renderer(&extension_context, context, window, cx)
+    }
+}
+
 /// Test fixture that exercises the same plugin registration path as applications.
 #[cfg(test)]
 pub(super) struct TestInlinePlugin {

@@ -20,8 +20,9 @@ use crate::{
     GlobalState, ScrollableMask, Scrollbar, StyledExt, h_flex,
     scrollable_mask::horizontal_scroll_area,
     text::{
-        CodeBlockActionsFn, CodeBlockHighlighterFn, Link, LinkClickHandlerFn, LinkFn,
-        MarkdownExtensions, MarkdownNode, TableActionsFn, TaskToggleEvent, TaskToggleHandlerFn,
+        CodeBlockActionsFn, CodeBlockHighlighterFn, DocumentExtensionRegistry, Link,
+        LinkClickHandlerFn, LinkFn, MarkdownExtensions, MarkdownNode, TableActionsFn,
+        TaskToggleEvent, TaskToggleHandlerFn,
         document::{NodeRenderOptions, PrevBlock, flow_position},
         hit_test::PaintedImage,
         inline::{
@@ -2993,6 +2994,12 @@ pub(crate) struct NodeContext {
     pub(crate) link_hook: Option<Arc<LinkFn>>,
     pub(crate) task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
     pub(crate) markdown_extensions: Arc<MarkdownExtensions>,
+    /// Native renderers for backend-neutral opaque extension nodes produced by
+    /// the Mordant adapter (`frontmatter`, `math.block`, `math.inline`, ...).
+    pub(crate) document_extensions: Arc<DocumentExtensionRegistry>,
+    /// The full document source, used to resolve an opaque node's source
+    /// snippet for its renderer.
+    pub(crate) source: SharedString,
     /// This frame's streamed fade-in, when any text is still fading.
     pub(crate) stream_fade: Option<Arc<StreamFadeFrame>>,
     /// The application's range highlights, when there are any.
@@ -3505,12 +3512,18 @@ impl Paragraph {
                 }
                 let rendered_node = node.clone();
                 let extensions = node_cx.markdown_extensions.clone();
+                let document_extensions = node_cx.document_extensions.clone();
+                let source = node_cx.source.clone();
                 items.push(InlineFlowItem::Object {
                     text: node.shared_text(),
                     accessibility_label: node.shared_accessibility_name(),
                     id: node.source_range().map_or(items.len(), |range| range.start),
                     renderer: Arc::new(move |context, window, cx| {
-                        extensions.render_inline(&rendered_node, context, window, cx)
+                        document_extensions
+                            .render_inline(&rendered_node, &source, context, window, cx)
+                            .or_else(|| {
+                                extensions.render_inline(&rendered_node, context, window, cx)
+                            })
                     }),
                     selected: child.custom_selection.clone(),
                     style: object_style,
@@ -4950,9 +4963,17 @@ impl BlockNode {
                 .into_any_element(),
             BlockNode::CodeBlock(code_block) => code_block.render(&options, node_cx, window, cx),
             BlockNode::Custom { node, state } => {
-                let inner = match node_cx.markdown_extensions.render_block(node, window, cx) {
+                let inner = match node_cx.document_extensions.render_block(
+                    node,
+                    &node_cx.source,
+                    window,
+                    cx,
+                ) {
                     Some(rendered) => rendered,
-                    None => div().child(node.as_text().to_string()).into_any_element(),
+                    None => match node_cx.markdown_extensions.render_block(node, window, cx) {
+                        Some(rendered) => rendered,
+                        None => div().child(node.as_text().to_string()).into_any_element(),
+                    },
                 };
 
                 div()
@@ -5333,6 +5354,9 @@ mod tests {
         let document = crate::text::document::ParsedDocument {
             source: source.into(),
             footnotes: None,
+            link_definitions: false,
+            frontmatter_open: false,
+            whole_parse: false,
             blocks: Arc::new(vec![block.clone()]),
         };
         assert!(!block.has_selection());
@@ -7428,6 +7452,9 @@ mod tests {
         let document = ParsedDocument {
             source: source.into(),
             footnotes: None,
+            link_definitions: false,
+            frontmatter_open: false,
+            whole_parse: false,
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("start")),
                 BlockNode::List {
@@ -7475,6 +7502,9 @@ mod tests {
         let document = ParsedDocument {
             source: source.into(),
             footnotes: None,
+            link_definitions: false,
+            frontmatter_open: false,
+            whole_parse: false,
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("before")),
                 BlockNode::Paragraph(image),
@@ -7497,6 +7527,9 @@ mod tests {
         let document = ParsedDocument {
             source: String::new().into(),
             footnotes: None,
+            link_definitions: false,
+            frontmatter_open: false,
+            whole_parse: false,
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("before")),
                 BlockNode::Paragraph(image_paragraph("alt", "u")),
@@ -7568,6 +7601,9 @@ mod tests {
         let document = ParsedDocument {
             source: String::new().into(),
             footnotes: None,
+            link_definitions: false,
+            frontmatter_open: false,
+            whole_parse: false,
             blocks: vec![
                 BlockNode::Heading {
                     level: 1,

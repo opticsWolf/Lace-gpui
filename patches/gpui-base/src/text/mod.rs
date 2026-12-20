@@ -24,6 +24,7 @@ mod text_view;
 mod utils;
 
 pub use editor_host::CaretAffinity;
+pub use format::{MarkdownBackend, MordantOptions};
 use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};
 pub use hit_test::SourceHit;
 pub use inline_element::*;

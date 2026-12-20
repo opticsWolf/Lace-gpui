@@ -12,7 +12,10 @@ use crate::StyledExt;
 use crate::input::a11y_text::A11yTextRuns;
 use crate::text::TextViewFormat;
 use crate::text::hit_test::PaintedMarker;
-use crate::text::markdown_ext::{MarkdownExtensions, MarkdownNode, MarkdownPlugin};
+use crate::text::format::{MarkdownBackend, MordantOptions};
+use crate::text::markdown_ext::{
+    DocumentExtensionRegistry, MarkdownExtensions, MarkdownNode, MarkdownPlugin,
+};
 use crate::text::node::{CodeBlock, TableData};
 use crate::text::range_highlight::{PendingReveal, RevealProgress};
 use crate::text::selection_adapter::PaintedHitTest;
@@ -298,6 +301,9 @@ pub struct TextView {
     image_source: Option<Arc<ImageSourceFn>>,
     reveal_handler: Option<Rc<RevealHandlerFn>>,
     markdown_extensions: Arc<MarkdownExtensions>,
+    document_extensions: Option<Arc<DocumentExtensionRegistry>>,
+    markdown_backend: MarkdownBackend,
+    mordant_options: MordantOptions,
     motion: Option<TextViewMotion>,
     selection_change_handler: Option<Rc<SelectionChangeHandlerFn>>,
 }
@@ -352,6 +358,9 @@ impl TextView {
             image_source: None,
             reveal_handler: None,
             markdown_extensions: Arc::default(),
+            document_extensions: None,
+            markdown_backend: MarkdownBackend::Native,
+            mordant_options: MordantOptions::default(),
             motion: None,
             selection_change_handler: None,
         }
@@ -383,6 +392,73 @@ impl TextView {
             image_source: None,
             reveal_handler: None,
             markdown_extensions: Arc::default(),
+            document_extensions: None,
+            markdown_backend: MarkdownBackend::Native,
+            mordant_options: MordantOptions::default(),
+            motion: None,
+            selection_change_handler: None,
+        }
+    }
+
+    /// Create a new Markdown text view with an explicit parser backend.
+    ///
+    /// The default remains [`Self::markdown`] with [`MarkdownBackend::Native`].
+    /// Passing [`MarkdownBackend::Mordant`] uses Mordant with default
+    /// [`MordantOptions`]; see also [`Self::markdown_mordant`].
+    pub fn markdown_with_backend(
+        id: impl Into<ElementId>,
+        markdown: impl Into<SharedString>,
+        backend: MarkdownBackend,
+    ) -> Self {
+        Self::markdown_mordant_with_options(id, markdown, backend, MordantOptions::default())
+    }
+
+    /// Create a new Markdown text view using the Mordant backend and explicit
+    /// options.
+    ///
+    /// Requires the `mordant` Cargo feature on `gpui-base`; without it the
+    /// source renders as literal plain text.
+    pub fn markdown_mordant(
+        id: impl Into<ElementId>,
+        markdown: impl Into<SharedString>,
+        options: MordantOptions,
+    ) -> Self {
+        Self::markdown_mordant_with_options(id, markdown, MarkdownBackend::Mordant, options)
+    }
+
+    fn markdown_mordant_with_options(
+        id: impl Into<ElementId>,
+        markdown: impl Into<SharedString>,
+        markdown_backend: MarkdownBackend,
+        mordant_options: MordantOptions,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            format: Some(TextViewFormat::Markdown),
+            text: Some(markdown.into()),
+            text_view_style: None,
+            inline_code_style: None,
+            list_style: None,
+            blockquote_style: None,
+            style: StyleRefinement::default(),
+            state: None,
+            selectable: true,
+            selection_format: SelectionFormat::default(),
+            scrollable: false,
+            max_lines: None,
+            code_block_actions: None,
+            code_block_highlighter: None,
+            table_actions: None,
+            link_click_handler: None,
+            link_hook: None,
+            link_tooltip: None,
+            task_toggle_handler: None,
+            image_source: None,
+            reveal_handler: None,
+            markdown_extensions: Arc::default(),
+            document_extensions: None,
+            markdown_backend,
+            mordant_options,
             motion: None,
             selection_change_handler: None,
         }
@@ -414,6 +490,9 @@ impl TextView {
             image_source: None,
             reveal_handler: None,
             markdown_extensions: Arc::default(),
+            document_extensions: None,
+            markdown_backend: MarkdownBackend::Native,
+            mordant_options: MordantOptions::default(),
             motion: None,
             selection_change_handler: None,
         }
@@ -684,6 +763,29 @@ impl TextView {
         self
     }
 
+    /// Replace the backend-neutral opaque extension renderer registry.
+    ///
+    /// Register native renderers for `frontmatter`, `math.block` and
+    /// `math.inline` nodes produced by the Mordant backend. Without a renderer
+    /// those nodes render their plain/Markdown fallback and stay selectable.
+    pub fn document_extensions(mut self, extensions: DocumentExtensionRegistry) -> Self {
+        self.document_extensions = Some(Arc::new(extensions));
+        self
+    }
+
+    /// Select the Markdown parser backend and Mordant options for the state
+    /// this view creates. Ignored when the view wraps an existing
+    /// [`TextViewState`], whose backend is fixed at creation.
+    pub fn markdown_backend(
+        mut self,
+        backend: MarkdownBackend,
+        options: MordantOptions,
+    ) -> Self {
+        self.markdown_backend = backend;
+        self.mordant_options = options;
+        self
+    }
+
     /// Set the motion policy; see [`TextViewMotion`]. Without one, the
     /// state's own policy applies, which plays no motion by default.
     pub fn motion(mut self, motion: TextViewMotion) -> Self {
@@ -891,13 +993,20 @@ impl Element for TextView {
         } else {
             let default_format = self.format.unwrap_or(TextViewFormat::Markdown);
             let default_text = self.text.clone().unwrap_or_default();
+            let markdown_backend = self.markdown_backend.clone();
+            let mordant_options = self.mordant_options.clone();
 
             let state = window.use_keyed_state(
                 SharedString::from(format!("{}/state", self.id)),
                 cx,
                 move |_, cx| {
                     if default_format == TextViewFormat::Markdown {
-                        TextViewState::markdown(default_text.as_str(), cx)
+                        TextViewState::markdown_with_backend(
+                            default_text.as_str(),
+                            markdown_backend,
+                            mordant_options,
+                            cx,
+                        )
                     } else {
                         TextViewState::html(default_text.as_str(), cx)
                     }
@@ -992,6 +1101,9 @@ impl Element for TextView {
             state.task_toggle_handler = self.task_toggle_handler.clone();
             state.image_source = self.image_source.clone();
             state.set_markdown_extensions(self.markdown_extensions.clone(), cx);
+            if let Some(document_extensions) = &self.document_extensions {
+                state.set_document_extensions(document_extensions.clone(), cx);
+            }
             if let Some(motion) = &self.motion {
                 state.set_motion(motion.clone());
             }

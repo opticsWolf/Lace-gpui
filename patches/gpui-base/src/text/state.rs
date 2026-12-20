@@ -23,12 +23,13 @@ use crate::{
     async_util::{Receiver, Sender, unbounded},
     input::{self, SelectAll, a11y_text::A11yTextRuns},
     text::{
-        CodeBlockActionsFn, CodeBlockHighlighterFn, LinkClickHandlerFn, LinkFn, MarkdownExtensions,
-        RangeHighlight, RangeHighlightError, RenderedText, SourceHit, TableActionsFn,
-        TaskToggleHandlerFn, TextViewStyle,
-        document::ParsedDocument,
+        CodeBlockActionsFn, CodeBlockHighlighterFn, DocumentExtensionRegistry, LinkClickHandlerFn,
+        LinkFn, MarkdownExtensions, RangeHighlight, RangeHighlightError, RenderedText, SourceHit,
+        TableActionsFn, TaskToggleHandlerFn, TextViewStyle,
+        document::{ParsedDocument, tail_requires_whole_parse},
+        format::{self, MarkdownBackend, MordantOptions},
         editor_host::CaretAffinity,
-        format, hit_test,
+        hit_test,
         node::{self, NodeContext},
         range_highlight::{
             LeafRemap, PendingReveal, RangeHighlightFrame, RenderedIndex, RevealRequest,
@@ -154,6 +155,12 @@ pub struct TextViewState {
     pub(super) link_tooltip_target: Option<((usize, Bounds<gpui::Pixels>), SharedString)>,
     pub(super) task_toggle_handler: Option<std::sync::Arc<TaskToggleHandlerFn>>,
     pub(super) markdown_extensions: Arc<MarkdownExtensions>,
+    /// Backend-neutral native renderers for opaque extension nodes.
+    pub(super) document_extensions: Arc<DocumentExtensionRegistry>,
+    /// Markdown parser backend fixed at state creation.
+    markdown_backend: MarkdownBackend,
+    /// Options for the Mordant parser, fixed at state creation.
+    mordant_options: MordantOptions,
 
     pub(super) is_selecting: bool,
     /// Logical ranges retained across compatible resource or presentation reflow.
@@ -197,18 +204,61 @@ pub struct TextViewState {
 }
 
 impl TextViewState {
-    /// Create a Markdown TextViewState.
+    /// Create a Markdown TextViewState using the default `markdown-rs` backend.
     pub fn markdown(text: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(TextViewFormat::Markdown, text, cx)
+        Self::new(
+            TextViewFormat::Markdown,
+            MarkdownBackend::Native,
+            MordantOptions::default(),
+            text,
+            cx,
+        )
+    }
+
+    /// Create a Markdown TextViewState using the Mordant backend with default
+    /// [`MordantOptions`].
+    ///
+    /// Requires the `mordant` Cargo feature; without it the source is shown as
+    /// literal plain text.
+    pub fn markdown_mordant(text: &str, cx: &mut Context<Self>) -> Self {
+        Self::markdown_with_backend(
+            text,
+            MarkdownBackend::Mordant,
+            MordantOptions::default(),
+            cx,
+        )
+    }
+
+    /// Create a Markdown TextViewState with an explicit backend and Mordant
+    /// options. The backend is fixed for the lifetime of the state.
+    pub fn markdown_with_backend(
+        text: &str,
+        backend: MarkdownBackend,
+        options: MordantOptions,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new(TextViewFormat::Markdown, backend, options, text, cx)
     }
 
     /// Create a HTML TextViewState.
     pub fn html(text: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(TextViewFormat::Html, text, cx)
+        Self::new(
+            TextViewFormat::Html,
+            MarkdownBackend::Native,
+            MordantOptions::default(),
+            text,
+            cx,
+        )
     }
 
     /// Create a new TextViewState.
-    fn new(format: TextViewFormat, text: &str, cx: &mut Context<Self>) -> Self {
+    fn new(
+        format: TextViewFormat,
+        markdown_backend: MarkdownBackend,
+        mordant_options: MordantOptions,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         let selection_adapter = TextViewSelectionAdapter::new(cx.entity().downgrade(), cx);
 
@@ -274,6 +324,9 @@ impl TextViewState {
             task_toggle_handler: None,
             image_source: None,
             markdown_extensions: Arc::default(),
+            document_extensions: Arc::default(),
+            markdown_backend,
+            mordant_options,
             is_selecting: false,
             preserve_inline_selection: false,
             auto_scroll: AutoScroll::default(),
@@ -462,6 +515,22 @@ impl TextViewState {
         }
     }
 
+    /// Replace the backend-neutral renderers for opaque extension nodes.
+    ///
+    /// Changing renderers only affects presentation; the next frame reads the
+    /// new registry without reparsing. See [`DocumentExtensionRegistry`].
+    pub fn set_document_extensions(
+        &mut self,
+        document_extensions: Arc<DocumentExtensionRegistry>,
+        cx: &mut Context<Self>,
+    ) {
+        if Arc::ptr_eq(&self.document_extensions, &document_extensions) {
+            return;
+        }
+        self.document_extensions = document_extensions;
+        cx.notify();
+    }
+
     /// Return the selected text, in the view's [`SelectionFormat`].
     pub fn selected_text(&self) -> String {
         self.selected_text_in(None)
@@ -600,6 +669,8 @@ impl TextViewState {
             },
             pending_text: text.to_string(),
             markdown_extensions: self.markdown_extensions.clone(),
+            markdown_backend: self.markdown_backend.clone(),
+            mordant_options: self.mordant_options.clone(),
         };
 
         // Keep small full replacements synchronous so their first layout has
@@ -1421,6 +1492,8 @@ impl Render for TextViewState {
             task_toggle_handler: self.task_toggle_handler.clone(),
             image_source: self.image_source.clone(),
             markdown_extensions: self.markdown_extensions.clone(),
+            document_extensions: self.document_extensions.clone(),
+            source: self.parsed_content.document.source.clone(),
             stream_fade,
             range_highlights: self.range_highlights.clone(),
             foregrounds: Default::default(),
@@ -1512,6 +1585,9 @@ impl Render for TextViewState {
 pub(crate) struct ParsedContent {
     pub(crate) document: ParsedDocument,
     pub(crate) node_cx: node::NodeContext,
+    /// Whether the last append update used the whole-document parse path even
+    /// if the resulting document does not persistently require it.
+    whole_append: bool,
 }
 
 struct UpdateFuture {
@@ -1571,6 +1647,8 @@ struct UpdateOptions {
     append: bool,
     mode: ParseMode,
     markdown_extensions: Arc<MarkdownExtensions>,
+    markdown_backend: MarkdownBackend,
+    mordant_options: MordantOptions,
 }
 
 impl UpdateOptions {
@@ -1603,9 +1681,9 @@ impl ParsedUpdate {
     /// The update `result` makes, the parse of `options`.
     fn new(options: &UpdateOptions, result: Result<ParsedContent, SharedString>) -> Self {
         let whole_append = options.append
-            && result
-                .as_ref()
-                .is_ok_and(|content| content.document.parses_whole());
+            && result.as_ref().is_ok_and(|content| {
+                content.document.parses_whole() || content.whole_append
+            });
         Self {
             revision: options.revision,
             full_parse: !options.append || whole_append,
@@ -1645,12 +1723,16 @@ fn parse_content(
     mut content: ParsedContent,
     options: &UpdateOptions,
 ) -> Result<ParsedContent, SharedString> {
+    content.whole_append = false;
     let mut node_cx = NodeContext {
         markdown_extensions: options.markdown_extensions.clone(),
         ..NodeContext::default()
     };
 
-    if options.append && content.document.parses_whole() {
+    if options.append
+        && (content.document.parses_whole()
+            || tail_requires_whole_parse(&content.document, &options.pending_text))
+    {
         return parse_whole_append(content, options);
     }
 
@@ -1683,7 +1765,12 @@ fn parse_content(
     }
 
     let new_document = match format {
-        TextViewFormat::Markdown => format::markdown::parse(&source, &mut node_cx),
+        TextViewFormat::Markdown => format::parse_markdown(
+            &source,
+            &options.markdown_backend,
+            &options.mordant_options,
+            &mut node_cx,
+        ),
         TextViewFormat::Html => format::html::parse(&source, &mut node_cx),
     }?;
 
@@ -1723,7 +1810,12 @@ fn parse_whole_append(
         ..NodeContext::default()
     };
     let source = format!("{}{}", content.document.source, options.pending_text);
-    let mut document = format::markdown::parse(&source, &mut node_cx)?;
+    let mut document = format::parse_markdown(
+        &source,
+        &options.markdown_backend,
+        &options.mordant_options,
+        &mut node_cx,
+    )?;
     for (block, old) in Arc::make_mut(&mut document.blocks)
         .iter_mut()
         .zip(content.document.blocks.iter())
@@ -1733,6 +1825,7 @@ fn parse_whole_append(
         }
     }
     content.document = document;
+    content.whole_append = options.append;
     Ok(content)
 }
 
@@ -2269,6 +2362,8 @@ mod tests {
             append: true,
             mode: ParseMode::Compatible,
             markdown_extensions: Arc::default(),
+            markdown_backend: MarkdownBackend::Native,
+            mordant_options: MordantOptions::default(),
         };
         let result = parse_content(TextViewFormat::Markdown, baseline, &options);
         ParsedUpdate::new(&options, result)
@@ -2629,6 +2724,8 @@ mod tests {
             append: true,
             mode: ParseMode::Compatible,
             markdown_extensions: Arc::default(),
+            markdown_backend: MarkdownBackend::Native,
+            mordant_options: MordantOptions::default(),
         };
 
         options.merge(UpdateOptions {
@@ -2637,6 +2734,8 @@ mod tests {
             append: false,
             mode: ParseMode::BaselineAck,
             markdown_extensions: Arc::default(),
+            markdown_backend: MarkdownBackend::Native,
+            mordant_options: MordantOptions::default(),
         });
         options.merge(UpdateOptions {
             revision: 3,
@@ -2644,6 +2743,8 @@ mod tests {
             append: true,
             mode: ParseMode::Compatible,
             markdown_extensions: Arc::default(),
+            markdown_backend: MarkdownBackend::Native,
+            mordant_options: MordantOptions::default(),
         });
 
         assert_eq!(options.revision, 3);
@@ -2659,6 +2760,8 @@ mod tests {
             append: false,
             mode: ParseMode::Replace,
             markdown_extensions: Arc::default(),
+            markdown_backend: MarkdownBackend::Native,
+            mordant_options: MordantOptions::default(),
         };
 
         options.merge(UpdateOptions {
@@ -2667,6 +2770,8 @@ mod tests {
             append: true,
             mode: ParseMode::Compatible,
             markdown_extensions: Arc::default(),
+            markdown_backend: MarkdownBackend::Native,
+            mordant_options: MordantOptions::default(),
         });
 
         assert_eq!(options.revision, 2);
@@ -2692,6 +2797,8 @@ mod tests {
                     ParseMode::Compatible
                 },
                 markdown_extensions: Arc::default(),
+                markdown_backend: MarkdownBackend::Native,
+                mordant_options: MordantOptions::default(),
             })
             .unwrap();
         }
@@ -2837,6 +2944,8 @@ mod tests {
             append: false,
             mode: ParseMode::Replace,
             markdown_extensions: Arc::default(),
+            markdown_backend: MarkdownBackend::Native,
+            mordant_options: MordantOptions::default(),
         };
         let content = parse_content(TextViewFormat::Markdown, ParsedContent::default(), &options)
             .expect("initial parse");
@@ -2849,6 +2958,8 @@ mod tests {
                 append: true,
                 mode: ParseMode::Compatible,
                 markdown_extensions: Arc::default(),
+                markdown_backend: MarkdownBackend::Native,
+                mordant_options: MordantOptions::default(),
             },
         )
         .expect("incremental parse");
@@ -2874,6 +2985,8 @@ mod tests {
                 append: false,
                 mode: ParseMode::Replace,
                 markdown_extensions: Arc::default(),
+                markdown_backend: MarkdownBackend::Native,
+                mordant_options: MordantOptions::default(),
             },
         )
         .expect("initial list parse");
@@ -2886,6 +2999,8 @@ mod tests {
                 append: true,
                 mode: ParseMode::Compatible,
                 markdown_extensions: Arc::default(),
+                markdown_backend: MarkdownBackend::Native,
+                mordant_options: MordantOptions::default(),
             },
         )
         .expect("streamed list continuation parse");
@@ -3302,6 +3417,8 @@ mod tests {
                 append: false,
                 mode: ParseMode::Replace,
                 markdown_extensions: Arc::default(),
+                markdown_backend: MarkdownBackend::Native,
+                mordant_options: MordantOptions::default(),
             };
             let new = parse_content(TextViewFormat::Markdown, ParsedContent::default(), &options)
                 .unwrap()
@@ -4297,4 +4414,14 @@ mod tests {
             });
         }
     }
+}
+
+#[cfg(all(test, feature = "mordant"))]
+mod mordant_state_tests {
+    include!("mordant_state_tests.rs");
+}
+
+#[cfg(all(test, not(feature = "mordant")))]
+mod mordant_no_feature_tests {
+    include!("mordant_no_feature_tests.rs");
 }
