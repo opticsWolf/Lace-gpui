@@ -631,6 +631,11 @@ fn publish(
     {
         let theme = Theme::global_mut(cx);
         apply_tokens(theme, tokens);
+        // Install the derived syntax theme with the rest of the palette, before
+        // `Theme::sync_base` rebuilds TextView defaults/highlighters so code
+        // and editor styling switch atomically.
+        #[cfg(all(feature = "gpui-kit", feature = "mordant"))]
+        crate::syntax::install_highlight_theme(theme, tokens, spec.name);
         if style == WidgetStyle::LaceBase {
             crate::base_style::BaseStyle::from_spec(spec, tokens).apply(theme, tokens);
         } else {

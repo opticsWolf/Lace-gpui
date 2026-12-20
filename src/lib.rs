@@ -108,6 +108,11 @@ pub mod floating;
 #[cfg(feature = "gpui-kit")]
 pub mod restore;
 
+/// Lace `Tokens` → syntax palette derivation and GPUI `HighlightTheme`
+/// installation (Mordant integration, Phase 1).
+#[cfg(all(feature = "gpui-kit", feature = "mordant"))]
+pub mod syntax;
+
 #[cfg(feature = "gpui-kit")]
 mod typography;
 

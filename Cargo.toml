@@ -34,6 +34,14 @@ wgpu = ["viz", "lace-viz-gpui/wgpu"]
 # gpui-fast's D3D11 dynamic textures. Windows + gpui-fast only; implies `wgpu`
 # and falls back to readback then CPU when sharing is unavailable.
 shared-texture = ["viz", "wgpu", "lace-viz-gpui/shared-texture"]
+# Lace's pure Markdown theme bridge (crates/lace-markdown) and, from Phase 1,
+# the derived GPUI HighlightTheme installed by `skin::publish`. Later phases
+# add the Mordant parser backend behind the same feature.
+mordant = ["gpui-kit", "dep:lace-markdown"]
+# `mordant` plus gpui-component's Syntect fallback highlighter and the pure
+# crate's Syntect conversion/import. When Tree-sitter is also enabled,
+# gpui-component chooses Tree-sitter and Syntect highlighting is not used.
+mordant-syntect = ["mordant", "gpui-kit/syntect", "lace-markdown/syntect"]
 
 [dependencies]
 # Without default features, so only the chosen backend is built.
@@ -49,6 +57,8 @@ serde_json = { version = "1", optional = true }
 # imports them, only `examples/lace_workbench.rs` does.
 lace-viz = { path = "crates/lace-viz", optional = true }
 lace-viz-gpui = { path = "crates/lace-viz-gpui", optional = true, default-features = false }
+# Pure Markdown theme bridge; no GPUI dependency of its own.
+lace-markdown = { path = "crates/lace-markdown", optional = true, default-features = false }
 
 [dev-dependencies]
 # The backend follows this crate's own feature.
@@ -61,7 +71,7 @@ lace-widgets = { path = "lace-widgets", default-features = false }
 unused_dependencies = "allow"
 
 [workspace]
-members = [".", "crates/lace-viz", "crates/lace-viz-gpui", "lace-widgets", "theme-studio"]
+members = [".", "crates/lace-markdown", "crates/lace-viz", "crates/lace-viz-gpui", "lace-widgets", "theme-studio"]
 exclude = ["patches"]
 resolver = "3"
 

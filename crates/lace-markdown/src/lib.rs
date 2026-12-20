@@ -1,0 +1,36 @@
+//! `lace-markdown` — the pure, GPUI-independent side of Lace's Markdown
+//! integration.
+//!
+//! Phase 1 provides the theme bridge described in
+//! `docs/plans/mordant-markdown-integration.md` (sections 6.2 and 7):
+//!
+//! - [`theme::palette::SyntaxPalette`] — Lace's canonical syntax, editor and
+//!   status palette, including all 41 GPUI `SyntaxColors` roles.
+//! - [`theme::mapping`] — the semantic role ↔ TextMate scope table and the
+//!   ordered probe stacks used by inverse import.
+//! - [`theme::zed`] — a Zed/GPUI-compatible `HighlightTheme` JSON model and
+//!   lossless file-model conversion between it and `SyntaxPalette`.
+//! - [`theme::syntect`] *(feature `syntect`)* — `SyntaxPalette` → Syntect
+//!   `Theme`.
+//! - [`theme::import`] — Syntect `Theme`, `.tmTheme` XML and (feature
+//!   `vscode-jsonc`) VSCode JSONC theme import into a `SyntaxPalette`, with a
+//!   [`theme::report::ConversionReport`] for everything approximate.
+//!
+//! This crate deliberately has no GPUI or `gpui-kit` dependency. JSON is the
+//! bridge to the GPUI `HighlightTheme` type, whose fields are not all
+//! constructible from outside `gpui-component`.
+
+pub mod theme;
+
+pub use theme::mapping::{RoleMapping, MAPPINGS};
+pub use theme::palette::{
+    Color, EditorColors, FontStyle, RoleStyle, StatusColors, SyntaxColors, SyntaxPalette,
+    SyntaxRole,
+};
+pub use theme::report::{
+    ConversionReport, DroppedTokenBackground, InferredRole, WeightCollapse,
+};
+pub use theme::zed::{
+    Appearance, HighlightTheme, HighlightThemeStyle, ZedJsonError, ZedStatusColors,
+    ZedSyntaxColors, ZedThemeStyle,
+};
