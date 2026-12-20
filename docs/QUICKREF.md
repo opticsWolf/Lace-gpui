@@ -385,10 +385,14 @@ re-exports `MediaPolicy`).
   footnote anchors/backlinks are exempt from `allow_fragments(false)`.
 - Export math uses Lace's bounded KaTeX renderer (shared context, 64-entry
   FIFO cache, 16 KiB source / 256 KiB output caps; failures become escaped
-  `katex-error` spans). Export theme registration allows
+  `katex-error` spans). Export theme registration calls Mordant 0.13's
+  `register_syntect_theme` directly (no `.tmTheme` XML serialization), allows
   `MAX_REGISTERED_EXPORT_THEMES` (32) distinct palettes, then returns
   `ExportErrorKind::ThemeRegistration` while same-palette cache hits still
-  succeed.
+  succeed; registered entries persist in Mordant's process-global registry
+  because 0.13 has no removal API. Export Mermaid diagrams use
+  `mordant::diagram::render_mermaid_svg` for SVG generation and keep Lace's
+  HTML wrapper because Mordant 0.13 still emits a stray closing `</div>`.
 - Headless chunk ranges are AST/line-aware and preserve required indentation
   and reported block kinds when reparsed; link-reference definitions are
   skipped. Outline builds one line index per request.
@@ -414,7 +418,11 @@ re-exports `MediaPolicy`).
   `lace_markdown::render_svg(source, &palette) -> Result<String, MermaidError>`
   returns bare `<svg>...</svg>` (no HTML wrapper). `render_svg_with_options`
   takes `MermaidRenderOptions` (`with_max_source_bytes`); `MermaidErrorKind`
-  distinguishes `EmptySource`, `SourceTooLarge`, `Render` and `Panic`.
+  distinguishes `EmptySource`, `SourceTooLarge`, `Render` and `Panic`. Rendering
+  delegates to published Mordant 0.13's `mordant::diagram::render_mermaid_svg`
+  with Lace's Syntect theme bridge; `lace-markdown` has no direct
+  `mermaid-rs-renderer` dependency, and Mordant's panic errors map to
+  `MermaidErrorKind::Panic`.
 - **Math in GPUI:** inline `$...$` and display `$$...$$` become opaque
   `math.inline`/`math.block` nodes; `lace_markdown_gpui::math` converts TeX on
   GPUI background tasks via a shared `KatexContext` and uncached `katex-rs`

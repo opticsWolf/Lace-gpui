@@ -6,18 +6,12 @@
 //! non-panicking [`MermaidError`]. No `mermaid_rs_renderer` (or Mordant
 //! wrapper) theme type is exposed in any public signature.
 //!
-//! Theme derivation uses the shared palette: `SyntaxPalette` → Syntect
-//! `Theme` → `mordant::mermaid_theme::derive_mermaid_theme`, then
-//! `mermaid_rs_renderer::render_with_options` with the default layout. The
-//! renderer is synchronous CPU work; the GPUI layer spawns it on a background
-//! executor and caches results.
-//!
-//! TODO(release): once `mordant::diagram::render_mermaid_svg` is published on
-//! crates.io, delegate [`render_svg_with_options`] to that helper while
-//! keeping this exact Lace public API and behaviour. Until then, this module
-//! calls `mordant::mermaid_theme::derive_mermaid_theme` plus the published
-//! `mermaid-rs-renderer` 0.3 directly (same dependency line as Mordant's
-//! `diagram` feature).
+//! Rendering delegates to published Mordant 0.13's
+//! `mordant::diagram::render_mermaid_svg` with a Syntect theme derived from
+//! the palette (`SyntaxPalette` → Syntect `Theme`); Mordant derives the
+//! Mermaid colors and wraps the default-layout renderer with panic handling.
+//! The renderer is synchronous CPU work; the GPUI layer spawns it on a
+//! background executor and caches results.
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -137,20 +131,14 @@ pub fn render_svg_with_options(
         ));
     }
 
-    // Convert through Lace's shared theme bridge, then derive Mermaid colors
-    // with Mordant's public helper. `rs_theme` stays internal to this call.
+    // Convert through Lace's shared theme bridge, then let Mordant derive the
+    // Mermaid colors and render the standalone SVG.
     let syntect_theme = palette_to_syntect(palette);
-    let derived = mordant::mermaid_theme::derive_mermaid_theme(&syntect_theme);
-    let render_options = mermaid_rs_renderer::RenderOptions {
-        theme: derived.rs_theme,
-        layout: mermaid_rs_renderer::LayoutConfig::default(),
-    };
 
     // The renderer is pure Rust and should not panic on arbitrary source, but
     // treat untrusted input defensively and convert any panic into an error.
     let svg = catch_render(|| {
-        mermaid_rs_renderer::render_with_options(source, render_options)
-            .map_err(|error| format!("{error:#}"))
+        mordant::diagram::render_mermaid_svg(source, Some(&syntect_theme))
     })?;
 
     let trimmed = svg.trim_start();
@@ -168,18 +156,26 @@ fn catch_render(
 ) -> Result<String, MermaidError> {
     match catch_unwind(AssertUnwindSafe(render)) {
         Ok(Ok(svg)) => Ok(svg),
-        Ok(Err(message)) => Err(MermaidError::new(
+        Ok(Err(message)) => Err(classify_render_error(message)),
+        Err(_) => Err(MermaidError::new(
+            MermaidErrorKind::Panic,
+            "Mermaid renderer panicked",
+        )),
+    }
+}
+
+fn classify_render_error(message: String) -> MermaidError {
+    if message.starts_with("Mermaid renderer panicked") {
+        MermaidError::new(MermaidErrorKind::Panic, message)
+    } else {
+        MermaidError::new(
             MermaidErrorKind::Render,
             if message.trim().is_empty() {
                 "Mermaid syntax error".to_owned()
             } else {
                 message
             },
-        )),
-        Err(_) => Err(MermaidError::new(
-            MermaidErrorKind::Panic,
-            "Mermaid renderer panicked",
-        )),
+        )
     }
 }
 
@@ -301,6 +297,15 @@ mod tests {
     fn panic_is_caught_and_reported_as_error() {
         let error = catch_render(|| panic!("synthetic renderer panic"))
             .expect_err("panic becomes error");
+        assert_eq!(error.kind(), MermaidErrorKind::Panic);
+        assert!(error.to_string().contains("panicked"));
+    }
+
+    #[test]
+    fn mordant_panic_error_message_is_classified_as_panic() {
+        let error = classify_render_error(
+            "Mermaid renderer panicked while rendering diagram".to_string(),
+        );
         assert_eq!(error.kind(), MermaidErrorKind::Panic);
         assert!(error.to_string().contains("panicked"));
     }

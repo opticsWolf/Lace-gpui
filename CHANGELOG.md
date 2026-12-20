@@ -6,6 +6,22 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Upgraded `mordant` from 0.12.0 to 0.13.0 across `lace-markdown`,
+  `lace-markdown-gpui`, the patched `gpui-base` crate and their lockfiles.
+- HTML export registers palette-derived Syntect themes directly with
+  `mordant::highlighter::register_syntect_theme` instead of serializing
+  `.tmTheme` XML and calling `register_custom_theme`.
+- Pure Mermaid rendering and export Mermaid SVG generation now use the
+  published `mordant::diagram::render_mermaid_svg` helper; the direct
+  `mermaid-rs-renderer` dependency was removed from `lace-markdown`. Export
+  keeps its own server-mode HTML wrapper because Mordant 0.13 still emits a
+  stray closing `</div>`.
+- Math rendering and export continue to use Lace's own bounded `katex-rs`
+  renderers instead of Mordant 0.13's math HTML extensions, whose process-global
+  memoization caches remain unbounded.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added

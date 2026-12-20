@@ -1,6 +1,6 @@
 //! Lace-owned, bounded KaTeX rendering for HTML export.
 //!
-//! Published Mordant 0.12's math renderer extensions call an unbounded
+//! Published Mordant 0.13's math renderer extensions call an unbounded
 //! process-global `render_math_cached` map. Export instead renders with one
 //! shared `KatexContext` and Lace's own small FIFO-bounded cache plus source
 //! and output size caps. Panics and parse errors become HTML-escaped error

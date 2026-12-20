@@ -36,7 +36,7 @@ lace-markdown = { path = "../lace-markdown", default-features = false }
 # Minimal Mordant feature set needed for native math layout: the interactive
 # parser itself lives behind gpui-base's `mordant` feature. No diagram/linter/
 # chunker/highlighter/emoji features are enabled here.
-mordant = { version = "0.12", default-features = false, features = ["std", "math"] }
+mordant = { version = "0.13", default-features = false, features = ["std", "math"] }
 # Uncached TeX -> MathML conversion with a Lace-owned shared context and
 # bounded model cache. Same `katex-rs` version already pulled by Mordant's
 # `math` feature; no new transitive crates.

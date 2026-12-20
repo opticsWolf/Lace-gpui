@@ -2,7 +2,7 @@
 //!
 //! TeX is converted to MathML with an uncached `katex-rs` render path using a
 //! single Lace-owned shared `KatexContext`, so Lace does not grow Mordant
-//! 0.12's unbounded process-global math cache. This module parses and
+//! Mordant 0.13's unbounded process-global math cache. This module parses and
 //! validates that markup safely with `roxmltree` once per normalized
 //! `(tex, display)` model, rejects `<merror>`/unsupported elements, and caches
 //! a bounded LRU of validated layout models. Typography and theme colors are
@@ -398,7 +398,7 @@ pub(crate) fn precheck_math_source(tex: &str) -> Result<(), MathError> {
 
 /// Convert TeX to MathML with a shared `KatexContext` and no process cache.
 ///
-/// Settings match Mordant 0.12's `render_math(..., "mathml")` path:
+/// Settings match Mordant 0.13's `render_math(..., "mathml")` path:
 /// display mode as requested, MathML-only output, warn-and-continue strict
 /// mode and trust disabled. Panics in the renderer are caught.
 fn convert_tex_to_mathml(tex: &str, display: bool) -> Result<String, MathError> {

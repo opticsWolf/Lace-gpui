@@ -192,7 +192,7 @@ source (UTF-8 SharedString)
      MarkdownBackend::Native  (markdown-rs, default, unchanged)
      MarkdownBackend::Mordant (opt-in; requires gpui-base feature `mordant`)
   │
-  ▼  Mordant 0.12 parser built from MordantOptions
+  ▼  Mordant 0.13 parser built from MordantOptions
      core CommonMark + GFM tables/tasks/strikethrough + footnotes
      + closed YAML frontmatter + inline/block math
      (never registers the diagram parser extension in the live path)
@@ -347,37 +347,33 @@ headless features re-export the pure export/harness helpers and
 and `MediaPolicy` are owned by `lace-markdown`; when `mordant` is also enabled
 the GPUI surface re-exports `MediaPolicy`.
 
-### Upstream Mordant 0.12 boundaries and release shims
+### Upstream Mordant 0.13 boundaries
 
-Lace uses published `mordant 0.12.0` with `default-features = false` and
-enables only the engines each crate needs. The `dev_gpui` branch carries two
-planned public helpers that are not yet published: a public
-`highlighter::register_syntect_theme` and a bare
-`mordant::diagram::render_mermaid_svg`. Until those land on crates.io, Lace
-uses documented shims with `TODO(release)` markers:
+Lace uses published `mordant 0.13.0` with `default-features = false` and
+enables only the engines each crate needs:
 
-- HTML export generates a `.tmTheme` plist from the Lace palette, registers it
-  through published `highlighter::register_custom_theme` under a deterministic
+- HTML export registers the palette-derived Syntect `Theme` directly through
+  `mordant::highlighter::register_syntect_theme` under a deterministic
   content-derived name, and caches successful normalized registrations
   process-wide; it skips registration when highlighting is off or the AST has
   no code blocks. Lace caps distinct palettes registered through this path at
   `MAX_REGISTERED_EXPORT_THEMES` (32) and fails deterministically with
   `ExportErrorKind::ThemeRegistration` beyond the cap (same-palette cache hits
-  still succeed). Published Mordant has no theme-removal API, so palettes
-  already registered stay in its process-global registry for the process
-  lifetime (a documented limitation; content names avoid collisions). The TODO
-  is to call `register_syntect_theme` (or a bounded/removable registry) when
-  published.
-- Pure Mermaid renders through published
-  `mordant::mermaid_theme::derive_mermaid_theme(&palette_to_syntect(palette))`
-  and `mermaid_rs_renderer::render_with_options` directly. Lace's public API
-  exposes only `SyntaxPalette`, `MermaidRenderOptions` and `MermaidError`; it
-  never leaks renderer theme types. The TODO is to delegate to
-  `mordant::diagram::render_mermaid_svg` once published.
-- Export implements its own server-mode Mermaid renderer
-  (`<div class="mermaid">` with standalone SVG, escaped `<pre>` fallback)
-  because published 0.12's diagram HTML renderer emits a stray closing
-  `</div>`. The TODO is to delegate when that is fixed upstream.
+  still succeed). Published Mordant 0.13 still has no theme-removal API, so
+  palettes already registered stay in its process-global registry for the
+  process lifetime (a documented limitation; content names avoid collisions).
+- Pure Mermaid calls `mordant::diagram::render_mermaid_svg(source,
+  Some(&palette_to_syntect(palette)))` directly; `lace-markdown` no longer
+  depends on `mermaid-rs-renderer` directly. Lace's public API exposes only
+  `SyntaxPalette`, `MermaidRenderOptions` and `MermaidError`, and never leaks
+  renderer theme types.
+- Export uses `mordant::diagram::render_mermaid_svg` for SVG generation but
+  keeps its own server-mode HTML wrapper (`<div class="mermaid">` with the
+  standalone SVG and escaped `<pre>` fallback) because published Mordant 0.13's
+  diagram HTML renderer still emits a stray closing `</div>` on node exit.
+- Math rendering (GPUI and export) uses Lace's own bounded `katex-rs` renderers
+  instead of Mordant 0.13's math HTML renderer extensions, whose process-global
+  memoization maps are unbounded.
 - The diagram parser extension is only registered for headless export when
   diagrams are enabled; the live GPUI parser never registers it, so Mermaid
   fences remain `CodeBlock`s. The `mordant` engine set stays minimal
@@ -465,9 +461,10 @@ uses documented shims with `TODO(release)` markers:
 - **Published-theme registry lifetime.** Export palette registration is capped
   at `MAX_REGISTERED_EXPORT_THEMES` (32) with a deterministic
   `ThemeRegistration` error past the cap, but palettes already registered
-  remain in Mordant 0.12's process-global theme registry because published
-  Mordant has no removal API; the `.tmTheme` and direct Mermaid-renderer shims
-  in `lace-markdown` remain until the `dev_gpui` helpers are published.
+  remain in Mordant 0.13's process-global theme registry because published
+  Mordant has no removal API. Export also keeps its own Mermaid HTML wrapper
+  because Mordant 0.13 still emits a stray closing `</div>`; SVG rendering
+  itself delegates to `mordant::diagram::render_mermaid_svg`.
 - **Demo and CI gaps.** There is no dedicated viewer/chat example or Theme
   Studio Markdown pane, and no CI workflow is committed yet (feature-matrix
   checks are run manually). The repository now includes the CommonMark 0.31.2

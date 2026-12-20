@@ -12,7 +12,7 @@
 //! the closed-frontmatter eligibility check: unclosed or non-YAML frontmatter
 //! is parsed as ordinary Markdown so headings and body chunks are preserved,
 //! while a valid closed frontmatter block is consumed. The linter delegates
-//! rule/fix logic to published Mordant 0.12 while exposing only Lace-owned
+//! rule/fix logic to published Mordant 0.13 while exposing only Lace-owned
 //! option/result types; the chunker drives top-level block classification from
 //! Lace's configured Mordant AST (see [`chunker`] docs) instead of published
 //! `MarkdownChunker`, whose GFM table parser is unconditional.
@@ -383,7 +383,7 @@ pub mod lint {
     /// Mordant's markdownlint-style rules.
     ///
     /// This wraps `mordant::linter::run_lint`; rule semantics and fixability
-    /// come from Mordant 0.12. Panics are caught and returned as
+    /// come from Mordant 0.13. Panics are caught and returned as
     /// [`HarnessError`].
     pub fn lint(source: &str, options: &LintOptions) -> Result<Vec<LintViolation>, HarnessError> {
         if config::exceeds_block_nesting_depth(source) {
@@ -951,7 +951,7 @@ pub mod chunker {
     ///
     /// Chunk boundaries and kinds are derived from Lace's configured Mordant
     /// parser AST (the same core/GFM/footnotes/frontmatter/math policy used by
-    /// HTML export and outline) rather than published Mordant 0.12's
+    /// HTML export and outline) rather than published Mordant 0.13's
     /// `MarkdownChunker`, whose GFM table parser is unconditional. Headings
     /// are treated as context (not yielded as body chunks) and non-content
     /// blocks such as thematic breaks, raw HTML blocks, link reference

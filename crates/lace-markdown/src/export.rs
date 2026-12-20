@@ -1,5 +1,5 @@
 //! Headless, GPUI-independent Markdown -> HTML export through published
-//! Mordant 0.12 (plan sections 6.2, 7.6, 10.3, 13 and 14).
+//! Mordant 0.13 (plan sections 6.2, 7.6, 10.3, 13 and 14).
 //!
 //! The public API is Lace-owned: callers pass a [`SyntaxPalette`] and
 //! [`HtmlExportOptions`], and receive an HTML string or a structured
@@ -62,49 +62,45 @@
 //! export parse only and never for the live GPUI parser. Diagram rendering
 //! mirrors Mordant's server-mode HTML output (`<div class="mermaid">` with a
 //! standalone SVG derived from the Lace palette, falling back to
-//! `<pre class="mermaid">` escaped source on failure), using Lace's own
-//! contained renderer because published 0.12's `diagram_html_renderer_extension`
-//! emits a stray closing `</div>` on node exit. When `diagrams` is disabled,
-//! Mermaid fences remain ordinary code blocks.
+//! `<pre class="mermaid">` escaped source on failure). SVG generation uses
+//! `mordant::diagram::render_mermaid_svg`; Lace keeps its own small HTML
+//! wrapper because published Mordant 0.13's `diagram_html_renderer_extension`
+//! still emits a stray closing `</div>` on node exit. When `diagrams` is
+//! disabled, Mermaid fences remain ordinary code blocks.
 //!
 //! Math (`$...$`, `$$...$$` and ```` ```math ```` / ```` ```latex ```` fences)
 //! is rendered by Lace's own renderer in `crate::math_render` using a shared
 //! KaTeX context, a bounded FIFO cache and source/output size caps. Export does
-//! not call published Mordant 0.12's math HTML renderer extensions because
+//! not call published Mordant 0.13's math HTML renderer extensions because
 //! their process-global memoization map is unbounded; parse errors, size-cap
 //! rejections and caught panics render HTML-escaped `katex-error` spans. No
 //! katex or Mordant type appears in the public API.
 //!
-//! Syntax highlighting uses a `.tmTheme` generated from
-//! [`SyntaxPalette`] -> Syntect `Theme` and registered with
-//! `mordant::highlighter::register_custom_theme` under a deterministic
+//! Syntax highlighting converts [`SyntaxPalette`] -> Syntect `Theme` and
+//! registers the prebuilt theme directly with
+//! `mordant::highlighter::register_syntect_theme` under a deterministic
 //! content-hash name. Registration is on-demand: it is skipped when
 //! `highlighting` is disabled or when the parsed AST contains no `CodeBlock`
 //! node (for example, a diagram-only or prose-only document). Successful
 //! registrations are cached process-wide in Lace keyed by the normalized
-//! theme data, so repeated exports with the same palette neither re-serialize
-//! the `.tmTheme` nor call into Mordant's globally write-locked registry
-//! again. Lace bounds the number of distinct export palettes registered through
-//! this path to [`MAX_REGISTERED_EXPORT_THEMES`]: once the bound is reached,
-//! same-palette cache hits still succeed, while a new palette fails
-//! deterministically with [`ExportErrorKind::ThemeRegistration`] explaining the
-//! limit rather than silently using wrong colors. Content-derived names avoid
-//! collisions between Lace themes and a Lace-side collision guard adds a
-//! deterministic suffix if two distinct palettes ever hash to the same name.
+//! theme data, so repeated exports with the same palette neither clone/register
+//! the theme nor acquire Mordant's globally write-locked registry again. Lace
+//! bounds the number of distinct export palettes registered through this path
+//! to [`MAX_REGISTERED_EXPORT_THEMES`]: once the bound is reached, same-palette
+//! cache hits still succeed, while a new palette fails deterministically with
+//! [`ExportErrorKind::ThemeRegistration`] explaining the limit rather than
+//! silently using wrong colors. Content-derived names avoid collisions between
+//! Lace themes and a Lace-side collision guard adds a deterministic suffix if
+//! two distinct palettes ever hash to the same name.
 //!
-//! Remaining upstream limitation: published Mordant 0.12's highlighter theme
+//! Remaining upstream limitation: published Mordant 0.13's highlighter theme
 //! registry has no removal API, so palettes already registered through Lace
 //! remain in Mordant's process-global registry for the lifetime of the process.
 //! Lace's [`MAX_REGISTERED_EXPORT_THEMES`] bound limits further growth from
 //! export calls, but does not reclaim those entries; a truly bounded/removable
 //! registry requires an upstream Mordant release.
 //!
-//! TODO(release): once `mordant::highlighter::register_syntect_theme` (and a
-//! removable/bounded theme registry) is published on crates.io, register the
-//! Syntect `Theme` directly without the global registry lifetime limitation
-//! and drop the `.tmTheme` serialization/registration shim while keeping this
-//! public API.
-//! TODO(release): once the published Mordant diagram HTML renderer no longer
+//! TODO(upstream): once the published Mordant diagram HTML renderer no longer
 //! emits the extra closing tag, delegate the server-mode diagram renderer in
 //! this module to it.
 
@@ -143,7 +139,7 @@ const MAX_EXPORT_MERMAID_SOURCE_BYTES: usize = 128 * 1024;
 /// Same-palette exports reuse the cached registration even at the cap. A new
 /// distinct palette beyond this bound fails with
 /// [`ExportErrorKind::ThemeRegistration`]. This limits Lace-initiated growth;
-/// registered themes remain in published Mordant 0.12's registry for the
+/// registered themes remain in published Mordant 0.13's registry for the
 /// process lifetime because it has no removal API.
 pub const MAX_REGISTERED_EXPORT_THEMES: usize = 32;
 
@@ -362,8 +358,6 @@ fn render_html_inner(
         let theme = syntect_theme
             .as_ref()
             .expect("syntect theme is built when highlighting is needed");
-        // TODO(release): replace this `.tmTheme` shim with
-        // `mordant::highlighter::register_syntect_theme` once it is published.
         Some(ensure_theme_registered(theme)?)
     } else {
         None
@@ -905,15 +899,14 @@ impl RendererOptions for ExportDiagramOptions {}
 
 struct ExportDiagramRenderer {
     writer: html::Writer,
-    resolved: mermaid_rs_renderer::theme::Theme,
+    theme: SyntectTheme,
 }
 
 impl ExportDiagramRenderer {
     fn new(html_options: html::Options, options: ExportDiagramOptions) -> Self {
-        let resolved = mordant::mermaid_theme::derive_mermaid_theme(&options.theme).rs_theme;
         Self {
             writer: html::Writer::with_options(html_options),
-            resolved,
+            theme: options.theme,
         }
     }
 }
@@ -941,13 +934,7 @@ impl<W: mordant::renderer::TextWrite> RenderNode<W> for ExportDiagramRenderer {
             None
         } else {
             match catch_unwind(AssertUnwindSafe(|| {
-                mermaid_rs_renderer::render_with_options(
-                    &diagram_source,
-                    mermaid_rs_renderer::RenderOptions {
-                        theme: self.resolved.clone(),
-                        layout: mermaid_rs_renderer::LayoutConfig::default(),
-                    },
-                )
+                mordant::diagram::render_mermaid_svg(&diagram_source, Some(&self.theme))
             })) {
                 Ok(Ok(svg)) => Some(svg),
                 _ => None,
@@ -987,89 +974,8 @@ where
 }
 
 // ---------------------------------------------------------------------------
-// SyntaxPalette / Syntect Theme -> .tmTheme plist XML
+// Theme naming and normalized signatures
 // ---------------------------------------------------------------------------
-
-/// Serialize a Syntect `Theme` to a minimal `.tmTheme` plist XML document
-/// accepted by `mordant::highlighter::register_custom_theme` (and
-/// `syntect::highlighting::ThemeSet::load_from_reader`).
-fn theme_to_tmtheme(theme: &SyntectTheme) -> String {
-    let mut out = String::with_capacity(4096 + theme.scopes.len() * 160);
-    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    out.push_str("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n");
-    out.push_str("<plist version=\"1.0\">\n<dict>\n");
-    out.push_str("<key>name</key>\n<string>");
-    let name = theme
-        .name
-        .as_deref()
-        .filter(|name| !name.is_empty())
-        .unwrap_or("Lace Markdown");
-    push_xml_escaped(&mut out, name);
-    out.push_str("</string>\n");
-
-    out.push_str("<key>settings</key>\n<array>\n");
-    out.push_str("<dict>\n<key>settings</key>\n<dict>\n");
-    let settings = &theme.settings;
-    push_setting_color(&mut out, "foreground", settings.foreground);
-    push_setting_color(&mut out, "background", settings.background);
-    push_setting_color(&mut out, "caret", settings.caret);
-    push_setting_color(&mut out, "lineHighlight", settings.line_highlight);
-    push_setting_color(&mut out, "gutter", settings.gutter);
-    push_setting_color(&mut out, "gutterForeground", settings.gutter_foreground);
-    push_setting_color(&mut out, "selection", settings.selection);
-    out.push_str("</dict>\n</dict>\n");
-
-    for item in &theme.scopes {
-        out.push_str("<dict>\n<key>scope</key>\n<string>");
-        push_xml_escaped(&mut out, &scope_selectors_to_string(&item.scope));
-        out.push_str("</string>\n<key>settings</key>\n<dict>\n");
-        push_setting_color(&mut out, "foreground", item.style.foreground);
-        push_setting_color(&mut out, "background", item.style.background);
-        if let Some(font_style) = item.style.font_style {
-            let mut flags = Vec::new();
-            if font_style.contains(SyntectFontStyle::BOLD) {
-                flags.push("bold");
-            }
-            if font_style.contains(SyntectFontStyle::UNDERLINE) {
-                flags.push("underline");
-            }
-            if font_style.contains(SyntectFontStyle::ITALIC) {
-                flags.push("italic");
-            }
-            if !flags.is_empty() {
-                out.push_str("<key>fontStyle</key>\n<string>");
-                out.push_str(&flags.join(" "));
-                out.push_str("</string>\n");
-            }
-        }
-        out.push_str("</dict>\n</dict>\n");
-    }
-
-    out.push_str("</array>\n</dict>\n</plist>\n");
-    out
-}
-
-fn push_setting_color(out: &mut String, key: &str, color: Option<syntect::highlighting::Color>) {
-    let Some(color) = color else {
-        return;
-    };
-    out.push_str("<key>");
-    out.push_str(key);
-    out.push_str("</key>\n<string>");
-    out.push_str(&syntect_color_hex(color));
-    out.push_str("</string>\n");
-}
-
-fn syntect_color_hex(color: syntect::highlighting::Color) -> String {
-    if color.a == 255 {
-        format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
-    } else {
-        format!(
-            "#{:02x}{:02x}{:02x}{:02x}",
-            color.r, color.g, color.b, color.a
-        )
-    }
-}
 
 fn scope_selectors_to_string(selectors: &syntect::highlighting::ScopeSelectors) -> String {
     selectors
@@ -1100,21 +1006,8 @@ fn scope_selectors_to_string(selectors: &syntect::highlighting::ScopeSelectors) 
         .join(", ")
 }
 
-fn push_xml_escaped(out: &mut String, text: &str) {
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
-        }
-    }
-}
-
 /// Deterministic FNV-1a 64-bit hash used to derive a stable theme name from
-/// serialized theme content.
+/// the normalized theme signature.
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in bytes {
@@ -1124,8 +1017,8 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn theme_name_for_tmtheme(tmtheme: &str) -> String {
-    format!("lace-markdown-{:016x}", fnv1a_64(tmtheme.as_bytes()))
+fn theme_name_for_signature(signature: &[u8]) -> String {
+    format!("lace-markdown-{:016x}", fnv1a_64(signature))
 }
 
 // ---------------------------------------------------------------------------
@@ -1150,7 +1043,7 @@ impl ThemeCache {
         register: F,
     ) -> Result<String, ExportError>
     where
-        F: FnOnce(&str, &str) -> Result<(), String>,
+        F: FnOnce(&str, &SyntectTheme) -> Result<(), String>,
     {
         let signature = theme_signature(theme);
         if let Some(name) = self.entries.get(&signature) {
@@ -1166,13 +1059,10 @@ impl ThemeCache {
             ));
         }
 
-        // TODO(release): replace this `.tmTheme` shim with
-        // `mordant::highlighter::register_syntect_theme` once it is published.
-        // TODO(release): upstream 0.12 has no theme removal API, so already
-        // registered entries remain in Mordant's process-global registry for
-        // the process lifetime; this cap only bounds further Lace growth.
-        let tmtheme = theme_to_tmtheme(theme);
-        let base_name = theme_name_for_tmtheme(&tmtheme);
+        // Upstream Mordant 0.13 has no theme removal API, so already
+        // registered entries remain in its process-global registry for the
+        // process lifetime; this cap only bounds further Lace growth.
+        let base_name = theme_name_for_signature(&signature);
         let mut name = base_name.clone();
         let mut suffix = 2u32;
         let existing_names = mordant::highlighter::list_themes();
@@ -1186,7 +1076,7 @@ impl ThemeCache {
             name = format!("{base_name}-{suffix}");
             suffix += 1;
         }
-        register(&name, &tmtheme).map_err(|message| {
+        register(&name, theme).map_err(|message| {
             ExportError::new(
                 ExportErrorKind::ThemeRegistration,
                 format!("could not register Lace Markdown theme `{name}`: {message}"),
@@ -1227,9 +1117,10 @@ fn push_len_prefixed(signature: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 /// Canonical binary signature of every Syntect theme field that affects the
-/// generated `.tmTheme`: effective name, editor/settings colors, scope
-/// selectors and per-scope style colors/font flags. Two themes with equal
-/// signatures would serialize to identical `.tmTheme` content.
+/// registered theme entry (and its Mermaid derivation): effective name,
+/// editor/settings colors, scope selectors and per-scope style colors/font
+/// flags. Two themes with equal signatures register identical Mordant theme
+/// entries.
 fn theme_signature(theme: &SyntectTheme) -> Vec<u8> {
     let mut signature = Vec::with_capacity(256 + theme.scopes.len() * 96);
     let name = theme
@@ -1266,17 +1157,18 @@ fn theme_signature(theme: &SyntectTheme) -> Vec<u8> {
 /// returning the content-derived theme name.
 ///
 /// Repeated calls for the same normalized theme data hit the Lace cache and
-/// do not serialize the `.tmTheme` or acquire Mordant's global write lock.
+/// do not clone/register the theme or acquire Mordant's global write lock.
 /// Failed registrations are not cached, so a later export can retry.
 fn ensure_theme_registered(theme: &SyntectTheme) -> Result<String, ExportError> {
-    ensure_theme_registered_with(theme, |name, tmtheme| {
-        mordant::highlighter::register_custom_theme(name, tmtheme)
+    ensure_theme_registered_with(theme, |name, theme| {
+        mordant::highlighter::register_syntect_theme(name, theme.clone());
+        Ok(())
     })
 }
 
 fn ensure_theme_registered_with<F>(theme: &SyntectTheme, register: F) -> Result<String, ExportError>
 where
-    F: FnOnce(&str, &str) -> Result<(), String>,
+    F: FnOnce(&str, &SyntectTheme) -> Result<(), String>,
 {
     let mut cache = lock_theme_cache();
     cache.ensure(theme, MAX_REGISTERED_EXPORT_THEMES, register)
@@ -1303,36 +1195,25 @@ mod tests {
     }
 
     #[test]
-    fn tmtheme_round_trips_through_syntect_plist_loader() {
-        let theme = palette_to_syntect(&sample_palette());
-        let xml = theme_to_tmtheme(&theme);
-        let mut cursor = std::io::Cursor::new(xml.as_bytes());
-        let parsed = syntect::highlighting::ThemeSet::load_from_reader(&mut cursor)
-            .expect("generated tmTheme must parse as plist XML");
-        assert_eq!(parsed.scopes.len(), theme.scopes.len());
-        assert_eq!(parsed.settings.background, theme.settings.background);
-        assert_eq!(parsed.settings.foreground, theme.settings.foreground);
-        assert_eq!(parsed.settings.selection, theme.settings.selection);
-        // Spot-check a representative scope + font style survives.
-        let keyword_rule = theme
-            .scopes
-            .iter()
-            .find(|item| {
-                scope_selectors_to_string(&item.scope)
-                    .split_whitespace()
-                    .any(|scope| scope.starts_with("keyword"))
-            })
-            .expect("palette emits keyword rules");
-        let parsed_rule = parsed
-            .scopes
-            .iter()
-            .find(|item| {
-                scope_selectors_to_string(&item.scope)
-                    == scope_selectors_to_string(&keyword_rule.scope)
-            })
-            .expect("keyword scope round-trips");
-        assert_eq!(parsed_rule.style.foreground, keyword_rule.style.foreground);
-        assert_eq!(parsed_rule.style.font_style, keyword_rule.style.font_style);
+    fn registered_theme_resolves_in_mordant_registry_with_palette_colors() {
+        let mut palette = sample_palette();
+        palette.editor.background = Color::rgb(0x0d, 0x1e, 0x2f);
+        let theme = palette_to_syntect(&palette);
+        let name = ensure_theme_registered(&theme).expect("theme registration succeeds");
+        let resolved = mordant::highlighter::resolve_theme(&name).expect("theme resolves");
+        assert_eq!(resolved.settings.background, theme.settings.background);
+        assert_eq!(resolved.settings.foreground, theme.settings.foreground);
+        assert_eq!(resolved.settings.selection, theme.settings.selection);
+        assert_eq!(resolved.scopes.len(), theme.scopes.len());
+        assert!(
+            mordant::highlighter::list_themes()
+                .iter()
+                .any(|listed| listed == &name)
+        );
+        assert_eq!(
+            mordant::highlighter::theme_background(&name).as_deref(),
+            Some("#0d1e2f")
+        );
     }
 
     #[test]
@@ -1341,29 +1222,29 @@ mod tests {
         let mut other = sample_palette();
         other.syntax.keyword = RoleStyle::new(Color::rgb(0x01, 0x02, 0x03));
         let b = palette_to_syntect(&other);
-        let xml_a = theme_to_tmtheme(&a);
-        let xml_b = theme_to_tmtheme(&b);
+        let signature_a = theme_signature(&a);
+        let signature_b = theme_signature(&b);
         assert_eq!(
-            theme_name_for_tmtheme(&xml_a),
-            theme_name_for_tmtheme(&theme_to_tmtheme(&a))
+            theme_name_for_signature(&signature_a),
+            theme_name_for_signature(&theme_signature(&a))
         );
         assert_ne!(
-            theme_name_for_tmtheme(&xml_a),
-            theme_name_for_tmtheme(&xml_b)
+            theme_name_for_signature(&signature_a),
+            theme_name_for_signature(&signature_b)
         );
     }
 
     #[test]
-    fn tmtheme_escapes_selector_xml() {
+    fn theme_signature_distinguishes_names_and_scopes() {
         let mut theme = palette_to_syntect(&sample_palette());
+        let base = theme_signature(&theme);
         theme.name = Some("A & B".to_string());
+        assert_ne!(theme_signature(&theme), base);
         theme.scopes.push(syntect::highlighting::ThemeItem {
             scope: "source.a&b".parse().expect("scope parses"),
             style: Default::default(),
         });
-        let xml = theme_to_tmtheme(&theme);
-        assert!(xml.contains("A &amp; B"));
-        assert!(xml.contains("source.a&amp;b"));
+        assert_ne!(theme_signature(&theme), base);
     }
 
     fn cache_contains(theme: &SyntectTheme) -> bool {
@@ -1386,14 +1267,16 @@ mod tests {
         assert_eq!(cache_contains(&theme), before);
 
         let calls = std::sync::atomic::AtomicUsize::new(0);
-        let name = ensure_theme_registered_with(&theme, |name, tmtheme| {
+        let name = ensure_theme_registered_with(&theme, |name, theme| {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            mordant::highlighter::register_custom_theme(name, tmtheme)
+            mordant::highlighter::register_syntect_theme(name, theme.clone());
+            Ok(())
         })
         .expect("registration succeeds");
-        let again = ensure_theme_registered_with(&theme, |name, tmtheme| {
+        let again = ensure_theme_registered_with(&theme, |name, theme| {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            mordant::highlighter::register_custom_theme(name, tmtheme)
+            mordant::highlighter::register_syntect_theme(name, theme.clone());
+            Ok(())
         })
         .expect("cached registration succeeds");
         assert_eq!(name, again);

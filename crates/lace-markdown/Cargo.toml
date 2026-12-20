@@ -20,17 +20,15 @@ vscode-jsonc = ["dep:jsonc-parser"]
 mermaid = [
     "syntect",
     "dep:mordant",
-    "dep:mermaid-rs-renderer",
     "mordant/std",
     "mordant/diagram",
 ]
-# Headless Markdown -> HTML export through published Mordant 0.12 engines.
+# Headless Markdown -> HTML export through published Mordant 0.13 engines.
 # Does not enable deferred extensions (`emoji`, `linter`, `chunker`,
 # `definition-list`, `fenced-div`, `link-attributes`).
 html-export = [
     "syntect",
     "dep:mordant",
-    "dep:mermaid-rs-renderer",
     "dep:katex",
     "mordant/std",
     "mordant/html-entities",
@@ -70,14 +68,10 @@ syntect = { version = "5.3", optional = true, default-features = false, features
     "plist-load",
 ] }
 jsonc-parser = { version = "0.34", optional = true, default-features = false }
-# Published Mordant 0.12 only, always `default-features = false`. Mordant's
+# Published Mordant 0.13 only, always `default-features = false`. Mordant's
 # individual engine features are forwarded per Lace feature below so `mermaid`
 # does not pull export engines and harness builds do not pull export engines.
-mordant = { version = "0.12", optional = true, default-features = false }
-# Direct renderer call for `render_with_options` and export diagram rendering;
-# same 0.3 line as Mordant so the derived theme types unify to one crate
-# instance.
-mermaid-rs-renderer = { version = "0.3", optional = true, default-features = false }
+mordant = { version = "0.13", optional = true, default-features = false }
 # Direct KaTeX rendering for export math with Lace-owned bounded scheduling;
 # same version already pulled by Mordant's `math` engine (`default-features =
 # false` adds no new transitive crates).

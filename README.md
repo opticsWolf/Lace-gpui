@@ -28,7 +28,7 @@ token that misses a WCAG contrast or surface-separation floor. Lace-gpui ports:
   app, and a **visualization stack** (`lace-viz`, `lace-viz-gpui`) covering 2D
   charts, 3D mesh/surface scenes and CPU/GPU/shared-texture presenters;
 - an **opt-in native Markdown stack** (`lace-markdown`, `lace-markdown-gpui`)
-  on Mordant 0.12: shared `SyntaxPalette` theme conversion, streaming GPUI
+  on Mordant 0.13: shared `SyntaxPalette` theme conversion, streaming GPUI
   viewer/chat surfaces, frontmatter/math/footnotes/GFM rendering, lazy cached
   Mermaid cards, and pure headless export/harness services, while `markdown-rs`
   remains the default backend.
@@ -181,8 +181,10 @@ tree-sitter languages) are not compiled or enabled. Frontmatter delimiters
 follow LF/CRLF lines only, and streaming handles leading indentation, partial
 raw HTML and list-boundary merges without losing blocks. Export math and
 palette-derived theme registration are bounded (`MAX_REGISTERED_EXPORT_THEMES`
-= 32 distinct palettes, then a deterministic registration error; already
-registered entries remain in published Mordant's process-global registry).
+= 32 distinct palettes, then a deterministic registration error; themes are
+registered directly through Mordant 0.13 and already registered entries remain
+in its process-global registry). Mordant 0.13's `render_mermaid_svg` provides
+standalone themed SVG for pure and export Mermaid rendering.
 
 `src/syntax.rs` derives a contrast-checked `SyntaxPalette` from all 37 curated
 Lace themes, and `skin::publish` installs the resulting `HighlightTheme` before
