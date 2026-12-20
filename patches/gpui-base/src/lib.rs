@@ -208,11 +208,15 @@ pub use switch::{
 pub use table::{Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow};
 pub use tabs::{Tab, TabStyles, Tabs};
 pub use text::{
-    CaretAffinity, InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode,
-    MarkdownParseContext, MarkdownPlugin, RangeHighlight, RangeHighlightError, RenderedText,
-    SelectionFormat, SourceHit, TableData, TaskToggleEvent, Text, TextView, TextViewDefaults,
-    TextViewMotion, TextViewPlugin, TextViewSelection, TextViewState, TextViewStyle, html,
-    markdown, markdown_ast,
+    CaretAffinity, DocumentExtensionBlockRenderFn, DocumentExtensionContext,
+    DocumentExtensionInlineRenderFn, DocumentExtensionRegistry, FRONTMATTER_EXTENSION_KIND,
+    FrontmatterData, HTML_BLOCK_EXTENSION_KIND, HTML_INLINE_EXTENSION_KIND, InlineElement,
+    InlineRenderContext, MATH_BLOCK_EXTENSION_KIND, MATH_INLINE_EXTENSION_KIND, MarkdownBackend,
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, MathExtensionData,
+    MordantOptions, OpaqueExtensionData, RangeHighlight, RangeHighlightError, RawHtmlExtensionData,
+    RenderedText, SelectionFormat, SourceHit, TableData, TaskToggleEvent, Text, TextView,
+    TextViewDefaults, TextViewMotion, TextViewPlugin, TextViewSelection, TextViewState,
+    TextViewStyle, html, markdown, markdown_ast,
 };
 pub use text_selection::{
     TextSelection, TextSelectionContentKey, TextSelectionCoverage, TextSelectionEndpoint,

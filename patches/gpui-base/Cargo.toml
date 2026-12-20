@@ -40,6 +40,7 @@ decimal = ["dep:rust_decimal"]
 default = ["gpui-pre"]
 gpui-fast = ["dep:gpui-fast"]
 gpui-pre = ["dep:gpui"]
+mordant = ["dep:mordant"]
 inspector = [
     "gpui_macros/inspector",
     "gpui?/inspector",
@@ -132,6 +133,18 @@ features = ["proposed"]
 [dependencies.markdown]
 version = "1.0.0"
 features = ["serde"]
+
+[dependencies.mordant]
+version = "0.12"
+default-features = false
+features = [
+    "std",
+    "html-entities",
+    "meta",
+    "footnotes",
+    "math",
+]
+optional = true
 
 [dependencies.markup5ever_rcdom]
 version = "0.3.0"
@@ -311,3 +324,5 @@ useless_conversion = "allow"
 [lints.clippy.style]
 level = "allow"
 priority = -1
+
+[workspace]

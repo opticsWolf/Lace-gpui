@@ -117,6 +117,9 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     Ok(ParsedDocument {
         source: source.to_string().into(),
         footnotes: None,
+        link_definitions: false,
+        frontmatter_open: false,
+        whole_parse: false,
         blocks: Arc::new(vec![node]),
     })
 }
@@ -1426,6 +1429,9 @@ mod tests {
             ParsedDocument {
                 source: html.to_string().into(),
                 footnotes: None,
+                link_definitions: false,
+                frontmatter_open: false,
+                whole_parse: false,
                 blocks: Arc::new(vec![BlockNode::Paragraph(Paragraph {
                     span: None,
                     children: vec![InlineNode::image(ImageNode {
@@ -1448,6 +1454,9 @@ mod tests {
             ParsedDocument {
                 source: html.to_string().into(),
                 footnotes: None,
+                link_definitions: false,
+                frontmatter_open: false,
+                whole_parse: false,
                 blocks: Arc::new(vec![BlockNode::Paragraph(Paragraph {
                     span: None,
                     children: vec![InlineNode::image(ImageNode {

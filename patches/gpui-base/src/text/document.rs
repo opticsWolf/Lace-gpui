@@ -25,6 +25,17 @@ pub(crate) struct ParsedDocument {
     /// defines one is numbered and paired as a whole, so text appended to it
     /// is parsed together with the rest rather than from the last block.
     pub(crate) footnotes: Option<Arc<HashMap<SharedString, Span>>>,
+    /// Whether the source defines any link reference (`[label]: url`). A later
+    /// definition can change how an earlier reference resolves, so appends to
+    /// such a document are parsed whole.
+    pub(crate) link_definitions: bool,
+    /// Whether the source starts a frontmatter block whose closing delimiter
+    /// has not been written yet (or changed). Appending to it must reparse
+    /// from the start rather than only the last block.
+    pub(crate) frontmatter_open: bool,
+    /// Cross-block constructs declared by a backend that require whole
+    /// document parsing on append (reserved for deferred extensions).
+    pub(crate) whole_parse: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -88,9 +99,14 @@ impl NodeRenderOptions {
 impl ParsedDocument {
     /// Whether text appended to this document has to be parsed together
     /// with all of it rather than from its last block: its footnotes are
-    /// paired with their references and numbered across the whole source.
+    /// paired with their references, link reference definitions can resolve
+    /// earlier labels, frontmatter is still open, or a backend declared a
+    /// cross-block construct.
     pub(crate) fn parses_whole(&self) -> bool {
         self.footnotes.is_some()
+            || self.link_definitions
+            || self.frontmatter_open
+            || self.whole_parse
     }
 
     /// The source a footnote link's target was drawn from, for a link to
@@ -324,9 +340,186 @@ impl ParsedDocument {
     }
 }
 
+/// Whether appending `appended_tail` to `document` must reparse the whole
+/// document instead of only its last block.
+///
+/// This is the single conservative decision point for streaming appends. It is
+/// pure so the split-point tests can exercise it without a GPUI view. The
+/// four triggers are:
+///
+/// 1. the document already defines footnotes or link reference definitions
+///    (or declares a cross-block construct);
+/// 2. the appended tail contains a footnote reference/definition, a link
+///    reference definition, or a potentially unresolved reference label;
+/// 3. the appended tail starts with a `---`/`===` line (setext underline,
+///    thematic break or frontmatter delimiter);
+/// 4. frontmatter is currently open, or the tail closes/changes frontmatter.
+pub(crate) fn tail_requires_whole_parse(document: &ParsedDocument, appended_tail: &str) -> bool {
+    // Trigger 1: document-global definitions already exist.
+    if document.footnotes.is_some() || document.link_definitions || document.whole_parse {
+        return true;
+    }
+    // Trigger 2: global constructs arrive in the tail.
+    if tail_contains_global_construct(appended_tail) {
+        return true;
+    }
+    // Trigger 3: conservative setext/thematic-break/frontmatter guard.
+    if starts_with_setext_or_delimiter_line(appended_tail) {
+        return true;
+    }
+    // Trigger 4: frontmatter is open or the tail may close/change it.
+    if document.frontmatter_open {
+        return true;
+    }
+    if source_starts_frontmatter(document.source.as_ref())
+        && tail_has_frontmatter_delimiter_line(appended_tail)
+    {
+        return true;
+    }
+    false
+}
+
+/// A cheap conservative scan for constructs that can change how earlier blocks
+/// parse: footnotes, link reference definitions, and reference-style labels.
+fn tail_contains_global_construct(tail: &str) -> bool {
+    if tail.contains("[^") {
+        return true;
+    }
+    let bytes = tail.as_bytes();
+    let mut line_start = 0;
+    while line_start <= bytes.len() {
+        let line_end = bytes[line_start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(bytes.len(), |ix| line_start + ix);
+        let line = &tail[line_start..line_end];
+        if line_has_link_reference_definition(line) {
+            return true;
+        }
+        if line_start == bytes.len() {
+            break;
+        }
+        line_start = line_end + 1;
+    }
+    tail_has_reference_label(tail)
+}
+
+fn line_has_link_reference_definition(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() && start < 3 && matches!(bytes[start], b' ' | b'\t') {
+        start += 1;
+    }
+    if bytes.get(start) != Some(&b'[') {
+        return false;
+    }
+    let mut i = start + 1;
+    let mut label_len = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() => {
+                i += 2;
+                label_len += 1;
+            }
+            b']' => {
+                return label_len > 0 && bytes.get(i + 1) == Some(&b':');
+            }
+            b'\r' => return false,
+            _ => {
+                i += 1;
+                label_len += 1;
+            }
+        }
+    }
+    false
+}
+
+/// Whether `tail` contains an unescaped `[...]` label that is not immediately
+/// an inline link destination (`(url)`). Backtick code spans are skipped.
+fn tail_has_reference_label(tail: &str) -> bool {
+    let bytes = tail.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'`' => {
+                let mut run = 1;
+                while i + run < bytes.len() && bytes[i + run] == b'`' {
+                    run += 1;
+                }
+                // Skip a matching closing run; an unclosed run is just text.
+                let mut j = i + run;
+                let mut closed = None;
+                while j < bytes.len() {
+                    if bytes[j] == b'`' {
+                        let mut close_run = 1;
+                        while j + close_run < bytes.len() && bytes[j + close_run] == b'`' {
+                            close_run += 1;
+                        }
+                        if close_run == run {
+                            closed = Some(j + close_run);
+                            break;
+                        }
+                        j += close_run;
+                    } else {
+                        j += 1;
+                    }
+                }
+                i = closed.unwrap_or(i + run);
+            }
+            b'[' => {
+                if bytes.get(i + 1) == Some(&b'^') {
+                    return true;
+                }
+                let mut j = i + 1;
+                let mut close = None;
+                while j < bytes.len() && !matches!(bytes[j], b'\n' | b'\r') {
+                    match bytes[j] {
+                        b'\\' => j += 2,
+                        b']' => {
+                            close = Some(j);
+                            break;
+                        }
+                        _ => j += 1,
+                    }
+                }
+                if let Some(close) = close {
+                    let label = &tail[i + 1..close];
+                    let next = bytes.get(close + 1).copied();
+                    if !label.trim().is_empty() && next != Some(b'(') {
+                        return true;
+                    }
+                    i = close + 1;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+fn starts_with_setext_or_delimiter_line(tail: &str) -> bool {
+    let trimmed = tail.trim_start_matches([' ', '\t', '\r', '\n']);
+    let line = trimmed.split(['\r', '\n']).next().unwrap_or("");
+    let line = line.trim_start_matches([' ', '\t']);
+    line.starts_with("---") || line.starts_with("===")
+}
+
+fn source_starts_frontmatter(source: &str) -> bool {
+    let first = source.split(['\r', '\n']).next().unwrap_or("");
+    first.starts_with("---")
+}
+
+fn tail_has_frontmatter_delimiter_line(tail: &str) -> bool {
+    tail.split(['\r', '\n'])
+        .any(|line| line.starts_with("---"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PrevBlock, flow_position};
+    use super::{ParsedDocument, PrevBlock, flow_position, tail_requires_whole_parse};
     use crate::text::{format::markdown, node::NodeContext};
 
     fn positions(source: &str) -> Vec<(bool, PrevBlock)> {
@@ -356,5 +549,102 @@ mod tests {
                 (false, PrevBlock::Rule),
             ]
         );
+    }
+
+    fn doc_with(source: &str) -> ParsedDocument {
+        ParsedDocument {
+            source: source.to_string().into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tail_requires_whole_parse_keeps_the_fast_path_for_plain_tails() {
+        let document = doc_with("plain text");
+        for tail in [
+            "",
+            " more",
+            "\n\nanother paragraph",
+            " [link](https://example.com)",
+            " ![alt](image.png)",
+            " `[looks like a reference]`",
+            r" \[escaped]",
+            " ~~strike~~",
+            "-- -",
+            "not --- a delimiter",
+        ] {
+            assert!(
+                !tail_requires_whole_parse(&document, tail),
+                "tail {tail:?} should keep the last-block fast path"
+            );
+        }
+    }
+
+    #[test]
+    fn tail_requires_whole_parse_triggers_on_existing_global_constructs() {
+        let mut with_footnotes = doc_with("text[^a]");
+        with_footnotes.footnotes = Some(std::sync::Arc::new(std::collections::HashMap::new()));
+        assert!(tail_requires_whole_parse(&with_footnotes, " more"));
+
+        let mut with_link_defs = doc_with("[id]: https://example.com");
+        with_link_defs.link_definitions = true;
+        assert!(tail_requires_whole_parse(&with_link_defs, " more"));
+
+        let mut backend_whole = doc_with("extension");
+        backend_whole.whole_parse = true;
+        assert!(tail_requires_whole_parse(&backend_whole, " more"));
+    }
+
+    #[test]
+    fn tail_requires_whole_parse_triggers_on_global_constructs_in_the_tail() {
+        let document = doc_with("plain text");
+        for tail in [
+            "[^a]",
+            "\n[^a]: footnote",
+            "[id]: https://example.com",
+            "\n\nSee [id].",
+            " [label][ref]",
+            " [^1]",
+            " `[^a]`",
+        ] {
+            assert!(
+                tail_requires_whole_parse(&document, tail),
+                "tail {tail:?} should force a whole parse"
+            );
+        }
+        for tail in [
+            " `[id]`",
+            r" \[escaped]",
+            "[inline](https://example.com)",
+            " ![alt](image.png)",
+        ] {
+            assert!(
+                !tail_requires_whole_parse(&document, tail),
+                "tail {tail:?} should not force a whole parse"
+            );
+        }
+    }
+
+    #[test]
+    fn tail_requires_whole_parse_guards_setext_lines_and_frontmatter() {
+        let document = doc_with("plain text");
+        for tail in ["---", "===", "\n---\n", "  ===  ", "\n  ---"] {
+            assert!(
+                tail_requires_whole_parse(&document, tail),
+                "setext-like tail {tail:?} should force a whole parse"
+            );
+        }
+
+        let mut open = doc_with("---\ntitle: Hello");
+        open.frontmatter_open = true;
+        assert!(tail_requires_whole_parse(&open, "\n---\n\nBody"));
+
+        let closed = doc_with("---\ntitle: Hello\n---\n\nBody");
+        assert!(!tail_requires_whole_parse(&closed, "\n\nMore"));
+        assert!(tail_requires_whole_parse(&closed, "\n---\nchanged"));
+        assert!(!tail_requires_whole_parse(
+            &doc_with("plain"),
+            "\nMore\n---\nstill text"
+        ));
     }
 }

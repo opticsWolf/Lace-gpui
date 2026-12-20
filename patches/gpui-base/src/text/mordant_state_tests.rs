@@ -1,0 +1,458 @@
+use super::*;
+
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use gpui::{
+    Context, Entity, InteractiveElement as _, IntoElement, Render, TestAppContext,
+    VisualTestContext, Window, div, px,
+};
+
+use crate::text::{
+    DocumentExtensionRegistry, FRONTMATTER_EXTENSION_KIND, FrontmatterData, InlineElement,
+    MATH_INLINE_EXTENSION_KIND, MathExtensionData, TextView,
+    format::{MarkdownBackend, MordantOptions},
+    node::BlockNode,
+};
+
+fn mordant_options(revision: usize, pending_text: &str, append: bool) -> UpdateOptions {
+    UpdateOptions {
+        revision,
+        pending_text: pending_text.to_string(),
+        append,
+        mode: if append {
+            ParseMode::Compatible
+        } else {
+            ParseMode::Replace
+        },
+        markdown_extensions: Arc::default(),
+        markdown_backend: MarkdownBackend::Mordant,
+        mordant_options: MordantOptions::default(),
+    }
+}
+
+fn parse_full(source: &str) -> ParsedContent {
+    let options = mordant_options(1, source, false);
+    parse_content(TextViewFormat::Markdown, ParsedContent::default(), &options)
+        .expect("full Mordant parse")
+}
+
+fn append(content: &mut ParsedContent, chunk: &str, revision: usize) -> ParsedUpdate {
+    let options = mordant_options(revision, chunk, true);
+    let next = parse_content(
+        TextViewFormat::Markdown,
+        content.clone(),
+        &options,
+    )
+    .expect("append Mordant parse");
+    let update = ParsedUpdate::new(&options, Ok(next.clone()));
+    *content = next;
+    update
+}
+
+fn assert_matches_full(content: &ParsedContent, source: &str) {
+    let full = parse_full(source);
+    assert_eq!(content.document.source.as_ref(), source);
+    assert_eq!(content.document.blocks, full.document.blocks, "source {source:?}");
+    assert_eq!(content.document.footnotes, full.document.footnotes);
+    assert_eq!(
+        content.document.link_definitions,
+        full.document.link_definitions
+    );
+    assert_eq!(
+        content.document.frontmatter_open,
+        full.document.frontmatter_open
+    );
+    assert_eq!(content.document.whole_parse, full.document.whole_parse);
+}
+
+#[test]
+fn streaming_mordant_append_matches_full_parse_across_split_points() {
+    let chunks = [
+        "# Title\n\nfirst para",
+        "graph with `co",
+        "de` and $x",
+        "^2$ and \\$5.\n\n- one\n",
+        "- two\n\n```rust\nfn main() {",
+        "}\n```\n\n| a | b |\n| :-- | --: |\n| 1 | 2 |\n\n",
+        "Cost $5",
+        " and $10.",
+        "\n\n$$\\frac{1",
+        "}{2}$$",
+        "\n\nInline $a",
+        "+ b$ done.",
+        "\n\nPrice \\$",
+        "5 and \\$10.",
+        "\n\n```mermaid\ngraph TD; A-->",
+        "B\n```",
+        "\n\n> quote\n> lazy",
+        " continuation",
+        "\n\nlast[^n]\n\n[^n]: note",
+    ];
+    let mut source = chunks[0].to_string();
+    let mut content = parse_full(&source);
+    let mut updates = Vec::new();
+    for (ix, chunk) in chunks.iter().enumerate().skip(1) {
+        source.push_str(chunk);
+        let update = append(&mut content, chunk, ix + 1);
+        assert_eq!(content.document.source.as_ref(), source);
+        updates.push(update);
+    }
+    let full = parse_full(&source);
+    assert_eq!(content.document.blocks, full.document.blocks);
+    assert_eq!(content.document.footnotes, full.document.footnotes);
+    assert_eq!(updates.len(), chunks.len() - 1);
+    assert!(
+        updates.iter().any(|update| !update.full_parse),
+        "some appends should use the last-block fast path"
+    );
+    assert!(
+        updates.iter().any(|update| update.whole_append),
+        "footnotes should force a whole append"
+    );
+    assert!(updates.last().unwrap().full_parse);
+    assert!(content.document.parses_whole());
+}
+
+#[test]
+fn mordant_append_whole_parse_triggers_cover_streaming_states() {
+    // Setext underline after a paragraph.
+    let source = "first\n\nsecond\n===";
+    let mut content = parse_full("first\n\nsecond");
+    let update = append(&mut content, "\n===", 2);
+    assert!(update.full_parse);
+    assert!(update.whole_append);
+    assert_eq!(content.document.blocks, parse_full(source).document.blocks);
+    assert!(matches!(
+        content.document.blocks[1],
+        BlockNode::Heading { level: 1, .. }
+    ));
+
+    // Table delimiter completes a table on the last-block fast path.
+    let source = "| a | b |\n| - | - |";
+    let mut content = parse_full("| a | b |");
+    let update = append(&mut content, "\n| - | - |", 2);
+    assert!(!update.full_parse);
+    assert!(!update.whole_append);
+    assert!(matches!(content.document.blocks[0], BlockNode::Table(_)));
+    assert_eq!(content.document.blocks, parse_full(source).document.blocks);
+
+    // A link reference definition resolves an earlier reference.
+    let source = "See [id].\n\n[id]: https://example.com";
+    let mut content = parse_full("See [id].");
+    let update = append(&mut content, "\n\n[id]: https://example.com", 2);
+    assert!(update.full_parse);
+    assert!(update.whole_append);
+    assert!(content.document.link_definitions);
+    assert!(content.document.parses_whole());
+    let paragraph = match &content.document.blocks[0] {
+        BlockNode::Paragraph(paragraph) => paragraph,
+        block => panic!("expected paragraph, got {block:?}"),
+    };
+    assert!(paragraph.children.iter().any(|node| {
+        node.mark_runs().iter().any(|(_, mark)| {
+            mark.link
+                .as_ref()
+                .is_some_and(|link| link.url.as_ref() == "https://example.com")
+        })
+    }));
+    assert_eq!(content.document.blocks, parse_full(source).document.blocks);
+
+    // A footnote definition after its reference.
+    let source = "Text[^a]\n\n[^a]: note";
+    let mut content = parse_full("Text[^a]");
+    let update = append(&mut content, "\n\n[^a]: note", 2);
+    assert!(update.full_parse);
+    assert!(update.whole_append);
+    assert!(content.document.footnotes.is_some());
+    assert!(content.document.parses_whole());
+    assert_eq!(content.document.blocks, parse_full(source).document.blocks);
+
+    // Open frontmatter becomes an opaque block when its delimiter arrives,
+    // then later paragraphs use the fast path again.
+    let mut source = "---\ntitle: Hi".to_string();
+    let mut content = parse_full(&source);
+    assert!(content.document.frontmatter_open);
+    assert!(content.document.parses_whole());
+    source.push_str("\n---\n\nBody");
+    let update = append(&mut content, "\n---\n\nBody", 2);
+    assert!(update.full_parse);
+    assert!(update.whole_append);
+    assert!(!content.document.frontmatter_open);
+    assert!(!content.document.parses_whole());
+    assert!(matches!(
+        content.document.blocks[0],
+        BlockNode::Custom { .. }
+    ));
+    assert_eq!(content.document.blocks, parse_full(&source).document.blocks);
+    source.push_str("\n\nMore");
+    let update = append(&mut content, "\n\nMore", 3);
+    assert!(!update.full_parse);
+    assert!(!update.whole_append);
+    assert_eq!(content.document.blocks, parse_full(&source).document.blocks);
+
+    // Open fence, list, blockquote and CRLF split points all stay fast.
+    let source = "```rust\nfn main() {}\n```";
+    let mut content = parse_full("```rust\nfn");
+    let update = append(&mut content, " main() {}\n```", 2);
+    assert!(!update.full_parse);
+    assert!(matches!(
+        content.document.blocks[0],
+        BlockNode::CodeBlock(_)
+    ));
+    assert_eq!(content.document.blocks, parse_full(source).document.blocks);
+
+    let source = "> quote\n> more";
+    let mut content = parse_full("> quote");
+    let update = append(&mut content, "\n> more", 2);
+    assert!(!update.full_parse);
+    assert_eq!(content.document.blocks, parse_full(source).document.blocks);
+
+    let source = "- one\n- two";
+    let mut content = parse_full("- one");
+    let update = append(&mut content, "\n- two", 2);
+    assert!(!update.full_parse);
+    assert_eq!(content.document.blocks, parse_full(source).document.blocks);
+
+    let source = "# Hi\r\n\r\npara\r\nmore";
+    let mut content = parse_full("# Hi\r\n\r\npara");
+    let update = append(&mut content, "\r\nmore", 2);
+    assert!(!update.full_parse);
+    assert_eq!(content.document.blocks, parse_full(source).document.blocks);
+
+    // Currency prose split across chunks stays prose.
+    let source = "Cost $5 and $10.";
+    let mut content = parse_full("Cost $5");
+    let update = append(&mut content, " and $10.", 2);
+    assert!(!update.full_parse);
+    let BlockNode::Paragraph(paragraph) = &content.document.blocks[0] else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(paragraph.text(), source);
+    assert!(paragraph.children.iter().all(|node| node.as_custom().is_none()));
+    assert_eq!(content.document.blocks, parse_full(source).document.blocks);
+}
+
+#[test]
+fn whole_append_keeps_unchanged_mordant_blocks() {
+    let source = "First.\n\nSecond[^n].\n\n[^n]: Note.";
+    let mut content = parse_full(source);
+    let first_state = match &content.document.blocks[0] {
+        BlockNode::Paragraph(paragraph) => paragraph.state.clone(),
+        block => panic!("expected paragraph, got {block:?}"),
+    };
+    let update = append(&mut content, " more", 2);
+    assert!(update.full_parse);
+    assert!(update.whole_append);
+    let first_state_after = match &content.document.blocks[0] {
+        BlockNode::Paragraph(paragraph) => paragraph.state.clone(),
+        block => panic!("expected paragraph, got {block:?}"),
+    };
+    assert!(Arc::ptr_eq(&first_state, &first_state_after));
+    let full = parse_full(&format!("{source} more"));
+    assert_eq!(content.document.blocks, full.document.blocks);
+}
+
+#[test]
+fn unclosed_frontmatter_stays_readable_in_mordant_parse() {
+    let source = "---\ntitle: Hi\n\nBody **x**";
+    let content = parse_full(source);
+    assert_matches_full(&content, source);
+    assert!(content.document.frontmatter_open);
+    assert!(content.document.parses_whole());
+    assert!(content
+        .document
+        .blocks
+        .iter()
+        .all(|block| !matches!(block, BlockNode::Custom { .. })));
+    let last = match content.document.blocks.last().unwrap() {
+        BlockNode::Paragraph(paragraph) => paragraph,
+        block => panic!("expected paragraph, got {block:?}"),
+    };
+    assert_eq!(last.text(), "Body x");
+}
+
+#[gpui::test]
+fn mordant_state_renders_and_selects_opaque_extensions(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let source = "---\ntitle: Hi\n---\n\nValue $x^2$ and **bold**.";
+    let block_records = Arc::new(Mutex::new(Vec::new()));
+    let inline_records = Arc::new(Mutex::new(Vec::new()));
+
+    let registry = DocumentExtensionRegistry::default();
+    assert!(registry.is_empty());
+    let block_records_c = block_records.clone();
+    let registry = registry.block_renderer(FRONTMATTER_EXTENSION_KIND, move |context, _, _| {
+        let data = context.data::<FrontmatterData>().expect("frontmatter data");
+        block_records_c.lock().unwrap().push((
+            context.kind().to_string(),
+            context.text().to_string(),
+            context.source_range(),
+            context.source_snippet().map(str::to_string),
+            context.markdown().to_string(),
+            context.accessibility_name().to_string(),
+            data.raw_yaml.clone(),
+            data.entries.clone(),
+        ));
+        div()
+            .debug_selector(|| "mordant-frontmatter".into())
+            .w(px(200.))
+            .h(px(32.))
+            .child(context.text().to_string())
+    });
+    let inline_records_c = inline_records.clone();
+    let registry = registry.inline_renderer(MATH_INLINE_EXTENSION_KIND, move |context, _, _, _| {
+        let data = context.data::<MathExtensionData>().expect("math data");
+        inline_records_c.lock().unwrap().push((
+            context.kind().to_string(),
+            context.text().to_string(),
+            context.markdown().to_string(),
+            context.source_range(),
+            context.source_snippet().map(str::to_string),
+            context.accessibility_name().to_string(),
+            data.tex().to_string(),
+            data.display(),
+        ));
+        Some(InlineElement::new(
+            div()
+                .debug_selector(|| "mordant-math-inline".into())
+                .w(px(30.))
+                .h(px(18.)),
+        ))
+    });
+    assert!(!registry.is_empty());
+
+    struct Root {
+        state: Entity<TextViewState>,
+        registry: Option<DocumentExtensionRegistry>,
+    }
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut view = TextView::new(&self.state);
+            if let Some(registry) = &self.registry {
+                view = view.document_extensions(registry.clone());
+            }
+            div().w(px(520.)).child(crate::TextSelectionLayer).child(view)
+        }
+    }
+
+    let (root, cx): (_, &mut VisualTestContext) = cx.add_window_view(|_, cx| Root {
+        state: cx.new(|cx| TextViewState::markdown_mordant(source, cx)),
+        registry: Some(registry),
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let close_end = source.find("\n\nValue").unwrap();
+    {
+        let records = block_records.lock().unwrap();
+        assert!(!records.is_empty(), "frontmatter renderer was not called");
+        let record = &records[0];
+        assert_eq!(record.0, FRONTMATTER_EXTENSION_KIND);
+        assert_eq!(record.1, &source[..close_end]);
+        assert_eq!(record.2, Some(0..close_end));
+        assert_eq!(record.3.as_deref(), Some(&source[..close_end]));
+        assert_eq!(record.4, &source[..close_end]);
+        assert_eq!(record.5, "Frontmatter");
+        assert_eq!(record.6, "title: Hi");
+        assert_eq!(record.7, vec![("title".to_string(), "Hi".to_string())]);
+    }
+    {
+        let records = inline_records.lock().unwrap();
+        assert!(!records.is_empty(), "math renderer was not called");
+        let record = &records[0];
+        let start = source.find("$x^2$").unwrap();
+        assert_eq!(record.0, MATH_INLINE_EXTENSION_KIND);
+        assert_eq!(record.1, "$x^2$");
+        assert_eq!(record.2, "$x^2$");
+        assert_eq!(record.3, Some(start..start + 5));
+        assert_eq!(record.4.as_deref(), Some("$x^2$"));
+        assert_eq!(record.5, "x^2");
+        assert_eq!(record.6, "x^2");
+        assert!(!record.7);
+    }
+    assert!(cx.debug_bounds("mordant-frontmatter").is_some());
+    assert!(cx.debug_bounds("mordant-math-inline").is_some());
+
+    let state = root.read_with(cx, |root, _| root.state.clone());
+    state.update(cx, |state, cx| state.select_all(cx));
+    assert_eq!(
+        state.read_with(cx, |state, _| state.selected_source_range()),
+        Some(0..source.len())
+    );
+
+    // Clearing the registry changes presentation only: the parsed document is
+    // retained and opaque nodes render their source fallback.
+    let blocks_before = state.read_with(cx, |state, _| state.parsed_content.document.blocks.clone());
+    root.update(cx, |root, cx| {
+        root.registry = None;
+        cx.notify();
+    });
+    state.update(cx, |state, cx| {
+        state.set_document_extensions(Arc::new(DocumentExtensionRegistry::default()), cx);
+    });
+    cx.run_until_parked();
+    let calls_before_final_draw = block_records.lock().unwrap().len();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("mordant-frontmatter").is_none());
+    assert!(cx.debug_bounds("mordant-math-inline").is_none());
+    assert_eq!(
+        block_records.lock().unwrap().len(),
+        calls_before_final_draw,
+        "renderer should not run after clearing the registry"
+    );
+    assert_eq!(
+        state.read_with(cx, |state, _| state.parsed_content.document.blocks.clone()),
+        blocks_before
+    );
+    let rendered = state.read_with(cx, |state, _| state.rendered_text().as_str().to_string());
+    assert!(rendered.contains("---\ntitle: Hi\n---"), "{rendered:?}");
+    assert!(rendered.contains("$x^2$"), "{rendered:?}");
+}
+
+#[gpui::test]
+fn stateless_text_view_builders_select_mordant_backend(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_c = calls.clone();
+    let registry = DocumentExtensionRegistry::default().block_renderer(
+        FRONTMATTER_EXTENSION_KIND,
+        move |context, _, _| {
+            calls_c.fetch_add(1, Ordering::Relaxed);
+            div()
+                .debug_selector(|| "stateless-mordant-block".into())
+                .w(px(120.))
+                .h(px(24.))
+                .child(context.text().to_string())
+        },
+    );
+    struct Root {
+        registry: DocumentExtensionRegistry,
+    }
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(400.))
+                .child(
+                    TextView::markdown_mordant(
+                        "mordant-direct",
+                        "---\ntitle: A\n---\n",
+                        MordantOptions::default(),
+                    )
+                    .document_extensions(self.registry.clone()),
+                )
+                .child(
+                    TextView::markdown("mordant-backend", "---\ntitle: B\n---\n")
+                        .markdown_backend(MarkdownBackend::Mordant, MordantOptions::default())
+                        .document_extensions(self.registry.clone()),
+                )
+        }
+    }
+    let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view(|_, _| Root { registry });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(calls.load(Ordering::Relaxed) >= 2);
+    assert!(cx.debug_bounds("stateless-mordant-block").is_some());
+}

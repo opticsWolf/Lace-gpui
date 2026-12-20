@@ -93,6 +93,12 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     Ok(ast_to_document(source, root, cx))
 }
 
+/// A document that shows `source` as literal text lines, used by backends that
+/// fail or panic while parsing untrusted input.
+pub(crate) fn plain_text_document(source: &str, cx: &mut NodeContext) -> ParsedDocument {
+    ast_to_document(source, plain_text_root(source), cx)
+}
+
 /// Math parsing is on by default, so prose that merely contains two dollar
 /// signs ("$5 and $10") parses as an inline math node. When no plugin claims
 /// such a node, the text between the dollars must stay ordinary Markdown:
@@ -408,7 +414,7 @@ fn parse_inline_children(
 /// The source mapping shifts with the trim: the removed white space's
 /// segments and marks drop or shrink with it, so selection and copy still
 /// land on the source the surviving characters were drawn from.
-fn normalize_inline_boundaries(paragraph: &mut Paragraph) -> String {
+pub(crate) fn normalize_inline_boundaries(paragraph: &mut Paragraph) -> String {
     let mut at_line_start = true;
     let mut previous_white_space = false;
     let mut text = String::new();
@@ -510,7 +516,7 @@ fn trim_leading_white_space(node: &mut InlineNode, count: usize) {
 /// wrapped. This is CSS Text 3's segment break transformation, which drops
 /// the break between two such characters; CommonMark leaves the choice to
 /// the renderer.
-fn join_soft_breaks(text: &str) -> (String, Vec<Range<usize>>) {
+pub(crate) fn join_soft_breaks(text: &str) -> (String, Vec<Range<usize>>) {
     let mut joined = String::with_capacity(text.len());
     let mut breaks: Vec<Range<usize>> = Vec::new();
     let mut rest = text;
@@ -553,7 +559,7 @@ fn join_soft_breaks(text: &str) -> (String, Vec<Range<usize>>) {
 /// CSS Text 3 decides it for segment breaks: East Asian Width F, W or H in the
 /// Han, kana, Bopomofo and Yi blocks and in fullwidth and CJK punctuation.
 /// Hangul is excluded, because Korean puts spaces between words.
-fn is_east_asian_wide(c: char) -> bool {
+pub(crate) fn is_east_asian_wide(c: char) -> bool {
     matches!(
         u32::from(c),
         0x2E80..=0x2FFF // CJK and Kangxi radicals, ideographic description
@@ -574,7 +580,7 @@ fn is_east_asian_wide(c: char) -> bool {
 
 /// Appends text while folding runs of spaces and tabs to one space, including
 /// a run continued from the end of the existing text (#3710).
-fn push_collapsed_white_space(collapsed: &mut String, text: &str) {
+pub(crate) fn push_collapsed_white_space(collapsed: &mut String, text: &str) {
     let mut in_white_space = collapsed.ends_with(' ');
     for ch in text.chars() {
         if matches!(ch, ' ' | '\t') {
@@ -774,7 +780,7 @@ fn merge_children_with_mark(
     text
 }
 
-fn source_segments(
+pub(crate) fn source_segments(
     source: &str,
     rendered: &str,
     span: Option<Span>,
@@ -821,7 +827,7 @@ fn source_segments(
     segments
 }
 
-fn aligned_source_segments(
+pub(crate) fn aligned_source_segments(
     raw: &str,
     rendered: &str,
     source_offset: usize,
@@ -963,7 +969,7 @@ fn source_char_offset(
 /// Pushes `segment`, merging it into the previous one when both are linear and
 /// adjacent, so that a merged run still maps byte for byte. Any other segment
 /// is kept whole on its own.
-fn push_source_segment(segments: &mut Vec<SourceSegment>, segment: SourceSegment) {
+pub(crate) fn push_source_segment(segments: &mut Vec<SourceSegment>, segment: SourceSegment) {
     if let Some(previous) = segments.last_mut()
         && previous.linear
         && segment.linear
@@ -977,7 +983,7 @@ fn push_source_segment(segments: &mut Vec<SourceSegment>, segment: SourceSegment
     }
 }
 
-fn decoded_entity(source: &str) -> Option<(String, usize)> {
+pub(crate) fn decoded_entity(source: &str) -> Option<(String, usize)> {
     let candidate = source.strip_prefix('&')?;
     let candidate_end = candidate
         .bytes()
@@ -1453,14 +1459,14 @@ impl Footnotes {
 
 /// The fragment a footnote reference links to, the footnote numbered
 /// `number`.
-fn footnote_fragment(number: usize) -> String {
+pub(crate) fn footnote_fragment(number: usize) -> String {
     format!("fn-{number}")
 }
 
 /// The fragment the back link to a reference links to: the `nth` reference to
 /// the footnote numbered `number`, counting from 1. The first goes without its
 /// count, as in GFM.
-fn footnote_reference_fragment(number: usize, nth: usize) -> String {
+pub(crate) fn footnote_reference_fragment(number: usize, nth: usize) -> String {
     match nth {
         1 => format!("fnref-{number}"),
         _ => format!("fnref-{number}-{nth}"),
@@ -1551,7 +1557,7 @@ fn footnote_list(source: &str, cx: &mut NodeContext) -> Option<BlockNode> {
 /// `number`, the second and later ones with their count raised, as in GFM.
 /// `leading_space` puts a space before the first link too, to follow the text
 /// of the footnote.
-fn back_links(number: usize, references: usize, leading_space: bool) -> InlineNode {
+pub(crate) fn back_links(number: usize, references: usize, leading_space: bool) -> InlineNode {
     let mut text = String::new();
     let mut marks = Vec::with_capacity(references * 2);
     for nth in 1..=references {
@@ -1632,6 +1638,7 @@ fn html_block_div(node: &Node) -> Option<HtmlBlockDiv> {
 fn ast_to_document(source: &str, mut root: mdast::Node, cx: &mut NodeContext) -> ParsedDocument {
     let mut definitions = BTreeMap::new();
     collect_definitions(&root, &mut definitions);
+    let link_definitions = !definitions.is_empty();
     for (identifier, definition) in definitions {
         cx.add_ref(identifier.into(), definition);
     }
@@ -1692,6 +1699,8 @@ fn ast_to_document(source: &str, mut root: mdast::Node, cx: &mut NodeContext) ->
         source: source.to_string().into(),
         blocks: Arc::new(blocks),
         footnotes,
+        link_definitions,
+        ..Default::default()
     }
 }
 
