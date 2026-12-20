@@ -72,6 +72,20 @@ mordant-tree-sitter = [
 # Optional `mordant-diagram-raster` (resvg fallback) is intentionally not
 # implemented yet; direct GPUI SVG images are used.
 mordant-diagram = ["mordant", "lace-markdown-gpui/mordant-diagram", "lace-markdown/mermaid"]
+# `mordant` plus the pure `lace-markdown` headless HTML exporter (Mordant
+# HTML renderer with Lace palette-derived highlighting/diagram themes, engine
+# switches, CJK line-break strategies and raw HTML policy). Headless/export
+# only; no linter/chunker or deferred Markdown extensions are enabled.
+mordant-export = ["mordant", "lace-markdown/html-export"]
+# `mordant` plus `lace-markdown` headless harness helpers: outline, lint/fix
+# wrapper (Mordant `linter`) and chunker wrapper (Mordant `chunker`). Not part
+# of the interactive default; deferred Markdown extensions are not enabled.
+mordant-harness = [
+    "mordant",
+    "lace-markdown/outline",
+    "lace-markdown/lint",
+    "lace-markdown/chunker",
+]
 
 [dependencies]
 # Without default features, so only the chosen backend is built.

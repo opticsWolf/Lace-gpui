@@ -15,16 +15,31 @@
 //! - [`theme::import`] — Syntect `Theme`, `.tmTheme` XML and (feature
 //!   `vscode-jsonc`) VSCode JSONC theme import into a `SyntaxPalette`, with a
 //!   [`theme::report::ConversionReport`] for everything approximate.
+//! - [`config::MarkdownFeatures`] — shared core/GFM/footnotes/frontmatter/math
+//!   feature policy.
+//! - [`export`] *(feature `html-export`)* — pure Mordant HTML export with Lace
+//!   palette-derived highlighting/diagram themes, engine switches, CJK
+//!   line-break strategies and a literal-safe raw HTML policy.
+//! - [`harness`] *(features `outline`, `lint`, `chunker`)* — pure headless
+//!   outline, lint/fix and chunker helpers.
 //!
 //! This crate deliberately has no GPUI or `gpui-kit` dependency. JSON is the
 //! bridge to the GPUI `HighlightTheme` type, whose fields are not all
 //! constructible from outside `gpui-component`.
 
+pub mod config;
 pub mod theme;
+
+#[cfg(feature = "html-export")]
+pub mod export;
+
+#[cfg(any(feature = "outline", feature = "lint", feature = "chunker"))]
+pub mod harness;
 
 #[cfg(feature = "mermaid")]
 pub mod mermaid;
 
+pub use config::MarkdownFeatures;
 pub use theme::mapping::{RoleMapping, MAPPINGS};
 pub use theme::palette::{
     Color, EditorColors, FontStyle, RoleStyle, StatusColors, SyntaxColors, SyntaxPalette,
@@ -37,6 +52,19 @@ pub use theme::zed::{
     Appearance, HighlightTheme, HighlightThemeStyle, ZedJsonError, ZedStatusColors,
     ZedSyntaxColors, ZedThemeStyle,
 };
+
+#[cfg(any(feature = "outline", feature = "lint", feature = "chunker"))]
+pub use harness::{HarnessError, HarnessErrorKind};
+#[cfg(feature = "html-export")]
+pub use export::{
+    ExportError, ExportErrorKind, HtmlExportOptions, LineBreakStrategy, RawHtmlPolicy, render_html,
+};
+#[cfg(feature = "chunker")]
+pub use harness::{ChunkKind, ChunkerOptions, MarkdownChunk, chunk};
+#[cfg(feature = "lint")]
+pub use harness::{LintFixResult, LintOptions, LintSeverity, LintViolation, fix_lint, lint};
+#[cfg(feature = "outline")]
+pub use harness::{OutlineItem, OutlineOptions, outline};
 
 #[cfg(feature = "mermaid")]
 pub use mermaid::{

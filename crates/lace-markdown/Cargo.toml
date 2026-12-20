@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
-description = "Lace's pure Markdown theme bridge: canonical syntax palettes, Zed/GPUI HighlightTheme JSON, and Syntect theme conversion/import."
+description = "Lace's pure Markdown theme bridge: canonical syntax palettes, Zed/GPUI HighlightTheme JSON, Syntect theme conversion/import, headless HTML export and harness helpers."
 repository = "https://github.com/opticsWolf/Lace-gpui"
 publish = false
 
@@ -17,7 +17,46 @@ vscode-jsonc = ["dep:jsonc-parser"]
 # Pure Mermaid theme derivation + standalone SVG rendering. Implies
 # `syntect` because the canonical `SyntaxPalette` is first converted to a
 # Syntect theme. No GPUI dependency and no HTML wrapper.
-mermaid = ["syntect", "dep:mordant", "dep:mermaid-rs-renderer"]
+mermaid = [
+    "syntect",
+    "dep:mordant",
+    "dep:mermaid-rs-renderer",
+    "mordant/std",
+    "mordant/diagram",
+]
+# Headless Markdown -> HTML export through published Mordant 0.12 engines.
+# Does not enable deferred extensions (`emoji`, `linter`, `chunker`,
+# `definition-list`, `fenced-div`, `link-attributes`).
+html-export = [
+    "syntect",
+    "dep:mordant",
+    "dep:mermaid-rs-renderer",
+    "mordant/std",
+    "mordant/html-entities",
+    "mordant/meta",
+    "mordant/footnotes",
+    "mordant/math",
+    "mordant/highlighter",
+    "mordant/diagram",
+]
+# Pure outline extraction (no GPUI). Uses the same core parser feature set as
+# export: core CommonMark + GFM + footnotes + frontmatter + math.
+outline = [
+    "dep:mordant",
+    "mordant/std",
+    "mordant/html-entities",
+    "mordant/meta",
+    "mordant/footnotes",
+    "mordant/math",
+]
+# Optional linter wrapper. Mordant's own `linter` feature pulls its `emoji`
+# dependency internally; Lace does not register the emoji parser extension.
+lint = ["outline", "mordant/linter"]
+# Optional chunker wrapper. Mordant's `chunker` feature pulls `diagram`
+# internally; Lace does not enable diagram chunking by default.
+chunker = ["outline", "mordant/chunker"]
+# Unified headless harness: outline + lint + chunker.
+harness = ["outline", "lint", "chunker"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -26,15 +65,13 @@ syntect = { version = "5.3", optional = true, default-features = false, features
     "plist-load",
 ] }
 jsonc-parser = { version = "0.34", optional = true, default-features = false }
-# Minimal Mordant feature set for Mermaid theme derivation. `diagram` brings
-# `mermaid_rs_renderer` 0.3 (SVG only, no PNG/resvg) and Syntect, but Lace's
-# parser/GPUI path never registers Mordant's diagram parser extension.
-mordant = { version = "0.12", optional = true, default-features = false, features = [
-    "std",
-    "diagram",
-] }
-# Direct renderer call for `render_with_options`; same 0.3 line as Mordant so
-# the derived theme types unify to one crate instance.
+# Published Mordant 0.12 only, always `default-features = false`. Mordant's
+# individual engine features are forwarded per Lace feature below so `mermaid`
+# does not pull export engines and harness builds do not pull export engines.
+mordant = { version = "0.12", optional = true, default-features = false }
+# Direct renderer call for `render_with_options` and export diagram rendering;
+# same 0.3 line as Mordant so the derived theme types unify to one crate
+# instance.
 mermaid-rs-renderer = { version = "0.3", optional = true, default-features = false }
 
 [lints.cargo]
