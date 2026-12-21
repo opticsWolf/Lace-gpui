@@ -1,0 +1,622 @@
+diff --git a/crates/gpui/src/color.rs b/crates/gpui/src/color.rs
+--- a/crates/gpui/src/color.rs
++++ b/crates/gpui/src/color.rs
+@@ -633,6 +633,9 @@
+     /// suitable for an element's hover or selected state.
+     ///
+     pub fn opacity(&self, factor: f32) -> Self {
++        if factor == 1.0 {
++            return *self;
++        }
+         Hsla {
+             h: self.h,
+             s: self.s,
+@@ -925,6 +928,9 @@
+ 
+     /// Returns a new background color with the same hue, saturation, and lightness, but with a modified alpha value.
+     pub fn opacity(&self, factor: f32) -> Self {
++        if factor == 1.0 {
++            return *self;
++        }
+         let mut background = *self;
+         background.solid = background.solid.opacity(factor);
+         background.colors = [
+diff --git a/crates/gpui/src/fast/rounded_clip_scene.rs b/crates/gpui/src/fast/rounded_clip_scene.rs
+--- a/crates/gpui/src/fast/rounded_clip_scene.rs
++++ b/crates/gpui/src/fast/rounded_clip_scene.rs
+@@ -17,6 +17,88 @@
+     PolychromeSprite, Rgba, ScaledPixels, Scene, TileId, bounds_tree::BoundsTree,
+     scene::PaintOperation,
+ };
++
++/// The primitive counts of one scene `compile` builds, for reserving its
++/// batches once instead of growing them primitive by primitive.
++#[derive(Default, Clone, Copy)]
++struct Counts {
++    shadows: usize,
++    quads: usize,
++    paths: usize,
++    underlines: usize,
++    monochrome_sprites: usize,
++    subpixel_sprites: usize,
++    polychrome_sprites: usize,
++    surfaces: usize,
++    native_views: usize,
++}
++
++impl Counts {
++    fn count(&mut self, primitive: &crate::Primitive) {
++        match primitive {
++            crate::Primitive::Shadow(_) => self.shadows += 1,
++            crate::Primitive::Quad(_) => self.quads += 1,
++            crate::Primitive::Path(_) => self.paths += 1,
++            crate::Primitive::Underline(_) => self.underlines += 1,
++            crate::Primitive::MonochromeSprite(_) => self.monochrome_sprites += 1,
++            crate::Primitive::SubpixelSprite(_) => self.subpixel_sprites += 1,
++            crate::Primitive::PolychromeSprite(_) => self.polychrome_sprites += 1,
++            crate::Primitive::Surface(_) => self.surfaces += 1,
++            crate::Primitive::NativeView(_) => self.native_views += 1,
++        }
++    }
++
++    fn reserve(&self, scene: &mut Scene) {
++        scene.shadows.reserve_exact(self.shadows);
++        scene.quads.reserve_exact(self.quads);
++        scene.paths.reserve_exact(self.paths);
++        scene.underlines.reserve_exact(self.underlines);
++        scene
++            .monochrome_sprites
++            .reserve_exact(self.monochrome_sprites);
++        scene
++            .subpixel_sprites
++            .reserve_exact(self.subpixel_sprites);
++        scene
++            .polychrome_sprites
++            .reserve_exact(self.polychrome_sprites);
++        scene.surfaces.reserve_exact(self.surfaces);
++        scene.native_views.reserve_exact(self.native_views);
++    }
++}
++
++fn reuse<T>(dst: &mut Vec<T>, src: &mut Vec<T>, needed: usize) {
++    *dst = mem::take(src);
++    dst.clear();
++    if dst.capacity() < needed {
++        dst.reserve_exact(needed);
++    }
++}
++
++/// Moves the painted scene's batch buffers into a compiled scene, clearing
++/// them for the copies `compile` makes.
++fn reuse_scene_batches(target: &mut Scene, source: &mut Scene, counts: &Counts) {
++    reuse(&mut target.shadows, &mut source.shadows, counts.shadows);
++    reuse(&mut target.quads, &mut source.quads, counts.quads);
++    reuse(&mut target.paths, &mut source.paths, counts.paths);
++    reuse(&mut target.underlines, &mut source.underlines, counts.underlines);
++    reuse(
++        &mut target.monochrome_sprites,
++        &mut source.monochrome_sprites,
++        counts.monochrome_sprites,
++    );
++    reuse(
++        &mut target.subpixel_sprites,
++        &mut source.subpixel_sprites,
++        counts.subpixel_sprites,
++    );
++    reuse(
++        &mut target.polychrome_sprites,
++        &mut source.polychrome_sprites,
++        counts.polychrome_sprites,
++    );
++    reuse(&mut target.surfaces, &mut source.surfaces, counts.surfaces);
++}
+ 
+ const CLIP_TEXTURE_BASE: u32 = 0xF100_0000;
+ const GEOMETRY_KEY: LayerKey = LayerKey(u32::MAX);
+@@ -42,15 +124,75 @@
+     // Each clip scene orders its primitives with the tree the clip opened
+     // at the same place had last frame, so the tree is replayed.
+     let mut trees = mem::take(&mut scene.fast_rounded_clip.trees);
+-    let new_scene = |tree| {
++    // Count what each scene will hold, so every batch is allocated once.
++    let scope_counts = {
++        let mut counts = vec![Counts::default()];
++        let mut scan_shapes = Vec::new();
++        let mut scan_redundant = Vec::new();
++        let mut ids = vec![0usize];
++        for operation in &operations {
++            match operation {
++                PaintOperation::FastRoundedClip(ClipOperation::Begin(shape)) => {
++                    let already_active = scan_shapes.contains(shape);
++                    scan_redundant.push(already_active);
++                    scan_shapes.push(*shape);
++                    if !already_active {
++                        counts.push(Counts::default());
++                        let id = counts.len() - 1;
++                        ids.push(id);
++                    }
++                }
++                PaintOperation::FastRoundedClip(ClipOperation::End) => {
++                    scan_shapes.pop();
++                    if !scan_redundant.pop().expect("rounded clip ownership") {
++                        ids.pop();
++                    }
++                }
++                PaintOperation::Primitive(primitive) => {
++                    counts[*ids.last().unwrap()].count(primitive);
++                }
++                PaintOperation::StartLayer(_) | PaintOperation::EndLayer => {}
++            }
++        }
++        counts
++    };
++    let new_scene = |tree, counts: Option<&Counts>| {
+         let mut scene = Scene::default();
+         scene.layers.frames = layers.clone();
+         scene.primitive_bounds = tree;
++        if let Some(counts) = counts {
++            counts.reserve(&mut scene);
++        }
+         scene
+     };
++    let total = |c: &Counts| {
++        c.shadows
++            + c.quads
++            + c.paths
++            + c.underlines
++            + c.monochrome_sprites
++            + c.subpixel_sprites
++            + c.polychrome_sprites
++            + c.surfaces
++            + c.native_views
++    };
++    let big_id = scope_counts
++        .iter()
++        .enumerate()
++        .max_by_key(|(_, counts)| total(counts))
++        .map_or(0, |(id, _)| id);
+     let mut opened = 0;
+     let mut slots = Vec::new();
+-    let mut stack = vec![new_scene(trees.take(None))];
++    let mut root = new_scene(
++        trees.take(None),
++        (big_id != 0).then(|| &scope_counts[0]),
++    );
++    // Reuse the batches painted last frame for the scene holding the most
++    // primitives, so compiling does not allocate that scene afresh.
++    if big_id == 0 {
++        reuse_scene_batches(&mut root, scene, &scope_counts[0]);
++    }
++    let mut stack = vec![root];
+     let mut shapes = Vec::new();
+     let mut redundant = Vec::new();
+     // What popups painted goes in their bands again (see
+@@ -66,7 +208,15 @@
+                 redundant.push(already_active);
+                 shapes.push(*shape);
+                 if !already_active {
+-                    stack.push(new_scene(trees.take(Some(opened))));
++                    let child_id = opened + 1;
++                    let mut child = new_scene(
++                        trees.take(Some(opened)),
++                        (child_id != big_id).then(|| &scope_counts[child_id]),
++                    );
++                    if child_id == big_id {
++                        reuse_scene_batches(&mut child, scene, &scope_counts[child_id]);
++                    }
++                    stack.push(child);
+                     slots.push(opened);
+                     opened += 1;
+                 }
+@@ -123,13 +273,15 @@
+                     .iter()
+                     .any(|first| first.id == view.id && first.hitbox_id == view.hitbox_id)
+                 {
+-                    stack.last_mut().unwrap().insert_primitive(*view);
+-                }
+-            }
+-            PaintOperation::Primitive(primitive) => stack
+-                .last_mut()
+-                .unwrap()
+-                .insert_primitive(primitive.clone()),
++                    stack
++                        .last_mut()
++                        .unwrap()
++                        .insert_compiled(&crate::Primitive::NativeView(*view));
++                }
++            }
++            PaintOperation::Primitive(primitive) => {
++                stack.last_mut().unwrap().insert_compiled(primitive);
++            }
+             PaintOperation::StartLayer(bounds) => stack.last_mut().unwrap().push_layer(*bounds),
+             PaintOperation::EndLayer => stack.last_mut().unwrap().pop_layer(),
+         }
+diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
+--- a/crates/gpui/src/scene.rs
++++ b/crates/gpui/src/scene.rs
+@@ -10,9 +10,13 @@
+     NativeViewId, Path, PathTiles, Pixels, Point, Radians, ScaledPixels, Size, TimedTransformation,
+     bounds_tree::BoundsTree, point,
+ };
+-use smallvec::SmallVec;
+ use std::{
+-    collections::VecDeque, fmt::Debug, iter::Peekable, ops::Range, rc::Rc, slice, time::Duration,
++    fmt::Debug,
++    iter::Peekable,
++    ops::Range,
++    rc::Rc,
++    slice,
++    time::Duration,
+ };
+ 
+ #[expect(missing_docs)]
+@@ -39,23 +43,13 @@
+     }
+ }
+ 
+-struct Layer {
+-    primitives: SmallVec<[Range<usize>; 1]>,
+-    bounds: Bounds<ScaledPixels>,
+-    max_kind: PrimitiveKind,
+-    max_shared_kind: PrimitiveKind,
+-    /// Whether a native view was painted in the layer, which then can't be
+-    /// drawn as one: what was painted after the view has to cover it.
+-    has_native_view: bool,
+-}
+-
+ #[derive(Default)]
+ #[expect(missing_docs)]
+ pub struct Scene {
+     pub(crate) paint_operations: Vec<PaintOperation>,
+     pub(crate) primitive_bounds: BoundsTree<ScaledPixels>,
+-    layer_stack: Vec<usize>,
+-    pending_layers: VecDeque<Layer>,
++    /// The draw order of each open layer, innermost last.
++    layer_stack: Vec<DrawOrder>,
+     pub shadows: Vec<Shadow>,
+     pub quads: Vec<Quad>,
+     pub paths: Vec<PaintedPath>,
+@@ -80,7 +74,6 @@
+         self.paint_operations.clear();
+         self.primitive_bounds.clear();
+         self.layer_stack.clear();
+-        self.pending_layers.clear();
+         self.paths.clear();
+         self.shadows.clear();
+         self.quads.clear();
+@@ -142,92 +135,19 @@
+     }
+ 
+     pub fn push_layer(&mut self, bounds: Bounds<ScaledPixels>) {
+-        self.layer_stack.push(self.pending_layers.len());
+-        self.pending_layers.push_back(Layer {
+-            primitives: SmallVec::new(),
+-            bounds: Bounds::default(),
+-            max_kind: PrimitiveKind::Shadow,
+-            max_shared_kind: PrimitiveKind::NativeView,
+-            has_native_view: false,
+-        });
++        let order = crate::fast::beyond_window::bands::order(
++            self,
++            bounds,
++            self.paint_operations.len(),
++        );
++        self.layer_stack.push(order);
+         self.paint_operations
+             .push(PaintOperation::StartLayer(bounds));
+     }
+ 
+     pub fn pop_layer(&mut self) {
+         self.layer_stack.pop();
+-        if self.layer_stack.is_empty() {
+-            while let Some(layer) = self.pending_layers.pop_front() {
+-                self.insert_layer(layer);
+-            }
+-        }
+         self.paint_operations.push(PaintOperation::EndLayer);
+-    }
+-
+-    fn insert_layer(&mut self, layer: Layer) {
+-        if layer.primitives.is_empty() {
+-            return;
+-        }
+-        if layer.has_native_view {
+-            self.insert_layer_around_native_views(layer);
+-            return;
+-        }
+-        let order =
+-            crate::fast::beyond_window::bands::order(self, layer.bounds, layer.primitives[0].start);
+-        for index in layer.primitives.into_iter().flatten() {
+-            // fast: the painted primitive keeps its draw order too (fast::layers reads it).
+-            if let PaintOperation::Primitive(primitive) = &mut self.paint_operations[index] {
+-                crate::fast::scene::set_draw_order(primitive, order);
+-                let primitive = primitive.clone();
+-                self.push_primitive(primitive, order);
+-            }
+-        }
+-    }
+-
+-    /// Inserts a layer that a native view was painted in.
+-    ///
+-    /// A layer's primitives share one place in the drawing order, where they
+-    /// are drawn by kind and not in the order they were painted. A native
+-    /// view erases what is drawn before it, so the layer is inserted in parts:
+-    /// what was painted before each view, the view, and what was painted after.
+-    fn insert_layer_around_native_views(&mut self, layer: Layer) {
+-        let mut part = Vec::new();
+-        for index in layer.primitives.into_iter().flatten() {
+-            let PaintOperation::Primitive(primitive) = &self.paint_operations[index] else {
+-                continue;
+-            };
+-            let primitive = (index, primitive.clone()); // fast: with its index
+-            if primitive.1.kind() == PrimitiveKind::NativeView {
+-                self.insert_layer_part(std::mem::take(&mut part));
+-                self.insert_layer_part(vec![primitive]);
+-            } else {
+-                part.push(primitive);
+-            }
+-        }
+-        self.insert_layer_part(part);
+-    }
+-
+-    fn insert_layer_part(&mut self, primitives: Vec<(usize, Primitive)>) {
+-        let Some((_, first)) = primitives.first() else {
+-            return;
+-        };
+-        let mut bounds = first.clipped_bounds();
+-        let mut max_kind = PrimitiveKind::Shadow;
+-        let mut max_shared_kind = PrimitiveKind::NativeView;
+-        for (_, primitive) in &primitives {
+-            let kind = primitive.kind();
+-            bounds = bounds.join(&primitive.clipped_bounds());
+-            max_kind = max_kind.max(kind);
+-            max_shared_kind = max_shared_kind.min(kind.max_shared_kind());
+-        }
+-        let order = crate::fast::beyond_window::bands::order(self, bounds, primitives[0].0);
+-        for (index, primitive) in primitives {
+-            // fast: the painted primitive keeps its draw order too (fast::layers reads it).
+-            if let PaintOperation::Primitive(painted) = &mut self.paint_operations[index] {
+-                crate::fast::scene::set_draw_order(painted, order);
+-            }
+-            self.push_primitive(primitive, order);
+-        }
+     }
+ 
+     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
+@@ -237,26 +157,87 @@
+         self.try_insert_primitive(primitive);
+     }
+ 
+-    /// Returns whether the primitive was kept, rather than clipped away.
+-    fn try_insert_primitive(&mut self, mut primitive: Primitive) -> bool {
++    pub(crate) fn insert_quad_primitive(&mut self, quad: Quad) {
++        let clipped_bounds = quad.bounds.intersect(&quad.content_mask.bounds);
++        if clipped_bounds.is_empty() {
++            return;
++        }
++        let order = match self.layer_stack.last() {
++            Some(&order) => order,
++            None => crate::fast::beyond_window::bands::order(
++                self,
++                clipped_bounds,
++                self.paint_operations.len(),
++            ),
++        };
++        let quad = Quad { order, ..quad };
++        self.quads.push(quad);
++        self.paint_operations
++            .push(PaintOperation::Primitive(Primitive::Quad(quad)));
++    }
++
++    pub(crate) fn insert_compiled(&mut self, primitive: &Primitive) -> bool {
++        if let Primitive::Quad(quad) = primitive {
++            let clipped_bounds = quad.bounds.intersect(&quad.content_mask.bounds);
++            if clipped_bounds.is_empty() {
++                return false;
++            }
++            let order = match self.layer_stack.last() {
++                Some(&order) => order,
++                None => crate::fast::beyond_window::bands::order(
++                    self,
++                    clipped_bounds,
++                    self.paint_operations.len(),
++                ),
++            };
++            self.quads.push(Quad { order, ..*quad });
++            return true;
++        }
+         let clipped_bounds = primitive.clipped_bounds();
+         if clipped_bounds.is_empty() {
+             return false;
+         }
+-
+-        let kind = primitive.kind();
+-        if let Some(&layer) = self.layer_stack.last()
+-            && let Some(layer) = self.pending_layers.get_mut(layer)
+-        {
+-            layer.bounds = layer.bounds.join(&clipped_bounds);
+-            layer.max_kind = layer.max_kind.max(kind);
+-            layer.max_shared_kind = layer.max_shared_kind.min(kind.max_shared_kind());
+-            layer.has_native_view |= kind == PrimitiveKind::NativeView;
+-            let index = self.paint_operations.len();
+-            match layer.primitives.last_mut() {
+-                Some(range) if range.end == index => range.end += 1,
+-                _ => layer.primitives.push(index..index + 1),
+-            }
++        let order = match self.layer_stack.last() {
++            Some(&order) => order,
++            None => crate::fast::beyond_window::bands::order(
++                self,
++                clipped_bounds,
++                self.paint_operations.len(),
++            ),
++        };
++        self.push_primitive(primitive.clone(), order);
++        true
++    }
++
++    /// Returns whether the primitive was kept, rather than clipped away.
++    fn try_insert_primitive(&mut self, mut primitive: Primitive) -> bool {
++        if let Primitive::Quad(quad) = &mut primitive {
++            let clipped_bounds = quad.bounds.intersect(&quad.content_mask.bounds);
++            if clipped_bounds.is_empty() {
++                return false;
++            }
++            let order = match self.layer_stack.last() {
++                Some(&order) => order,
++                None => crate::fast::beyond_window::bands::order(
++                    self,
++                    clipped_bounds,
++                    self.paint_operations.len(),
++                ),
++            };
++            quad.order = order;
++            self.quads.push(*quad);
++            self.paint_operations
++                .push(PaintOperation::Primitive(primitive));
++            return true;
++        }
++        let clipped_bounds = primitive.clipped_bounds();
++        if clipped_bounds.is_empty() {
++            return false;
++        }
++
++        if let Some(&order) = self.layer_stack.last() {
++            crate::fast::scene::set_draw_order(&mut primitive, order);
++            self.push_primitive(primitive.clone(), order);
+         } else {
+             let order = crate::fast::beyond_window::bands::order(
+                 self,
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1597,6 +1597,8 @@
+     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
+     pub(crate) element_opacity: f32,
+     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
++    snapped_content_mask_cache:
++        std::cell::Cell<Option<(ContentMask<Pixels>, f32, ContentMask<ScaledPixels>)>>,
+     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
+     /// The [`TextInputConfiguration`] most recently forwarded to the platform
+     /// window, so that only actual changes are forwarded (reconfiguring a live
+@@ -2815,6 +2817,7 @@
+             rendered_entity_stack: Vec::new(),
+             element_offset_stack: Vec::new(),
+             content_mask_stack: Vec::new(),
++            snapped_content_mask_cache: std::cell::Cell::new(None),
+             element_opacity: 1.0,
+             requested_autoscroll: None,
+             last_text_input_configuration: None,
+@@ -4133,14 +4136,21 @@
+         let scale_factor = self.scale_factor();
+         let max = size.width.min(size.height) / 2.;
+         let snapped_max = snapped_size.width.min(snapped_size.height) / 2.;
+-        corner_radii.map(|radius| {
++        let snap = |radius: Pixels| {
+             let scaled = radius.scale(scale_factor);
+-            if *radius <= max {
++            if radius <= max {
+                 scaled.min(snapped_max)
+             } else {
+                 scaled
+             }
+-        })
++        };
++        if corner_radii.top_left == corner_radii.top_right
++            && corner_radii.top_left == corner_radii.bottom_right
++            && corner_radii.top_left == corner_radii.bottom_left
++        {
++            return Corners::all(snap(corner_radii.top_left));
++        }
++        corner_radii.map(|radius| snap(*radius))
+     }
+ 
+     #[inline]
+@@ -4174,9 +4184,21 @@
+ 
+     #[inline]
+     pub(crate) fn snapped_content_mask(&self) -> ContentMask<ScaledPixels> {
+-        ContentMask {
+-            bounds: self.cover_bounds(self.content_mask().bounds),
+-        }
++        let mask = self.content_mask();
++        let scale_factor = self.scale_factor();
++        if let Some((cached_mask, cached_scale, snapped)) =
++            self.snapped_content_mask_cache.get()
++            && cached_mask == mask
++            && cached_scale == scale_factor
++        {
++            return snapped;
++        }
++        let snapped = ContentMask {
++            bounds: self.cover_bounds(mask.bounds),
++        };
++        self.snapped_content_mask_cache
++            .set(Some((mask, scale_factor, snapped)));
++        snapped
+     }
+ 
+     /// Call to prevent the default action of an event. Currently only used to prevent
+@@ -5650,15 +5672,44 @@
+ 
+         let opacity = self.element_opacity();
+         let snapped_bounds = self.snap_bounds(quad.bounds);
++        let corner_radii = if quad.corner_radii == Corners::default() {
++            Corners::default()
++        } else {
++            self.snap_corner_radii(quad.corner_radii, quad.bounds.size, snapped_bounds.size)
++        };
++        if quad.border_widths == Edges::default() {
++            // A plain background: no border or border colour to snap, and
++            // one primitive directly instead of the border-splitting path.
++            let background = if opacity == 1.0 {
++                quad.background
++            } else {
++                quad.background.opacity(opacity)
++            };
++            if !background.is_transparent() {
++                self.next_frame.scene.insert_quad_primitive(Quad {
++                    order: 0,
++                    bounds: snapped_bounds,
++                    content_mask: self.snapped_content_mask(),
++                    background,
++                    border_color: quad.border_color,
++                    corner_radii,
++                    border_widths: Edges::default(),
++                    border_style: quad.border_style,
++                });
++            }
++            return;
++        }
+         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
+-        let corner_radii =
+-            self.snap_corner_radii(quad.corner_radii, quad.bounds.size, snapped_bounds.size);
+         let quad = Quad {
+             order: 0,
+             bounds: snapped_bounds,
+             content_mask: self.snapped_content_mask(),
+             background: quad.background.opacity(opacity),
+-            border_color: quad.border_color.opacity(opacity),
++            border_color: if opacity == 1.0 {
++                quad.border_color
++            } else {
++                quad.border_color.opacity(opacity)
++            },
+             corner_radii,
+             border_widths: snapped_border_widths,
+             border_style: quad.border_style,
+@@ -5674,9 +5725,11 @@
+             return;
+         }
+ 
+-        let is_rectangle =
+-            quad.border_widths == Edges::default() && quad.corner_radii == Corners::default();
+-        if has_background && is_rectangle {
++        // A background with no border is drawn correctly as one quad whatever
++        // its corner radii: the shader rounds it. Splitting it into an interior
++        // and four masked strips multiplies the primitive count (a dot grid
++        // becomes five times as many quads) for no benefit.
++        if has_background && !has_border {
+             self.next_frame.scene.insert_primitive(quad);
+             return;
+         }

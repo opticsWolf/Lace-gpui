@@ -147,6 +147,11 @@ name = "lace_workbench"
 required-features = ["gpui-kit"]
 
 [patch.crates-io]
+# gpui-fast 0.1.23 with Weave's dots-grid paint fix: background-only rounded
+# quads stay one primitive, scene layers insert directly instead of cloning
+# again at pop, and rounded-clip compilation reserves and reuses its buffers.
+# See patches/README.md.
+gpui-fast = { path = "patches/gpui-fast" }
 # gpui-fast 0.1.23 with longbridge/gpui-fast#268 applied (merged after the
 # release): without it a Windows window stops redrawing after its first frame.
 # Drop this once a gpui-fast release includes the fix. See patches/README.md.

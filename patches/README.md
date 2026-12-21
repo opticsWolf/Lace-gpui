@@ -64,6 +64,39 @@ The workspace enables it through the root `Cargo.toml` `[patch.crates-io]`
 entry; `lace-viz-gpui`'s `shared-texture` feature depends on the patched crate
 directly (under `cfg(windows)`).
 
+## gpui-fast 0.1.23
+
+The published `gpui-fast` 0.1.23 with the paint-cost fixes Weave's canvas needs
+(its dots grid went from about 1.7 ms/frame on 0.1.10 to 29 ms on 0.1.23):
+
+- `src/window.rs`: a background-only quad (no border) is inserted as one
+  primitive directly. 0.1.23 split every rounded background into an interior
+  and four masked strips, five times the quads for a dot grid; the plain
+  background path now skips border snapping and opacity work when opacity is
+  1. Corner radii snap once when all four match, and the snapped content mask
+  is cached between quads.
+- `src/scene.rs`: `push_layer` records the layer's draw order and inserts its
+  primitives directly, as 0.1.10 did; 0.1.23 deferred them and cloned and
+  reinserted them all when the layer closed. Quad insertion has a fast path
+  shared with a direct `insert_quad_primitive`, and `insert_compiled` copies a
+  compiled scene's primitive without cloning its paint operations.
+- `src/fast/rounded_clip_scene.rs`: `compile` counts each clip scene's
+  primitives first, reserves its batches exactly once, and reuses the painted
+  scene's buffers for the largest compiled scene instead of allocating a fresh
+  vector per scene every frame. It inserts compiled primitives directly.
+- `src/color.rs`: `Background::opacity(1.0)` and `Hsla::opacity(1.0)` return
+  the color unchanged instead of rebuilding it.
+
+**Why:** Weave's dock gives the canvas a rounded `overflow_hidden` frame, so
+0.1.23's rounded-clip compilation rebuilt a child scene containing the whole
+dot grid every frame; together with the per-quad splitting and deferred layer
+reinsertion this multiplied the canvas's paint time. Dot appearance is
+unchanged (same device-pixel edges, sizes and colors). Remove this directory
+and the `gpui-fast` `[patch.crates-io]` entry once upstream fixes these.
+
+The change against the published crate, ready to send upstream, is in
+`patches/gpui-fast-scene-perf.diff` (no upstream pull request opened).
+
 ## gpui-base
 
 gpui-base 1.0.0 (crates.io) with one change in `src/scrollbar.rs` paint: the
