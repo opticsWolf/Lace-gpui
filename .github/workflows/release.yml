@@ -1,0 +1,115 @@
+name: Release
+
+# Push a version tag `vX.Y.Z` (matching the root Cargo.toml version and a
+# `## [X.Y.Z]` section in CHANGELOG.md) to run CI and publish a GitHub release
+# with that changelog section as the body. Manual dispatch runs the same
+# verification and CI as a dry run without creating a release.
+#
+# crates.io publishing is intentionally not wired up yet: the workspace still
+# contains unpublished path dependencies (lace-viz, lace-markdown, etc.) and
+# local patches, so `cargo package` fails. Add a publish job once the published
+# crates and versioned path dependencies are ready.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version and check tag
+        id: meta
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import pathlib
+          import tomllib
+
+          version = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+          ref = os.environ["REF"]
+          tag = os.environ["TAG"]
+          if ref.startswith("refs/tags/"):
+              expected = f"v{version}"
+              if tag != expected:
+                  raise SystemExit(f"release tag {tag} != {expected} (Cargo.toml version {version})")
+              print(f"tag {tag} matches Cargo.toml version {version}")
+          else:
+              print(f"manual run on {ref} at Cargo.toml version {version}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+          PY
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          version = os.environ["VERSION"]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          match = pattern.search(text)
+          if not match or not match.group(1).strip():
+              raise SystemExit(f"CHANGELOG.md has no release notes for {version}")
+          notes = match.group(1).strip()
+          pathlib.Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          print(notes[:400])
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  ci:
+    name: CI
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish GitHub release
+    needs: [verify, ci]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Lace-gpui ${{ github.ref_name }}
+          body_path: release-notes.md
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}

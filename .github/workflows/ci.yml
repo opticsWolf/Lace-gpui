@@ -1,0 +1,186 @@
+name: CI
+
+# Runs on every branch push and pull request. Coverage follows the Markdown
+# integration plan: full workspace tests, Mordant backend/surface tests, the
+# root feature matrix across both GPUI backends, headless export/harness
+# features, and an explicit assertion that Tree-sitter wins when both
+# highlighters are enabled.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  workspace:
+    name: Workspace tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GPUI libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang cmake pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libx11-xcb-dev libx11-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev \
+            libxcb-randr0-dev libxcb-xkb-dev \
+            libvulkan1 libvulkan-dev libgl1-mesa-dev libfontconfig1-dev libssl-dev
+
+      - name: Install Rust 1.100
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test workspace
+        run: cargo test --locked --workspace --features gpui-fast -j 4
+
+  mordant:
+    name: Mordant tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GPUI libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang cmake pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libx11-xcb-dev libx11-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev \
+            libxcb-randr0-dev libxcb-xkb-dev \
+            libvulkan1 libvulkan-dev libgl1-mesa-dev libfontconfig1-dev libssl-dev
+
+      - name: Install Rust 1.100
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test pure Markdown crate (all features)
+        run: cargo test --locked -p lace-markdown --all-features
+
+      - name: Test GPUI Markdown surface and Mordant backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p lace-markdown-gpui --no-default-features --features gpui-fast,mordant-diagram
+          cargo test --locked -p lace-gpui --lib --no-default-features --features gpui-fast,mordant
+          # Dedicated Syntect-only leg: proves the fallback is not skipped by
+          # feature unification with Tree-sitter.
+          cargo test --locked -p lace-gpui --lib --no-default-features --features gpui-fast,mordant-syntect
+          cargo test --locked -p lace-gpui --lib --no-default-features --features gpui-fast,mordant-tree-sitter
+
+      - name: Test patched gpui-base Mordant adapter
+        run: cargo test --locked --manifest-path patches/gpui-base/Cargo.toml --features test-support,mordant --lib mordant
+
+  feature-matrix:
+    name: Feature matrix (check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.100
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check root feature combinations
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() {
+            echo "::group::cargo check $*"
+            cargo check --locked -p lace-gpui "$@"
+            echo "::endgroup::"
+          }
+          check --no-default-features
+          check --no-default-features --features gpui-fast
+          check --no-default-features --features gpui-fast,mordant
+          check --no-default-features --features gpui-fast,mordant-syntect
+          check --no-default-features --features gpui-fast,mordant-tree-sitter
+          check --no-default-features --features gpui-fast,mordant-diagram
+          check --no-default-features --features gpui-pre,mordant
+          check --no-default-features --features gpui-pre,mordant-diagram
+          check --no-default-features --features mordant-export
+          check --no-default-features --features mordant-harness
+
+  all-features:
+    name: All features (Tree-sitter precedence)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.100
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test root with all features
+        run: cargo test --locked -p lace-gpui --lib --all-features
+
+      - name: Assert Tree-sitter wins over Syntect
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo metadata --locked --format-version 1 --all-features > cargo-metadata.json
+          python - <<'PY'
+          import json
+          import pathlib
+
+          meta = json.loads(pathlib.Path("cargo-metadata.json").read_text(encoding="utf-8"))
+          packages = {p["id"]: p for p in meta["packages"]}
+          matches = [
+              (packages[node["id"]], node)
+              for node in meta["resolve"]["nodes"]
+              if packages[node["id"]]["name"] == "gpui-component"
+          ]
+          assert len(matches) == 1, f"expected one gpui-component, found {len(matches)}"
+          package, node = matches[0]
+          features = set(node["features"])
+          assert "syntect" in features and "tree-sitter" in features, (
+              "all-features must enable both gpui-component highlighters"
+          )
+          print("gpui-component highlight features enabled:", sorted(
+              f for f in features if "tree-sitter" in f or f == "syntect"
+          ))
+
+          mod_rs = pathlib.Path(package["manifest_path"]).parent / "src" / "highlighter" / "mod.rs"
+          source = mod_rs.read_text(encoding="utf-8")
+          guard = '#[cfg(all(feature = "syntect", not(feature = "tree-sitter")))]'
+          assert guard in source, f"gpui-component no longer gates Syntect behind `{guard}`"
+          print("Tree-sitter wins: Syntect backend is cfg'd out while tree-sitter is enabled")
+          PY
+          rm -f cargo-metadata.json
