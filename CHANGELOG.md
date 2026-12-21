@@ -6,6 +6,27 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-21
+
+### Added
+
+- GitHub Actions CI (`ci.yml`: workspace, Mordant and feature-matrix jobs on
+  Linux/Windows plus an all-features Tree-sitter precedence check) and a
+  tag-driven GitHub release workflow (`release.yml`) that validates the version
+  against `Cargo.toml`, extracts release notes from this changelog and runs CI
+  before creating a GitHub release. crates.io publishing remains deferred while
+  the workspace has unpublished path crates and local patches.
+
+### Fixed
+
+- Patched `gpui-fast` 0.1.23 with the dock-canvas paint-cost fixes: a
+  background-only rounded quad stays one primitive instead of splitting into
+  five, scene layers insert primitives directly instead of cloning and
+  reinserting at pop, compiled rounded-clip scenes reserve and reuse their
+  batches, and quad insertion plus opacity-1.0 colour conversion take fast
+  paths. Dot appearance is unchanged; the upstream-ready diff is in
+  `patches/gpui-fast-scene-perf.diff`.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added
@@ -585,7 +606,8 @@ the 0.0.x series.
   - a kit page;
   - the workbench.
 
-[Unreleased]: https://github.com/opticsWolf/Lace-gpui/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/opticsWolf/Lace-gpui/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/opticsWolf/Lace-gpui/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/opticsWolf/Lace-gpui/compare/v0.4.2...v0.5.0
 [0.3.0]: https://github.com/opticsWolf/Lace-gpui/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/opticsWolf/Lace-gpui/compare/a5fdcc7...v0.2.1

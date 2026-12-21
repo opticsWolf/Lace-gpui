@@ -784,11 +784,12 @@ strings.
   `gpui-fast` and can be built with `gpui-pre`; `lace-widgets` mirrors those
   two backend features.
 - Workspace patches: `gpui-fast-windows` (upstream PR #268 so Windows
-  windows keep repainting), `gpui-fast-d3d11` (shared-texture producer and
-  fence hooks for transport 3) and `gpui-base` (scrollbar track inset matching
-  Lace plus the opt-in `mordant` parser backend seam). The Windows workspace
-  also sets an 8 MB stack linker flag for debug examples and tests; downstream
-  applications need to do the same. See
+  windows keep repainting), `gpui-fast` (0.1.23 paint-cost fixes for rounded
+  backgrounds, scene layers and rounded-clip compiles), `gpui-fast-d3d11`
+  (shared-texture producer and fence hooks for transport 3) and `gpui-base`
+  (scrollbar track inset matching Lace plus the opt-in `mordant` parser backend
+  seam). The Windows workspace also sets an 8 MB stack linker flag for debug
+  examples and tests; downstream applications need to do the same. See
   [../patches/README.md](../patches/README.md).
 - Markdown is opt-in: `mordant` (plus `mordant-syntect`, `mordant-tree-sitter`
   and `mordant-diagram`) requires a GPUI backend, while `mordant-export` and

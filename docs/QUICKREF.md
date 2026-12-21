@@ -17,6 +17,12 @@ offscreen `WgpuPresenter`, and on Windows with `gpui-fast` add
 `shared-texture` for `SharedTexturePresenter`. `gpui-kit` enables the bridge
 modules but needs one of the backend features as well.
 
+Workspace builds pin the patched GPUI dependencies under `patches/`:
+`gpui-fast` 0.1.23 paint-cost fixes, `gpui-fast-windows` PR #268,
+`gpui-fast-d3d11` shared-texture transport and `gpui-base` scrollbar/Mordant
+changes. Downstream applications needing those fixes must declare the same
+`[patch.crates-io]` entries; see `patches/README.md`.
+
 ```rust
 gpui_kit::init(cx);
 lace_gpui::skin::apply("midnight", cx);       // palette + dock globals (returns bool)

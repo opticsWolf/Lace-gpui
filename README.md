@@ -1,6 +1,6 @@
 # lace-gpui
 
-[![Version](https://img.shields.io/badge/version-0.5.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.1-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/github/license/opticsWolf/Lace-gpui)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.100%2B-orange?logo=rust)](rust-toolchain.toml)
 [![Edition](https://img.shields.io/badge/edition-2024-orange)](Cargo.toml)
@@ -135,11 +135,13 @@ builds. This workspace links its examples and tests with an 8 MB stack
 
 GPUI Fast 0.1.23 on Windows stops redrawing after its first frame
 ([longbridge/gpui-fast#268](https://github.com/longbridge/gpui-fast/pull/268));
-the workspace patches it from `patches/gpui-fast-windows`. Other patches under
-`patches/` adapt `gpui-fast-d3d11` for shared-texture transport and `gpui-base`
-for Lace's scrollbar geometry. A `[patch]` only applies in the workspace that
-declares it; see [patches/README.md](patches/README.md) if an application needs
-the same patch.
+the workspace patches it from `patches/gpui-fast-windows`. Another patch under
+`patches/` pins the `gpui-fast` 0.1.23 paint-cost fixes for rounded
+backgrounds, layers and rounded-clip compiles (dot appearance is unchanged);
+further patches adapt `gpui-fast-d3d11` for shared-texture transport and
+`gpui-base` for Lace's scrollbar geometry and opt-in Mordant seam. A `[patch]`
+only applies in the workspace that declares it; see
+[patches/README.md](patches/README.md) if an application needs the same patch.
 
 ## Markdown (Mordant integration)
 
