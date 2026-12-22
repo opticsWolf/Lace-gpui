@@ -9,12 +9,22 @@ description = "LaceStyle for gpui: Lace's flat, vector-drawn control layer as cu
 [features]
 default = ["gpui-fast"]
 # The GPUI backend, passed through to lace-gpui (see its manifest).
-gpui-fast = ["lace-gpui/gpui-fast"]
-gpui-pre = ["lace-gpui/gpui-pre"]
+gpui-fast = ["lace-gpui/gpui-fast", "lace-markdown-gpui?/gpui-fast"]
+gpui-pre = ["lace-gpui/gpui-pre", "lace-markdown-gpui?/gpui-pre"]
+# Markdown and code rendering in the agent `TranscriptView` on
+# `lace-markdown-gpui`'s `ChatMarkdown` (Mordant), with Lace's Markdown
+# bridge (`lace-gpui/mordant`). Without it the transcript falls back to
+# plain text with fenced code blocks.
+markdown = ["dep:lace-markdown-gpui", "lace-gpui/mordant"]
 
 [dependencies]
 gpui-kit = { version = "1.0", default-features = false, features = ["component", "assets"] }
 lace-gpui = { path = "..", features = ["gpui-kit"] }
+lace-markdown-gpui = { path = "../crates/lace-markdown-gpui", optional = true, default-features = false }
+
+[dev-dependencies]
+# TestAppContext from the selected GPUI backend, for the widget smoke tests.
+gpui-kit = { version = "1.0", default-features = false, features = ["test-support"] }
 
 [[example]]
 name = "lacestyle"

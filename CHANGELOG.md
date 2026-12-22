@@ -6,6 +6,29 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `lace-widgets::agent`: generic agent / workbench widgets with no agent or
+  contract dependency. `TranscriptView` is an append-only transcript on
+  gpui's variable-height `list` (tail-following) of messages, tool calls,
+  citations and status markers; streaming deltas concatenate byte-exact and
+  re-measure only their row, and tool output above 4 KiB carries a preview,
+  size and blob key, loads in 256 KiB chunks when expanded (in order,
+  byte-exact, via `TranscriptEvent::FetchChunk` / `on_fetch`) and renders only
+  its visible lines. `PromptComposer` is a multi-line input with Enter or
+  Ctrl+Enter submit, submit modes, Up/Down command history, removable
+  attachment chips and a Stop action (also Escape) while a run is active.
+  `DecisionCard` shows a pending approval with an optional diff or dry-run
+  preview and Allow / Deny / Always callbacks, plus `Y` / `N` / `A` keys on
+  the focused card (Enter never approves). Message bodies render on
+  `lace-markdown-gpui`'s `ChatMarkdown` with the new `lace-widgets/markdown`
+  feature, and as plain text with fenced code blocks without it.
+
+### Fixed
+
+- `Cargo.lock` now matches the `[patch.crates-io]` `gpui-fast` path entry, so
+  `cargo … --locked` resolves again.
+
 ## [0.5.1] - 2026-12-21
 
 ### Added

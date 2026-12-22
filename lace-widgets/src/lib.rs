@@ -6,6 +6,10 @@
 //! - [`controls`] — the widgets: buttons, indicators, fields, range,
 //!   containers and chrome, each painting itself from the installed
 //!   [`style::LaceStyle`].
+//! - [`views`] — tree, table and list item views over one model.
+//! - [`agent`] — generic agent / workbench widgets: the append-only
+//!   [`agent::TranscriptView`], the [`agent::PromptComposer`] and the
+//!   [`agent::DecisionCard`].
 //!
 //! ```ignore
 //! lace_widgets::style::install_preset("dracula", cx);
@@ -16,6 +20,7 @@
 //! [`DynamicButton`] and the [`edge`] helpers are the older gpui-kit-skin
 //! helpers the theme gallery uses; they paint stock gpui-kit buttons.
 
+pub mod agent;
 pub mod controls;
 pub mod dynamic_button;
 pub mod edge;
