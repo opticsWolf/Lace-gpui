@@ -668,6 +668,18 @@ gpui-kit's widgets:
   `toggle`, `Radio`, `slider`, `dynamic_slider`, `Progress`, `button`,
   `custom`), sorting, selection, pinned columns, inline editors and lazy
   paged tables (`ModelEvent::FetchRows` + `fill_rows`).
+- **`agent`** — generic agent / workbench widgets with no agent or contract
+  dependency, driven by host callbacks and events over plain models:
+  `TranscriptView` (append-only virtualised transcript with byte-exact
+  streaming deltas, stable ids, tool-call folding with a 4 KiB preview and
+  deferred 256 KiB chunk fetches that render only visible lines; message
+  bodies render on `ChatMarkdown` with the opt-in `markdown` feature and as
+  plain text with CommonMark-style fenced blocks via `split_fences` without
+  it), `PromptComposer` (multi-line input with submit modes, history,
+  attachment chips, Stop/Escape, submission restore and
+  `allow_submit_while_running`) and `DecisionCard` (pending approvals with a
+  scrollable diff/dry-run preview, Allow/Deny/Always callbacks and
+  `Y`/`N`/`A` shortcuts on the focused card).
 - **`dynamic_button` / `edge`** — older gpui-kit-skin helpers kept for the
   gallery and tinted fills.
 
@@ -805,7 +817,7 @@ strings.
 | `tests/classic_parity.rs` | Classic Basics tokens pinned against Lace 0.9.7 |
 | `src/{theme_json,overrides,skin}.rs` | JSON round trips, overrides resolution/reporting, theme-to-dock mapping, pill mode, appearance toggles, shadow scaling |
 | `src/{geometry,edge_tabs,sidebar,floating,restore}.rs` | Stock geometry defaults, side ownership/effect order, tab overflow, sidebar layout/focus and missing-entry saving, floating state assembly, tracked removers and dock-spot resolution |
-| `lace-widgets` | Style tones/rules/paint, font scaling, glyph geometry, controls, menus, item views and lazy model fetch logic |
+| `lace-widgets` | Style tones/rules/paint, font scaling, glyph geometry, controls, menus, item views and lazy model fetch logic; `agent` transcript/composer/decision models, GPUI smoke tests (including `markdown` rendering) and `split_fences` CommonMark cases |
 | `crates/lace-viz` | Mesh/data validation, allocation/grid/render limits, camera precision/reference, transfer functions, rasterizer, volume raycasting, playback, d3 scales/contours/decimation, every `px` chart family, dual-axis interaction, annotations; `--features wgpu` adds GPU renderer/upload checks |
 | `crates/lace-viz-gpui` | `LinePlot` streaming/decimation/follow/SVG, `SceneView` caching/rendering, presenters and fallback, chart interaction and golden-image tests in `tests/golden.rs` (plus `wgpu` presenter tests) |
 | `crates/lace-markdown` | Palette/theme mapping, Zed/GPUI JSON round trips, Syntect conversion/import reports, frontmatter and `MediaPolicy` rules, single-pass decoding, pure Mermaid SVG/errors/limits, HTML export policy/raw HTML/frontmatter/CJK/highlight, bounded KaTeX math and theme-registration caps, harness outline/lint/fix/chunk ranges and feature semantics |

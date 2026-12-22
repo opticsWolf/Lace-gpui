@@ -24,9 +24,11 @@ token that misses a WCAG contrast or surface-separation floor. Lace-gpui ports:
   placeholders;
 - the **widget styling** — a bridge onto gpui-kit's `Theme`, LaceStyle's flat
   widget layer, glow buttons, an optional modern look and pill tabs;
-- a **custom LaceStyle widget library** (`lace-widgets`), a **Theme Studio**
-  app, and a **visualization stack** (`lace-viz`, `lace-viz-gpui`) covering 2D
-  charts, 3D mesh/surface scenes and CPU/GPU/shared-texture presenters;
+- a **custom LaceStyle widget library** (`lace-widgets`, including generic
+  `agent` widgets for transcripts, prompt composition and decision cards), a
+  **Theme Studio** app, and a **visualization stack** (`lace-viz`,
+  `lace-viz-gpui`) covering 2D charts, 3D mesh/surface scenes and
+  CPU/GPU/shared-texture presenters;
 - an **opt-in native Markdown stack** (`lace-markdown`, `lace-markdown-gpui`)
   on Mordant 0.13: shared `SyntaxPalette` theme conversion, streaming GPUI
   viewer/chat surfaces, frontmatter/math/footnotes/GFM rendering, lazy cached
@@ -50,7 +52,7 @@ and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 | Member | What it is |
 |---|---|
 | **`lace-gpui`** (root) | The OKLCH engine and gpui-kit bridge: themes, contrast, Lace dock skin, edge tabs and bands, sidebars, floating panes, layout restore, icons, modern look and widget styling. |
-| **`lace-widgets`** (`lace-widgets/`) | LaceStyle re-implemented as custom gpui widgets: buttons, checks/switches, fields, ranges, menus, tabs, containers, status widgets, scroll areas and item views, painted from vector glyphs and the installed `LaceStyle`. |
+| **`lace-widgets`** (`lace-widgets/`) | LaceStyle re-implemented as custom gpui widgets: buttons, checks/switches, fields, ranges, menus, tabs, containers, status widgets, scroll areas, item views and generic agent widgets (`agent::TranscriptView`, `PromptComposer`, `DecisionCard`), painted from vector glyphs and the installed `LaceStyle`. |
 | **`lace-viz`** (`crates/lace-viz/`) | Pure, GPUI-free visualization core: d3 scales/ticks/contours/decimation, mesh model, 3D scene/camera/transfer functions, CPU rasterizer and volume raycasting, movie export, and pure `px` chart builders/layouts/interaction. |
 | **`lace-viz-gpui`** (`crates/lace-viz-gpui/`) | GPUI adapters for `lace-viz`: `SceneView` with CPU/offscreen-wgpu/shared-texture presenters, the streaming `LinePlot`, and `ChartView` for every `px` chart kind. |
 | **`lace-markdown`** (`crates/lace-markdown/`) | Pure, GPUI-free Markdown theme and headless service crate: canonical `SyntaxPalette` (41 roles), Zed/GPUI `HighlightTheme` JSON bridge, Syntect conversion/import with `ConversionReport`, shared `MarkdownFeatures`/`MediaPolicy`, pure Mermaid SVG rendering, HTML export and outline/lint/chunker harness helpers. |
@@ -126,7 +128,10 @@ dependencies; GPUI code is behind features.
   `SharedTexturePresenter`. Both crates are optional at the root and arrive
   through `viz`.
 - **`lace-widgets`** defaults to `gpui-fast`; build it with
-  `default-features = false, features = ["gpui-pre"]` for gpui 0.3.
+  `default-features = false, features = ["gpui-pre"]` for gpui 0.3. Its
+  opt-in `markdown` feature renders `agent::TranscriptView` message bodies on
+  `lace-markdown-gpui`'s `ChatMarkdown` (enabling `lace-gpui/mordant`); without
+  it the transcript uses plain text with CommonMark-style fenced code blocks.
 
 On Windows, GPUI Fast overflows the default 1 MB main-thread stack in debug
 builds. This workspace links its examples and tests with an 8 MB stack
@@ -291,7 +296,17 @@ rather than restyling gpui-kit's stock ones:
   alerts, tags, badges, avatars, links, breadcrumbs, pagination and steppers;
 - `views` — item models and views (`ItemView`, table/tree/list modes, lazy row
   fetching, sorting, filtering, pinned columns, inline delegates) used by the
-  workbench and Theme Studio.
+  workbench and Theme Studio;
+- `agent` — generic agent / workbench widgets with no agent or contract
+  dependency, driven by host callbacks and events: `TranscriptView` (an
+  append-only, tail-following transcript with byte-exact streaming deltas,
+  tool-call folding with a 4 KiB preview and deferred 256 KiB chunk fetches
+  that render only visible lines; `ChatMarkdown` bodies with the `markdown`
+  feature, otherwise plain text with CommonMark-style fenced code blocks via
+  `split_fences`), `PromptComposer` (multi-line input with submit modes,
+  history, attachment chips, Stop/Escape and `allow_submit_while_running`) and
+  `DecisionCard` (pending approvals with a scrollable diff/dry-run preview,
+  Allow/Deny/Always callbacks and `Y`/`N`/`A` shortcuts).
 
 ## Visualization stack
 
