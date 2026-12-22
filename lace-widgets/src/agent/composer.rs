@@ -209,6 +209,7 @@ pub struct ComposerModel {
     /// Which key submits.
     pub submit_key: SubmitKey,
     running: bool,
+    allow_submit_while_running: bool,
 }
 
 impl ComposerModel {
@@ -261,7 +262,8 @@ impl ComposerModel {
         true
     }
 
-    /// Whether a run is active (the send button turns into stop).
+    /// Whether a run is active (Stop is shown; submit is blocked unless
+    /// [`Self::allow_submit_while_running`] is enabled).
     pub fn is_running(&self) -> bool {
         self.running
     }
@@ -271,13 +273,26 @@ impl ComposerModel {
         self.running = running;
     }
 
+    /// Whether prompts can be submitted (and submit modes switched) while a
+    /// run is active (for Queue / Steer / Interrupt workflows).
+    pub fn allow_submit_while_running(&self) -> bool {
+        self.allow_submit_while_running
+    }
+
+    /// Allow or block submitting (and mode switching) while a run is active.
+    pub fn set_allow_submit_while_running(&mut self, allow: bool) {
+        self.allow_submit_while_running = allow;
+    }
+
     /// Whether `text` can be sent now.
     pub fn can_submit(&self, text: &str) -> bool {
-        !self.running && (!text.trim().is_empty() || !self.attachments.is_empty())
+        (!self.running || self.allow_submit_while_running)
+            && (!text.trim().is_empty() || !self.attachments.is_empty())
     }
 
     /// Send `text`: records it in the history and takes the attachments.
-    /// `None` when there is nothing to send or a run is active.
+    /// `None` when there is nothing to send, or while a run is active and
+    /// [`Self::allow_submit_while_running`] is false.
     pub fn submit(&mut self, text: &str) -> Option<Submission> {
         if !self.can_submit(text) {
             return None;
@@ -360,10 +375,29 @@ impl PromptComposer {
     /// Change the submit key.
     pub fn set_submit_key(&mut self, key: SubmitKey, cx: &mut Context<Self>) {
         self.model.submit_key = key;
-        self.editor.update(cx, |e, cx| {
-            e.set_submit_on_enter(key == SubmitKey::Enter, cx)
-        });
+        self.sync_editor_submit_on_enter(cx);
         cx.notify();
+    }
+
+    /// Allow or block submitting (and switching modes) while a run is active.
+    /// When enabled, Stop renders alongside Send and `Escape` still cancels.
+    pub fn allow_submit_while_running(mut self, allow: bool, cx: &mut Context<Self>) -> Self {
+        self.set_allow_submit_while_running(allow, cx);
+        self
+    }
+
+    /// Change whether submitting (and switching modes) is allowed while running.
+    pub fn set_allow_submit_while_running(&mut self, allow: bool, cx: &mut Context<Self>) {
+        self.model.set_allow_submit_while_running(allow);
+        self.sync_editor_submit_on_enter(cx);
+        cx.notify();
+    }
+
+    fn sync_editor_submit_on_enter(&self, cx: &mut Context<Self>) {
+        let submit_on_enter = self.model.submit_key == SubmitKey::Enter
+            && (!self.model.is_running() || self.model.allow_submit_while_running());
+        self.editor
+            .update(cx, |e, cx| e.set_submit_on_enter(submit_on_enter, cx));
     }
 
     /// Offer submit modes ("Ask", "Plan", "Act", …) in a selector.
@@ -420,9 +454,11 @@ impl PromptComposer {
         cx.notify();
     }
 
-    /// Mark a run active (send becomes stop; submitting is refused).
+    /// Mark a run active (shows Stop; refuses submit unless
+    /// [`Self::allow_submit_while_running`] is enabled).
     pub fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
         self.model.set_running(running);
+        self.sync_editor_submit_on_enter(cx);
         cx.notify();
     }
 
@@ -449,8 +485,9 @@ impl PromptComposer {
     }
 
     /// Send the current text (as Enter would): emits
-    /// [`ComposerEvent::Submit`] and clears the field. Does nothing while a
-    /// run is active or when there is nothing to send.
+    /// [`ComposerEvent::Submit`] and clears the field. Does nothing when there
+    /// is nothing to send, or while a run is active unless
+    /// [`Self::allow_submit_while_running`] is enabled.
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx);
         if let Some(s) = self.model.submit(&text) {
@@ -510,6 +547,7 @@ impl Render for PromptComposer {
         let style = cx.lace().clone();
         let p = &style.active;
         let running = self.model.is_running();
+        let allow_mid_run = self.model.allow_submit_while_running();
         let can_send = self.model.can_submit(&self.text(cx));
         let line_h = style.font_size * 1.5;
         let text_h = line_h * self.rows as f32 + 12.0;
@@ -571,7 +609,7 @@ impl Render for PromptComposer {
         let modes = (self.model.modes().len() > 1).then(|| {
             ComboBox::new(child_id(&self.id, "mode"), self.model.modes().to_vec())
                 .selected(self.model.mode())
-                .disabled(running)
+                .disabled(running && !allow_mid_run)
                 .on_select({
                     let this = cx.entity().downgrade();
                     move |ix, _, cx| {
@@ -582,7 +620,7 @@ impl Render for PromptComposer {
                 })
         });
 
-        let action = if running {
+        let stop_button = || {
             let this = cx.entity().downgrade();
             PushButton::new(child_id(&self.id, "stop"), "Stop")
                 .tone(Tone::Danger)
@@ -591,7 +629,8 @@ impl Render for PromptComposer {
                         e.update(cx, |c, cx| c.cancel(cx));
                     }
                 })
-        } else {
+        };
+        let send_button = || {
             let this = cx.entity().downgrade();
             PushButton::new(child_id(&self.id, "send"), "Send")
                 .default_button()
@@ -601,6 +640,30 @@ impl Render for PromptComposer {
                         e.update(cx, |c, cx| c.submit(window, cx));
                     }
                 })
+        };
+        let actions = if running && allow_mid_run {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .debug_selector(|| "composer-stop".into())
+                        .child(stop_button()),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "composer-send".into())
+                        .child(send_button()),
+                )
+        } else if running {
+            div()
+                .debug_selector(|| "composer-stop".into())
+                .child(stop_button())
+        } else {
+            div()
+                .debug_selector(|| "composer-send".into())
+                .child(send_button())
         };
 
         let _ = window;
@@ -619,7 +682,9 @@ impl Render for PromptComposer {
             // Up / Down move the caret except on the first / last line.
             // Submitting Enters stop here, so no line break is typed first.
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
-                if is_submit(this.model.submit_key, action.secondary, action.shift) {
+                if is_submit(this.model.submit_key, action.secondary, action.shift)
+                    && (!this.model.is_running() || this.model.allow_submit_while_running())
+                {
                     cx.stop_propagation();
                     this.submit(window, cx);
                 }
@@ -666,24 +731,20 @@ impl Render for PromptComposer {
                             .whitespace_nowrap()
                             .text_size(px(style.small_font_size))
                             .text_color(hsla(p.placeholder))
-                            .child(if running {
+                            .child(if running && allow_mid_run {
+                                match self.model.submit_key {
+                                    SubmitKey::Enter => "Running… Enter to send · Esc to stop",
+                                    SubmitKey::CtrlEnter => {
+                                        "Running… Ctrl+Enter to send · Esc to stop"
+                                    }
+                                }
+                            } else if running {
                                 "Running… Esc to stop"
                             } else {
                                 self.model.submit_key.hint()
                             }),
                     )
-                    .child(
-                        div()
-                            .debug_selector(move || {
-                                if running {
-                                    "composer-stop"
-                                } else {
-                                    "composer-send"
-                                }
-                                .into()
-                            })
-                            .child(action),
-                    ),
+                    .child(actions),
             )
     }
 }
@@ -795,5 +856,24 @@ mod tests {
         assert_eq!(m.history.entries().collect::<Vec<_>>(), vec!["hello"]);
         m.set_modes(vec!["Only".into()]);
         assert_eq!(m.mode(), Some(0), "selection clamped");
+    }
+
+    #[test]
+    fn allow_submit_while_running_permits_mid_run_submission() {
+        let mut m = ComposerModel::new();
+        m.set_modes(vec!["Queue".into(), "Steer".into(), "Interrupt".into()]);
+        m.set_running(true);
+        assert!(!m.allow_submit_while_running());
+        assert!(!m.can_submit("follow-up"));
+        m.set_allow_submit_while_running(true);
+        assert!(m.allow_submit_while_running());
+        assert!(m.can_submit("follow-up"));
+        assert!(m.set_mode(1));
+        let s = m.submit("follow-up").unwrap();
+        assert_eq!((s.text.as_str(), s.mode), ("follow-up", Some(1)));
+        assert!(m.is_running());
+        assert_eq!(m.history.entries().collect::<Vec<_>>(), vec!["follow-up"]);
+        m.set_allow_submit_while_running(false);
+        assert!(!m.can_submit("blocked again"));
     }
 }

@@ -260,6 +260,120 @@ fn transcript_tool_call_expands_on_click_and_fetches_chunks_byte_exact(cx: &mut 
     );
 }
 
+#[gpui_kit::test]
+fn transcript_deferred_on_fetch_can_supply_chunk_synchronously_and_empty_chunk_stops_loop(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let view_slot: Rc<RefCell<Option<Entity<TranscriptView>>>> = Rc::new(RefCell::new(None));
+    let fetch_count = Rc::new(RefCell::new(0usize));
+    let return_empty = Rc::new(RefCell::new(false));
+    let payload = Rc::new("row\n".repeat(4)); // 16 bytes, <= AUTOLOAD_LINES
+
+    let slot_hook = view_slot.clone();
+    let count_hook = fetch_count.clone();
+    let empty_hook = return_empty.clone();
+    let payload_hook = payload.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let slot = slot_hook.clone();
+        let count = count_hook.clone();
+        let empty = empty_hook.clone();
+        let data = payload_hook.clone();
+        TranscriptView::new("transcript", cx)
+            .markdown(false)
+            .on_fetch(move |req, _, cx| {
+                *count.borrow_mut() += 1;
+                if let Some(view) = slot.borrow().clone() {
+                    let bytes: &[u8] = if *empty.borrow() {
+                        &[]
+                    } else {
+                        let start = req.offset as usize;
+                        let end = (start + req.len as usize).min(data.len());
+                        &data.as_bytes()[start..end]
+                    };
+                    // Must not panic with a double-borrow of TranscriptView.
+                    view.update(cx, |t, cx| {
+                        let _ = t.supply_chunk(req.entry, req.offset, bytes, cx);
+                    });
+                }
+            })
+    });
+    *view_slot.borrow_mut() = Some(view.clone());
+
+    let call = view.update(cx, |t, cx| {
+        let call = t.push_tool_call("cat", "small.txt", cx);
+        t.set_tool_output(
+            call,
+            ToolOutput::offloaded("row\n", payload.len() as u64, "text/plain", "blake3:sync"),
+            ToolStatus::Ok,
+            cx,
+        )
+        .unwrap();
+        call
+    });
+    draw(cx);
+    let header = cx
+        .debug_bounds(sel(format!("transcript-tool-{}", call.0)))
+        .expect("tool header rendered");
+    cx.simulate_click(header.center(), Modifiers::default());
+    draw(cx);
+    draw(cx);
+
+    assert_eq!(*fetch_count.borrow(), 1);
+    view.read_with(cx, |t, _| {
+        let Some(Entry {
+            kind: EntryKind::ToolCall {
+                output: Some(o), ..
+            },
+            ..
+        }) = t.model().entry(call)
+        else {
+            unreachable!()
+        };
+        assert_eq!(o.loaded(), payload.as_bytes());
+    });
+
+    // Empty chunk on an incomplete output pauses autoload (no infinite loop).
+    *return_empty.borrow_mut() = true;
+    *fetch_count.borrow_mut() = 0;
+    let call2 = view.update(cx, |t, cx| {
+        let c = t.push_tool_call("cat", "broken.txt", cx);
+        t.set_tool_output(
+            c,
+            ToolOutput::offloaded("row\n", 100, "text/plain", "blake3:empty"),
+            ToolStatus::Ok,
+            cx,
+        )
+        .unwrap();
+        c
+    });
+    draw(cx);
+    let header2 = cx
+        .debug_bounds(sel(format!("transcript-tool-{}", call2.0)))
+        .expect("tool2 header rendered");
+    cx.simulate_click(header2.center(), Modifiers::default());
+    draw(cx);
+    draw(cx);
+    draw(cx);
+    assert_eq!(
+        *fetch_count.borrow(),
+        1,
+        "empty chunk must pause autoload instead of looping on render"
+    );
+    view.read_with(cx, |t, _| {
+        let Some(Entry {
+            kind: EntryKind::ToolCall {
+                output: Some(o), ..
+            },
+            ..
+        }) = t.model().entry(call2)
+        else {
+            unreachable!()
+        };
+        assert!(o.is_autoload_paused());
+    });
+}
+
 #[cfg(feature = "markdown")]
 #[gpui_kit::test]
 fn transcript_markdown_state_tracks_the_message_text(cx: &mut TestAppContext) {
@@ -412,6 +526,65 @@ fn composer_ctrl_enter_mode_and_stop_while_running(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn composer_allow_submit_while_running_keeps_send_modes_and_escape(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        PromptComposer::new("composer", window, cx)
+            .modes(["Queue", "Steer", "Interrupt"])
+            .allow_submit_while_running(true, cx)
+    });
+    let events = record::<_, ComposerEvent>(&view, cx);
+    view.update(cx, |c, cx| c.set_running(true, cx));
+    draw(cx);
+
+    assert!(cx.debug_bounds("composer-stop").is_some(), "stop shown");
+    assert!(
+        cx.debug_bounds("composer-send").is_some(),
+        "send stays shown alongside stop"
+    );
+
+    view.update(cx, |c, cx| c.set_mode(1, cx));
+    cx.update(|window, cx| {
+        let focus = view.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.simulate_input("steer now");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert_eq!(view.read_with(cx, |c, cx| c.text(cx)), "");
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [
+            ComposerEvent::ModeChanged(1),
+            ComposerEvent::Submit(s),
+        ] if s.text == "steer now" && s.mode == Some(1)
+    ));
+
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(events.borrow().last(), Some(&ComposerEvent::Cancel));
+
+    // When mid-run submit is disabled with SubmitKey::Enter, plain Enter
+    // inserts a newline instead of silently vanishing.
+    view.update(cx, |c, cx| c.set_allow_submit_while_running(false, cx));
+    draw(cx);
+    assert!(cx.debug_bounds("composer-send").is_none());
+    cx.update(|window, cx| {
+        let focus = view.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.simulate_input("a");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("b");
+    draw(cx);
+    assert_eq!(
+        view.read_with(cx, |c, cx| c.text(cx)),
+        "a\nb",
+        "Enter inserts newline when mid-run submit is blocked"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Decision card
 // ---------------------------------------------------------------------------
@@ -489,4 +662,36 @@ fn decision_card_buttons_and_keys_emit_decisions(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("n");
     draw(cx);
     assert_eq!(log.borrow().as_slice(), &[Decision::Always, Decision::Deny]);
+}
+
+#[gpui_kit::test]
+fn decision_card_long_preview_is_scrollable(cx: &mut TestAppContext) {
+    init(cx);
+    struct LongPreviewRoot;
+    impl Render for LongPreviewRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let diff: String = (0..60).map(|i| format!("+line {i}\n")).collect();
+            let req =
+                DecisionRequest::new("Apply large patch?").preview(DecisionPreview::Diff(diff));
+            div()
+                .size_full()
+                .p_4()
+                .child(DecisionCard::new("long", req))
+        }
+    }
+    let (_, cx) = cx.add_window_view(|_, _| LongPreviewRoot);
+    draw(cx);
+    let bounds = cx
+        .debug_bounds("decision-preview")
+        .expect("scrollable preview rendered");
+    // Preview container must remain capped near PREVIEW_MAX_H (220 px + 12 px padding).
+    assert!(
+        f32::from(bounds.size.height) <= 236.0,
+        "preview height should stay capped, got {:?}",
+        bounds.size.height
+    );
+    assert!(
+        f32::from(bounds.size.height) > 100.0,
+        "preview should be visible"
+    );
 }

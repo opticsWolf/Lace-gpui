@@ -301,6 +301,9 @@ pub struct ToolOutput {
     loaded: Vec<u8>,
     /// The chunk asked for and not yet supplied.
     pending: Option<ChunkRequest>,
+    /// Auto-loading pauses after an empty chunk on an incomplete output, so
+    /// rendering cannot loop requesting the same offset; "Load more" retries.
+    autoload_paused: bool,
     /// Line starts in `preview`, and in `loaded` (kept as chunks arrive),
     /// so an expanded output renders only its visible lines.
     preview_lines: Vec<usize>,
@@ -331,6 +334,7 @@ impl ToolOutput {
             blob: None,
             loaded: Vec::new(),
             pending: None,
+            autoload_paused: false,
             loaded_lines: vec![0],
         }
     }
@@ -389,8 +393,14 @@ impl ToolOutput {
             blob: Some(blob.into()),
             loaded: Vec::new(),
             pending: None,
+            autoload_paused: false,
             loaded_lines: vec![0],
         }
+    }
+
+    /// Whether scroll-triggered auto-loading is paused (after an empty chunk).
+    pub fn is_autoload_paused(&self) -> bool {
+        self.autoload_paused
     }
 
     /// The preview (the whole text for inline output).
@@ -538,6 +548,13 @@ pub enum TranscriptError {
         /// The offset supplied.
         got: u64,
     },
+    /// A zero-byte chunk arrived before the offloaded output was complete.
+    EmptyChunk {
+        /// The entry.
+        entry: EntryId,
+        /// The offset supplied.
+        offset: u64,
+    },
 }
 
 impl fmt::Display for TranscriptError {
@@ -560,6 +577,9 @@ impl fmt::Display for TranscriptError {
                     "chunk for entry {} at byte {got}, expected byte {expected}",
                     entry.0
                 )
+            }
+            TranscriptError::EmptyChunk { entry, offset } => {
+                write!(f, "empty chunk for entry {} at byte {offset}", entry.0)
             }
         }
     }
@@ -758,8 +778,16 @@ impl TranscriptModel {
                     });
                 }
                 let room = (o.size - expected) as usize;
+                if room > 0 && bytes.is_empty() {
+                    if o.pending.as_ref().is_some_and(|p| p.offset == offset) {
+                        o.pending = None;
+                    }
+                    o.autoload_paused = true;
+                    return Err(TranscriptError::EmptyChunk { entry: id, offset });
+                }
                 let start = o.loaded.len();
                 o.loaded.extend_from_slice(&bytes[..bytes.len().min(room)]);
+                o.autoload_paused = false;
                 let new_lines = o.loaded[start..]
                     .iter()
                     .enumerate()
@@ -800,6 +828,7 @@ impl TranscriptModel {
                 o.loaded = Vec::new();
                 o.loaded_lines = vec![0];
                 o.pending = None;
+                o.autoload_paused = false;
                 *folded = true;
                 Ok(freed)
             }
@@ -1083,6 +1112,18 @@ impl TranscriptView {
         Ok(())
     }
 
+    fn is_chunk_pending(&self, req: &ChunkRequest) -> bool {
+        self.model.entry(req.entry).is_some_and(|entry| {
+            matches!(
+                &entry.kind,
+                EntryKind::ToolCall {
+                    output: Some(o),
+                    ..
+                } if o.pending() == Some(req)
+            )
+        })
+    }
+
     fn request(
         &mut self,
         req: Option<ChunkRequest>,
@@ -1090,10 +1131,40 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) {
         let Some(req) = req else { return };
-        if let (Some(f), Some(window)) = (self.on_fetch.clone(), window) {
-            f(&req, window, cx);
+        let on_fetch = self.on_fetch.clone();
+        let entity = cx.entity().downgrade();
+        // Always defer chunk dispatch outside the current `&mut TranscriptView`
+        // borrow (especially during `render_output_lines`) so a synchronous
+        // `on_fetch` cache hit can call `supply_chunk` without double-borrowing.
+        match window {
+            Some(window) => {
+                window.defer(cx, move |window, cx| {
+                    let Some(e) = entity.upgrade() else { return };
+                    let should_fetch = e.update(cx, |t, cx| {
+                        if !t.is_chunk_pending(&req) {
+                            return false;
+                        }
+                        cx.emit(TranscriptEvent::FetchChunk(req.clone()));
+                        cx.notify();
+                        true
+                    });
+                    if should_fetch && let Some(f) = on_fetch {
+                        f(&req, window, cx);
+                    }
+                });
+            }
+            None => {
+                cx.defer(move |cx| {
+                    let Some(e) = entity.upgrade() else { return };
+                    e.update(cx, |t, cx| {
+                        if t.is_chunk_pending(&req) {
+                            cx.emit(TranscriptEvent::FetchChunk(req));
+                            cx.notify();
+                        }
+                    });
+                });
+            }
         }
-        cx.emit(TranscriptEvent::FetchChunk(req));
     }
 
     /// Fold or expand a tool call (expanding an offloaded output requests
@@ -1123,13 +1194,20 @@ impl TranscriptView {
 
     fn load_more(&mut self, id: EntryId, window: &mut Window, cx: &mut Context<Self>) {
         if let Ok(req) = self.model.next_chunk(id) {
+            if let Ok(entry) = self.model.entry_mut(id)
+                && let EntryKind::ToolCall {
+                    output: Some(o), ..
+                } = &mut entry.kind
+            {
+                o.autoload_paused = false;
+            }
             self.request(req, Some(window), cx);
             self.changed(id, cx);
         }
     }
 
     /// The visible lines of an expanded output; nearing the end of what is
-    /// loaded asks for the next chunk.
+    /// loaded asks for the next chunk (deferred outside render).
     fn render_output_lines(
         &mut self,
         id: EntryId,
@@ -1159,13 +1237,13 @@ impl TranscriptView {
                     .into_any_element()
             })
             .collect();
-        let wants_more = o.is_offloaded() && !o.is_complete() && o.pending().is_none();
+        let wants_more =
+            o.is_offloaded() && !o.is_complete() && o.pending().is_none() && !o.autoload_paused;
         if near_end
             && wants_more
             && let Ok(req) = self.model.next_chunk(id)
         {
             self.request(req, Some(window), cx);
-            cx.notify();
         }
         rows
     }
@@ -1874,6 +1952,55 @@ mod tests {
         };
         assert!(o.loaded().is_empty());
         assert!(!o.preview().is_empty());
+    }
+
+    #[test]
+    fn empty_chunk_on_incomplete_output_errors_and_pauses_autoload() {
+        let mut m = TranscriptModel::new();
+        let id = tool(&mut m);
+        m.set_tool_output(
+            id,
+            Some(ToolOutput::offloaded("preview", 100, "text/plain", "h")),
+            ToolStatus::Ok,
+        )
+        .unwrap();
+        let req = m.set_folded(id, false).unwrap().unwrap();
+        assert_eq!(req.offset, 0);
+        assert_eq!(
+            m.supply_chunk(id, 0, &[]),
+            Err(TranscriptError::EmptyChunk {
+                entry: id,
+                offset: 0
+            })
+        );
+        let EntryKind::ToolCall {
+            output: Some(o), ..
+        } = &m.entry(id).unwrap().kind
+        else {
+            unreachable!()
+        };
+        assert!(o.pending().is_none(), "pending cleared after empty chunk");
+        assert!(o.is_autoload_paused(), "autoload paused to stop looping");
+
+        // Supplying non-empty bytes clears the pause.
+        assert_eq!(m.supply_chunk(id, 0, b"hello"), Ok(false));
+        let EntryKind::ToolCall {
+            output: Some(o), ..
+        } = &m.entry(id).unwrap().kind
+        else {
+            unreachable!()
+        };
+        assert!(!o.is_autoload_paused());
+
+        // Zero-size offloaded output completes cleanly on an empty chunk.
+        let z = tool(&mut m);
+        m.set_tool_output(
+            z,
+            Some(ToolOutput::offloaded("", 0, "text/plain", "empty")),
+            ToolStatus::Ok,
+        )
+        .unwrap();
+        assert_eq!(m.supply_chunk(z, 0, &[]), Ok(true));
     }
 
     #[test]

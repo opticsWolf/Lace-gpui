@@ -232,7 +232,12 @@ impl DecisionCard {
     }
 }
 
-fn render_preview(preview: &DecisionPreview, style: &LaceStyle, mono: SharedString) -> AnyElement {
+fn render_preview(
+    preview: &DecisionPreview,
+    card_id: &ElementId,
+    style: &LaceStyle,
+    mono: SharedString,
+) -> AnyElement {
     let p = &style.active;
     let s = &style.status;
     let (label, text) = match preview {
@@ -281,10 +286,12 @@ fn render_preview(preview: &DecisionPreview, style: &LaceStyle, mono: SharedStri
         )
         .child(
             div()
+                .id(child_id(card_id, "preview"))
+                .debug_selector(|| "decision-preview".into())
                 .w_full()
                 .py(px(6.))
                 .max_h(px(PREVIEW_MAX_H))
-                .overflow_hidden()
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .rounded(px(style.control_radius))
@@ -389,7 +396,7 @@ impl RenderOnce for DecisionCard {
                         )
                     })
                     .when_some(self.request.preview.as_ref(), |d, pv| {
-                        d.child(render_preview(pv, &style, mono.clone()))
+                        d.child(render_preview(pv, &self.id, &style, mono.clone()))
                     })
                     .when_some(actions, |d, a| d.child(a)),
             );
