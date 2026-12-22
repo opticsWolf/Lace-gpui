@@ -218,7 +218,7 @@ impl DecisionCard {
         };
         let b = PushButton::new(child_id(&self.id, tag), label).disabled(self.disabled);
         let b = match d {
-            Decision::Allow => b.default_button(),
+            Decision::Allow => b.tone(Tone::Success),
             Decision::Deny => b.tone(Tone::Danger),
             Decision::Always => b,
         };
@@ -310,7 +310,7 @@ impl RenderOnce for DecisionCard {
         let mono = cx.theme().mono_font_family.clone();
         let pending = self.resolved.is_none();
         let ix = Interaction::new(self.id.clone(), window, cx).focusable(&self.id, window, cx);
-        let focused = ix.is_focused(window) && window.last_input_was_keyboard();
+        let focused = ix.is_focused(window) && pending;
         let accent = if pending {
             style.status.warning
         } else {
@@ -328,11 +328,11 @@ impl RenderOnce for DecisionCard {
                 .items_center()
                 .justify_end()
                 .gap(px(6.))
-                .child(self.button(Decision::Deny, "Deny"))
+                .child(self.button(Decision::Deny, "Deny (N)"))
                 .when(self.always, |d| {
-                    d.child(self.button(Decision::Always, "Always"))
+                    d.child(self.button(Decision::Always, "Always (A)"))
                 })
-                .child(self.button(Decision::Allow, "Allow"))
+                .child(self.button(Decision::Allow, "Allow (Y)"))
         });
 
         let header = div()
@@ -407,7 +407,7 @@ impl RenderOnce for DecisionCard {
                 let always = self.always;
                 el.on_key_down(move |ev, window, cx| {
                     let m = &ev.keystroke.modifiers;
-                    let modified = m.control || m.alt || m.platform || m.function;
+                    let modified = m.control || m.alt || m.platform || m.function || m.shift;
                     if let Some(d) = decision_for_key(ev.keystroke.key.as_str(), modified, always) {
                         cx.stop_propagation();
                         f(d, window, cx);

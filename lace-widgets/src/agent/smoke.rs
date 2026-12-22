@@ -87,6 +87,7 @@ fn transcript_renders_every_entry_kind_and_streams_byte_exact(cx: &mut TestAppCo
                 t.append_delta(reply, d, cx).unwrap();
             }
         });
+        draw(cx);
     }
     view.update(cx, |t, cx| t.finish(reply, cx)).unwrap();
     draw(cx);
@@ -141,7 +142,7 @@ fn transcript_tool_call_expands_on_click_and_fetches_chunks_byte_exact(cx: &mut 
         let hook = hook.clone();
         TranscriptView::new("transcript", cx)
             .markdown(false)
-            .on_fetch(move |req, _, _| hook.borrow_mut().push(req.clone()))
+            .on_fetch(move |req, _| hook.borrow_mut().push(req.clone()))
     });
     let events = record::<_, TranscriptEvent>(&view, cx);
 
@@ -281,7 +282,7 @@ fn transcript_deferred_on_fetch_can_supply_chunk_synchronously_and_empty_chunk_s
         let data = payload_hook.clone();
         TranscriptView::new("transcript", cx)
             .markdown(false)
-            .on_fetch(move |req, _, cx| {
+            .on_fetch(move |req, cx| {
                 *count.borrow_mut() += 1;
                 if let Some(view) = slot.borrow().clone() {
                     let bytes: &[u8] = if *empty.borrow() {
@@ -374,6 +375,98 @@ fn transcript_deferred_on_fetch_can_supply_chunk_synchronously_and_empty_chunk_s
     });
 }
 
+#[gpui_kit::test]
+fn transcript_set_folded_invokes_on_fetch_and_scroll_autoloads(cx: &mut TestAppContext) {
+    init(cx);
+    let fetched = Rc::new(RefCell::new(Vec::<ChunkRequest>::new()));
+    let hook = fetched.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let hook = hook.clone();
+        TranscriptView::new("transcript", cx)
+            .markdown(false)
+            .on_fetch(move |req, _| hook.borrow_mut().push(req.clone()))
+    });
+    let events = record::<_, TranscriptEvent>(&view, cx);
+
+    // Build a ~260 KiB output with short lines so chunk 0 (256 KiB) has many
+    // lines (far exceeding AUTOLOAD_LINES), then verify scrolling triggers chunk 1.
+    let line = "abcdefghi\n"; // 10 bytes
+    let full = line.repeat(26_500); // 265,000 bytes (2 chunks)
+    let call = view.update(cx, |t, cx| {
+        let call = t.push_tool_call("cat", "two_chunks.txt", cx);
+        t.set_tool_output(
+            call,
+            ToolOutput::offloaded(&full, full.len() as u64, "text/plain", "blake3:auto"),
+            ToolStatus::Ok,
+            cx,
+        )
+        .unwrap();
+        call
+    });
+    draw(cx);
+
+    // Programmatic set_folded(false) must invoke on_fetch too (M2).
+    view.update(cx, |t, cx| t.set_folded(call, false, cx).unwrap());
+    draw(cx);
+    assert_eq!(fetched.borrow().len(), 1);
+    assert_eq!(fetched.borrow()[0].offset, 0);
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, TranscriptEvent::FetchChunk(r) if r.offset == 0))
+    );
+
+    // Supply chunk 0 (not near end at scroll top).
+    let bytes = full.as_bytes();
+    view.update(cx, |t, cx| {
+        t.supply_chunk(call, 0, &bytes[..CHUNK_BYTES], cx).unwrap();
+    });
+    draw(cx);
+    assert_eq!(
+        fetched.borrow().len(),
+        1,
+        "top of chunk 0 does not autoload"
+    );
+
+    // Verify rendering output lines near the end schedules chunk 1 without clicking Load more.
+    // Note: in headless smoke tests we drive the autoload threshold by supplying almost all
+    // lines except a tail chunk small enough to fit inside AUTOLOAD_LINES after expanding.
+    let small_full = "line\n".repeat(40); // 200 bytes, 40 lines <= AUTOLOAD_LINES
+    let call2 = view.update(cx, |t, cx| {
+        let c = t.push_tool_call("cat", "near_end.txt", cx);
+        t.set_tool_output(
+            c,
+            ToolOutput::offloaded(
+                &small_full,
+                small_full.len() as u64,
+                "text/plain",
+                "blake3:near",
+            ),
+            ToolStatus::Ok,
+            cx,
+        )
+        .unwrap();
+        t.set_folded(c, false, cx).unwrap();
+        c
+    });
+    draw(cx);
+    view.update(cx, |t, cx| {
+        // Supply half the output; remaining bytes are visible within AUTOLOAD_LINES.
+        t.supply_chunk(call2, 0, &small_full.as_bytes()[..100], cx)
+            .unwrap();
+    });
+    draw(cx);
+    assert!(
+        fetched
+            .borrow()
+            .iter()
+            .any(|r| r.entry == call2 && r.offset == 100),
+        "scroll-visible near-end output should autoload next chunk: {:?}",
+        *fetched.borrow()
+    );
+}
+
 #[cfg(feature = "markdown")]
 #[gpui_kit::test]
 fn transcript_markdown_state_tracks_the_message_text(cx: &mut TestAppContext) {
@@ -382,16 +475,33 @@ fn transcript_markdown_state_tracks_the_message_text(cx: &mut TestAppContext) {
     let id = view.update(cx, |t, cx| {
         let id = t.push_message(Role::Assistant, "# Title\n\n", cx);
         t.append_delta(id, "Hello ", cx).unwrap();
-        t.append_delta(id, "**world**", cx).unwrap();
+        t.append_delta(id, "**world**\n", cx).unwrap();
         id
     });
-    cx.run_until_parked();
+    draw(cx);
+
+    let mut expected = String::from("# Title\n\nHello **world**\n");
+    for frame in 0..50 {
+        let chunk: Vec<String> = (0..200).map(|k| format!("δ{} ", frame * 200 + k)).collect();
+        for d in &chunk {
+            expected.push_str(d);
+        }
+        view.update(cx, |t, cx| {
+            for d in &chunk {
+                t.append_delta(id, d, cx).unwrap();
+            }
+        });
+        if frame % 10 == 9 {
+            draw(cx);
+        }
+    }
+    view.update(cx, |t, cx| t.finish(id, cx)).unwrap();
+    draw(cx);
     view.read_with(cx, |t, _| {
         assert!(t.is_markdown());
         let md = t.rendered.get(&id).expect("a ChatMarkdown per message");
-        assert_eq!(md.message().source_text(), "# Title\n\nHello **world**");
+        assert_eq!(md.message().source_text(), expected);
     });
-    draw(cx);
 }
 
 // ---------------------------------------------------------------------------
@@ -583,6 +693,20 @@ fn composer_allow_submit_while_running_keeps_send_modes_and_escape(cx: &mut Test
         "a\nb",
         "Enter inserts newline when mid-run submit is blocked"
     );
+
+    // Restore recovers failed submission text, mode, and attachments (M7).
+    let saved = Submission {
+        text: "retry me".into(),
+        mode: Some(2),
+        attachments: vec![Attachment::new("r1", "patch.diff")],
+    };
+    view.update_in(cx, |c, window, cx| c.restore(saved, window, cx));
+    draw(cx);
+    view.read_with(cx, |c, cx| {
+        assert_eq!(c.text(cx), "retry me");
+        assert_eq!(c.model().mode(), Some(2));
+        assert_eq!(c.model().attachments().len(), 1);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -659,6 +783,11 @@ fn decision_card_buttons_and_keys_emit_decisions(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     draw(cx);
     assert_eq!(log.borrow().len(), 1, "Enter never decides");
+    cx.simulate_keystrokes("shift-y");
+    cx.simulate_keystrokes("shift-n");
+    cx.simulate_keystrokes("shift-a");
+    draw(cx);
+    assert_eq!(log.borrow().len(), 1, "Shift+Y/N/A never decide");
     cx.simulate_keystrokes("n");
     draw(cx);
     assert_eq!(log.borrow().as_slice(), &[Decision::Always, Decision::Deny]);

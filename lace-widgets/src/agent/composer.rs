@@ -304,6 +304,21 @@ impl ComposerModel {
             attachments: std::mem::take(&mut self.attachments),
         })
     }
+
+    /// Restore a failed submission's attachments and mode (preserving any
+    /// newly attached items without duplicating ids).
+    pub fn restore(&mut self, submission: Submission) {
+        let mut restored = submission.attachments;
+        for existing in std::mem::take(&mut self.attachments) {
+            if !restored.iter().any(|a| a.id == existing.id) {
+                restored.push(existing);
+            }
+        }
+        self.attachments = restored;
+        if let Some(mode) = submission.mode {
+            self.set_mode(mode);
+        }
+    }
 }
 
 /// What a [`PromptComposer`] tells its host.
@@ -497,6 +512,14 @@ impl PromptComposer {
         }
     }
 
+    /// Restore a failed submission's text, mode and attachments so a host can
+    /// recover cleanly when `prompt.submit` fails.
+    pub fn restore(&mut self, submission: Submission, window: &mut Window, cx: &mut Context<Self>) {
+        let text = submission.text.clone();
+        self.model.restore(submission);
+        self.set_text(text, window, cx);
+    }
+
     /// Stop the active run (as the stop button would).
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if self.model.is_running() {
@@ -533,6 +556,11 @@ impl PromptComposer {
         self.editor
             .update(cx, |e, cx| e.set_value(text, window, cx));
         cx.notify();
+    }
+
+    fn editor_accepts_composer_keys(&self, window: &Window, cx: &App) -> bool {
+        let e = self.editor.read(cx);
+        e.focus_handle(cx).is_focused(window) && !e.is_composing()
     }
 
     fn caret_line(&self, cx: &App) -> (u32, u32) {
@@ -678,43 +706,53 @@ impl Render for PromptComposer {
             .gap(px(6.))
             .p(px(6.))
             .bg(hsla(p.window))
-            // History and stop run before the text field sees the keys:
-            // Up / Down move the caret except on the first / last line.
-            // Submitting Enters stop here, so no line break is typed first.
-            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
-                if is_submit(this.model.submit_key, action.secondary, action.shift)
-                    && (!this.model.is_running() || this.model.allow_submit_while_running())
-                {
-                    cx.stop_propagation();
-                    this.submit(window, cx);
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                let (line, _) = this.caret_line(cx);
-                if line == 0 && this.history_prev(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                let (line, last) = this.caret_line(cx);
-                if line == last && this.model.history.is_browsing() && this.history_next(window, cx)
-                {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this.model.is_running() {
-                    this.cancel(cx);
-                    cx.stop_propagation();
-                }
-            }))
             .when(!self.model.attachments().is_empty(), |d| {
                 d.child(div().flex().flex_wrap().gap(px(4.)).children(chips))
             })
             .child(
+                // Scope action capture to the TextEdit wrapper and skip while
+                // composing IME text or unfocused, so mode ComboBox navigation
+                // and IME dismissal are never hijacked.
                 div()
                     .w_full()
                     .h(px(text_h))
+                    .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                        if this.editor_accepts_composer_keys(window, cx)
+                            && is_submit(this.model.submit_key, action.secondary, action.shift)
+                            && (!this.model.is_running() || this.model.allow_submit_while_running())
+                        {
+                            cx.stop_propagation();
+                            this.submit(window, cx);
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                        if !this.editor_accepts_composer_keys(window, cx) {
+                            return;
+                        }
+                        let (line, _) = this.caret_line(cx);
+                        if line == 0 && this.history_prev(window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                        if !this.editor_accepts_composer_keys(window, cx) {
+                            return;
+                        }
+                        let (line, last) = this.caret_line(cx);
+                        if line == last
+                            && this.model.history.is_browsing()
+                            && this.history_next(window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                        if this.editor_accepts_composer_keys(window, cx) && this.model.is_running()
+                        {
+                            this.cancel(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
                     .child(TextEdit::new(child_id(&self.id, "text"), &self.editor)),
             )
             .child(
@@ -875,5 +913,30 @@ mod tests {
         assert_eq!(m.history.entries().collect::<Vec<_>>(), vec!["follow-up"]);
         m.set_allow_submit_while_running(false);
         assert!(!m.can_submit("blocked again"));
+    }
+
+    #[test]
+    fn restore_recovers_attachments_and_mode_without_duplicating() {
+        let mut m = ComposerModel::new();
+        m.set_modes(vec!["Ask".into(), "Act".into()]);
+        m.set_mode(1);
+        m.add_attachment(Attachment::new("f1", "old.rs"));
+        m.add_attachment(Attachment::new("f2", "shared.rs"));
+        let sent = m.submit("try this").unwrap();
+        assert!(m.attachments().is_empty());
+
+        m.set_mode(0);
+        m.add_attachment(Attachment::new("f2", "newer.rs"));
+        m.add_attachment(Attachment::new("f3", "extra.rs"));
+        m.restore(sent);
+
+        assert_eq!(m.mode(), Some(1));
+        assert_eq!(
+            m.attachments()
+                .iter()
+                .map(|a| (a.id.as_ref(), a.label.as_ref()))
+                .collect::<Vec<_>>(),
+            vec![("f1", "old.rs"), ("f2", "shared.rs"), ("f3", "extra.rs")]
+        );
     }
 }

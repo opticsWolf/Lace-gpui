@@ -21,8 +21,13 @@
 //! output above [`PREVIEW_BYTES`] carries only a preview, its size and a
 //! blob key. Folded, the row shows the preview. Expanded, the model asks
 //! for the rest in [`CHUNK_BYTES`] chunks ([`ChunkRequest`]), which the host
-//! answers with [`TranscriptView::supply_chunk`]; chunks must arrive in
-//! order and are joined byte-exact.
+//! answers with [`TranscriptView::supply_chunk`] (or
+//! [`TranscriptView::supply_chunk_for`] with the request generation so stale
+//! in-flight chunks after [`TranscriptView::release_chunks`] are ignored).
+//! Chunks must arrive in order and are joined byte-exact. Chunk caching by
+//! blob hash and automatic scroll-distance eviction are host-managed: each
+//! [`ToolOutput`] owns its fetched bytes until the host calls
+//! [`TranscriptView::release_chunks`].
 //!
 //! Rows are virtualised with gpui's variable-height `list`, following the
 //! tail while the view is scrolled to the bottom. Message bodies render as
@@ -114,42 +119,35 @@ pub enum Block<'a> {
 }
 
 /// `text` split into prose and ```` ``` ```` / `~~~` fenced code blocks:
-/// the plain-text fallback's only Markdown.
+/// the plain-text fallback's only Markdown (following CommonMark fence length,
+/// backtick info-string, and ≤3-space indentation rules).
 pub fn split_fences(text: &str) -> Vec<Block<'_>> {
     let mut out = Vec::new();
     let mut prose_start = 0;
     let mut pos = 0;
-    // (fence marker, info string, body start)
-    let mut open: Option<(&str, &str, usize)> = None;
+    // (fence char, fence len, info string, body start)
+    let mut open: Option<(char, usize, &str, usize)> = None;
     while pos < text.len() {
         let line_end = text[pos..].find('\n').map_or(text.len(), |i| pos + i + 1);
         let line = &text[pos..line_end];
-        let trimmed = line.trim_start();
+        let indent = line.bytes().take_while(|&b| b == b' ').count();
+        let trimmed = if indent <= 3 { &line[indent..] } else { "" };
         match open {
-            None => {
-                let marker = if trimmed.starts_with("```") {
-                    Some("```")
-                } else if trimmed.starts_with("~~~") {
-                    Some("~~~")
-                } else {
-                    None
-                };
-                if let Some(marker) = marker {
+            None if indent <= 3 => {
+                if let Some((ch, len, rest)) = parse_fence_run(trimmed)
+                    && (ch != '`' || !rest.contains('`'))
+                {
                     if prose_start < pos {
                         out.push(Block::Text(&text[prose_start..pos]));
                     }
-                    let lang = trimmed[marker.len()..]
-                        .trim_start_matches(marker.chars().next().unwrap())
-                        .trim();
-                    open = Some((marker, lang, line_end));
+                    open = Some((ch, len, rest.trim(), line_end));
                 }
             }
-            Some((marker, lang, body_start)) => {
-                if trimmed.trim_end().starts_with(marker)
-                    && trimmed
-                        .trim_end()
-                        .chars()
-                        .all(|c| c == marker.as_bytes()[0] as char)
+            Some((ch, open_len, lang, body_start)) if indent <= 3 => {
+                if let Some((close_ch, close_len, rest)) = parse_fence_run(trimmed)
+                    && close_ch == ch
+                    && close_len >= open_len
+                    && rest.trim().is_empty()
                 {
                     out.push(Block::Code {
                         lang,
@@ -159,11 +157,12 @@ pub fn split_fences(text: &str) -> Vec<Block<'_>> {
                     prose_start = line_end;
                 }
             }
+            _ => {}
         }
         pos = line_end;
     }
     match open {
-        Some((_, lang, body_start)) => out.push(Block::Code {
+        Some((_, _, lang, body_start)) => out.push(Block::Code {
             lang,
             body: &text[body_start.min(text.len())..],
         }),
@@ -171,6 +170,18 @@ pub fn split_fences(text: &str) -> Vec<Block<'_>> {
         None => {}
     }
     out
+}
+
+fn parse_fence_run(line: &str) -> Option<(char, usize, &str)> {
+    let ch = line.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let len = line.bytes().take_while(|&b| b == ch as u8).count();
+    if len < 3 {
+        return None;
+    }
+    Some((ch, len, &line[len..]))
 }
 
 // ---------------------------------------------------------------------------
@@ -304,6 +315,9 @@ pub struct ToolOutput {
     /// Auto-loading pauses after an empty chunk on an incomplete output, so
     /// rendering cannot loop requesting the same offset; "Load more" retries.
     autoload_paused: bool,
+    /// Monotonic counter incremented on [`TranscriptModel::release_chunks`],
+    /// allowing hosts to ignore stale in-flight chunk replies cleanly.
+    generation: u64,
     /// Line starts in `preview`, and in `loaded` (kept as chunks arrive),
     /// so an expanded output renders only its visible lines.
     preview_lines: Vec<usize>,
@@ -335,6 +349,7 @@ impl ToolOutput {
             loaded: Vec::new(),
             pending: None,
             autoload_paused: false,
+            generation: 0,
             loaded_lines: vec![0],
         }
     }
@@ -394,8 +409,16 @@ impl ToolOutput {
             loaded: Vec::new(),
             pending: None,
             autoload_paused: false,
+            generation: 0,
             loaded_lines: vec![0],
         }
+    }
+
+    /// Current fetch generation (incremented whenever fetched chunks are
+    /// released). Pass this to [`TranscriptModel::supply_chunk_for`] to ignore
+    /// stale in-flight replies cleanly.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Whether scroll-triggered auto-loading is paused (after an empty chunk).
@@ -803,6 +826,30 @@ impl TranscriptModel {
         }
     }
 
+    /// Supply bytes of an offloaded output from `offset`, ignoring stale
+    /// replies whose `generation` no longer matches
+    /// [`ToolOutput::generation`] (e.g. after [`Self::release_chunks`]).
+    pub fn supply_chunk_for(
+        &mut self,
+        id: EntryId,
+        generation: u64,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<bool, TranscriptError> {
+        if let Some(Entry {
+            kind: EntryKind::ToolCall {
+                output: Some(o), ..
+            },
+            ..
+        }) = self.entry(id)
+            && o.is_offloaded()
+            && generation != o.generation
+        {
+            return Ok(false);
+        }
+        self.supply_chunk(id, offset, bytes)
+    }
+
     /// Forget a chunk request that failed, so it can be asked again.
     pub fn cancel_chunk(&mut self, id: EntryId) -> Result<(), TranscriptError> {
         if let EntryKind::ToolCall {
@@ -815,8 +862,10 @@ impl TranscriptModel {
     }
 
     /// Drop an offloaded output's fetched bytes (keeping its preview) and
-    /// fold it: a host calls this for rows scrolled far away. Returns the
-    /// bytes freed.
+    /// fold it: a host calls this for rows scrolled far away (eviction is
+    /// host-managed; there is no automatic per-hash cache or scroll-distance
+    /// eviction inside the view). Increments [`ToolOutput::generation`] and
+    /// returns the bytes freed.
     pub fn release_chunks(&mut self, id: EntryId) -> Result<usize, TranscriptError> {
         match &mut self.entry_mut(id)?.kind {
             EntryKind::ToolCall {
@@ -829,6 +878,7 @@ impl TranscriptModel {
                 o.loaded_lines = vec![0];
                 o.pending = None;
                 o.autoload_paused = false;
+                o.generation = o.generation.wrapping_add(1);
                 *folded = true;
                 Ok(freed)
             }
@@ -869,7 +919,7 @@ pub enum TranscriptEvent {
     },
 }
 
-type FetchHook = Rc<dyn Fn(&ChunkRequest, &mut Window, &mut App)>;
+type FetchHook = Rc<dyn Fn(&ChunkRequest, &mut App)>;
 
 /// Overdraw above and below the viewport, px.
 const OVERDRAW: f32 = 400.0;
@@ -926,8 +976,9 @@ impl TranscriptView {
     }
 
     /// Also call `f` for every chunk request (besides emitting
-    /// [`TranscriptEvent::FetchChunk`]).
-    pub fn on_fetch(mut self, f: impl Fn(&ChunkRequest, &mut Window, &mut App) + 'static) -> Self {
+    /// [`TranscriptEvent::FetchChunk`]), including programmatic
+    /// [`Self::set_folded`] calls.
+    pub fn on_fetch(mut self, f: impl Fn(&ChunkRequest, &mut App) + 'static) -> Self {
         self.on_fetch = Some(Rc::new(f));
         self
     }
@@ -1033,11 +1084,16 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) -> Vec<EntryId> {
         let ids = self.model.prepend(kinds);
-        for id in &ids {
-            if let Some(EntryKind::Message { text, .. }) =
-                self.model.entry(*id).map(|e| e.kind.clone())
-            {
-                self.sync_markdown(*id, &text, cx);
+        #[cfg(feature = "markdown")]
+        if self.markdown {
+            for id in &ids {
+                let text = match self.model.entry(*id).map(|e| &e.kind) {
+                    Some(EntryKind::Message { text, .. }) => Some(text.clone()),
+                    _ => None,
+                };
+                if let Some(text) = text {
+                    self.sync_markdown(*id, &text, cx);
+                }
             }
         }
         self.list.splice(0..0, ids.len());
@@ -1055,14 +1111,18 @@ impl TranscriptView {
     ) -> Result<usize, TranscriptError> {
         let len = self.model.append_delta(id, delta)?;
         #[cfg(feature = "markdown")]
-        if let Some(md) = self.rendered.get_mut(&id) {
-            md.push_delta(delta, cx);
-        } else if let Some(Entry {
-            kind: EntryKind::Message { text, .. },
-            ..
-        }) = self.model.entry(id).cloned()
-        {
-            self.sync_markdown(id, &text, cx);
+        if self.markdown {
+            if let Some(md) = self.rendered.get_mut(&id) {
+                md.push_delta(delta, cx);
+            } else {
+                let text = match self.model.entry(id).map(|e| &e.kind) {
+                    Some(EntryKind::Message { text, .. }) => Some(text.clone()),
+                    _ => None,
+                };
+                if let Some(text) = text {
+                    self.sync_markdown(id, &text, cx);
+                }
+            }
         }
         if let Ok(e) = self.model.entry_mut(id) {
             e.streaming = true;
@@ -1138,7 +1198,7 @@ impl TranscriptView {
         // `on_fetch` cache hit can call `supply_chunk` without double-borrowing.
         match window {
             Some(window) => {
-                window.defer(cx, move |window, cx| {
+                window.defer(cx, move |_, cx| {
                     let Some(e) = entity.upgrade() else { return };
                     let should_fetch = e.update(cx, |t, cx| {
                         if !t.is_chunk_pending(&req) {
@@ -1149,19 +1209,24 @@ impl TranscriptView {
                         true
                     });
                     if should_fetch && let Some(f) = on_fetch {
-                        f(&req, window, cx);
+                        f(&req, cx);
                     }
                 });
             }
             None => {
                 cx.defer(move |cx| {
                     let Some(e) = entity.upgrade() else { return };
-                    e.update(cx, |t, cx| {
-                        if t.is_chunk_pending(&req) {
-                            cx.emit(TranscriptEvent::FetchChunk(req));
-                            cx.notify();
+                    let should_fetch = e.update(cx, |t, cx| {
+                        if !t.is_chunk_pending(&req) {
+                            return false;
                         }
+                        cx.emit(TranscriptEvent::FetchChunk(req.clone()));
+                        cx.notify();
+                        true
                     });
+                    if should_fetch && let Some(f) = on_fetch {
+                        f(&req, cx);
+                    }
                 });
             }
         }
@@ -1262,6 +1327,21 @@ impl TranscriptView {
         Ok(done)
     }
 
+    /// Supply a fetched chunk of an offloaded output, ignoring stale replies
+    /// whose `generation` no longer matches [`ToolOutput::generation`].
+    pub fn supply_chunk_for(
+        &mut self,
+        id: EntryId,
+        generation: u64,
+        offset: u64,
+        bytes: &[u8],
+        cx: &mut Context<Self>,
+    ) -> Result<bool, TranscriptError> {
+        let done = self.model.supply_chunk_for(id, generation, offset, bytes)?;
+        self.changed(id, cx);
+        Ok(done)
+    }
+
     /// Forget a failed chunk request, so "load more" can ask again.
     pub fn cancel_chunk(
         &mut self,
@@ -1273,7 +1353,10 @@ impl TranscriptView {
         Ok(())
     }
 
-    /// Drop an offloaded output's fetched bytes and fold it.
+    /// Drop an offloaded output's fetched bytes and fold it. Chunk caching and
+    /// scroll-distance eviction are host-managed: this increments
+    /// [`ToolOutput::generation`] so stale in-flight replies supplied via
+    /// [`Self::supply_chunk_for`] are ignored cleanly.
     pub fn release_chunks(
         &mut self,
         id: EntryId,
@@ -2108,6 +2191,78 @@ mod tests {
         assert_eq!(format_bytes(4096), "4.0 KiB");
         assert_eq!(format_bytes(1024 * 1024), "1.0 MiB");
         assert_eq!(format_bytes(1536 * 1024 * 1024), "1.5 GiB");
+    }
+
+    #[test]
+    fn stale_chunk_after_release_is_ignored_by_generation() {
+        let mut m = TranscriptModel::new();
+        let id = tool(&mut m);
+        m.set_tool_output(
+            id,
+            Some(ToolOutput::offloaded("preview", 100, "text/plain", "h")),
+            ToolStatus::Ok,
+        )
+        .unwrap();
+        let gen0 = match &m.entry(id).unwrap().kind {
+            EntryKind::ToolCall {
+                output: Some(o), ..
+            } => o.generation(),
+            _ => unreachable!(),
+        };
+        m.set_folded(id, false).unwrap();
+        m.supply_chunk_for(id, gen0, 0, b"first").unwrap();
+        assert_eq!(m.release_chunks(id), Ok(5));
+        let gen1 = match &m.entry(id).unwrap().kind {
+            EntryKind::ToolCall {
+                output: Some(o), ..
+            } => o.generation(),
+            _ => unreachable!(),
+        };
+        assert_ne!(gen0, gen1);
+        // Late chunk from gen0 is ignored cleanly instead of failing OutOfOrder.
+        assert_eq!(m.supply_chunk_for(id, gen0, 5, b"stale"), Ok(false));
+        let EntryKind::ToolCall {
+            output: Some(o), ..
+        } = &m.entry(id).unwrap().kind
+        else {
+            unreachable!()
+        };
+        assert!(o.loaded().is_empty());
+        // Fresh chunk for gen1 succeeds normally.
+        assert_eq!(m.supply_chunk_for(id, gen1, 0, b"fresh"), Ok(false));
+    }
+
+    #[test]
+    fn fences_respect_commonmark_length_info_string_and_indent() {
+        assert_eq!(
+            split_fences("```inline```\nafter"),
+            vec![Block::Text("```inline```\nafter")],
+            "backtick in info string is not a fence"
+        );
+        assert_eq!(
+            split_fences("````md\n```\ninner\n```\n````\ntail"),
+            vec![
+                Block::Code {
+                    lang: "md",
+                    body: "```\ninner\n```\n",
+                },
+                Block::Text("tail"),
+            ],
+            "shorter closing fence stays inside 4-backtick block"
+        );
+        assert_eq!(
+            split_fences("    ```rust\n    not fenced\n"),
+            vec![Block::Text("    ```rust\n    not fenced\n")],
+            "4-space indent is not a fence"
+        );
+        assert_eq!(
+            split_fences("   ```rs\n   code\n   ```"),
+            vec![Block::Code {
+                lang: "rs",
+                body: "   code\n",
+            }],
+            "3-space indent is allowed"
+        );
     }
 
     #[test]
