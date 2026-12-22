@@ -310,6 +310,10 @@ pub struct ToolOutput {
     blob: Option<SharedString>,
     /// Bytes from offset 0 fetched so far (offloaded outputs only).
     loaded: Vec<u8>,
+    /// Populated only when `loaded` contains a genuinely invalid UTF-8 sequence
+    /// (not merely a split trailing character), so non-UTF-8 outputs display
+    /// replacement characters instead of truncating at the first bad byte.
+    loaded_lossy: Option<String>,
     /// The chunk asked for and not yet supplied.
     pending: Option<ChunkRequest>,
     /// Auto-loading pauses after an empty chunk on an incomplete output, so
@@ -347,6 +351,7 @@ impl ToolOutput {
             mime: "text/plain".into(),
             blob: None,
             loaded: Vec::new(),
+            loaded_lossy: None,
             pending: None,
             autoload_paused: false,
             generation: 0,
@@ -357,8 +362,11 @@ impl ToolOutput {
     /// The text shown expanded and its line starts.
     fn line_view(&self) -> (&str, &[usize]) {
         if self.is_offloaded() {
-            let fetched = valid_utf8_prefix(&self.loaded);
-            if fetched.len() >= self.preview.len() {
+            let fetched = self
+                .loaded_lossy
+                .as_deref()
+                .unwrap_or_else(|| valid_utf8_prefix(&self.loaded));
+            if fetched.len() >= self.preview.len() || self.is_complete() {
                 return (fetched, &self.loaded_lines);
             }
         }
@@ -407,6 +415,7 @@ impl ToolOutput {
             mime: mime.into(),
             blob: Some(blob.into()),
             loaded: Vec::new(),
+            loaded_lossy: None,
             pending: None,
             autoload_paused: false,
             generation: 0,
@@ -476,13 +485,16 @@ impl ToolOutput {
     }
 
     /// The text to show expanded: everything fetched, or the preview while
-    /// nothing longer has arrived.
+    /// nothing longer has arrived (and the output is not yet complete).
     pub fn expanded_text(&self) -> &str {
         if !self.is_offloaded() {
             return &self.preview;
         }
-        let fetched = valid_utf8_prefix(&self.loaded);
-        if fetched.len() >= self.preview.len() {
+        let fetched = self
+            .loaded_lossy
+            .as_deref()
+            .unwrap_or_else(|| valid_utf8_prefix(&self.loaded));
+        if fetched.len() >= self.preview.len() || self.is_complete() {
             fetched
         } else {
             &self.preview
@@ -800,7 +812,7 @@ impl TranscriptModel {
                         got: offset,
                     });
                 }
-                let room = (o.size - expected) as usize;
+                let room = usize::try_from(o.size - expected).unwrap_or(usize::MAX);
                 if room > 0 && bytes.is_empty() {
                     if o.pending.as_ref().is_some_and(|p| p.offset == offset) {
                         o.pending = None;
@@ -811,11 +823,24 @@ impl TranscriptModel {
                 let start = o.loaded.len();
                 o.loaded.extend_from_slice(&bytes[..bytes.len().min(room)]);
                 o.autoload_paused = false;
-                let new_lines = o.loaded[start..]
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, b)| **b == b'\n');
-                o.loaded_lines.extend(new_lines.map(|(i, _)| start + i + 1));
+                match std::str::from_utf8(&o.loaded) {
+                    Err(e) if e.error_len().is_some() => {
+                        let lossy = String::from_utf8_lossy(&o.loaded).into_owned();
+                        o.loaded_lines = line_starts(lossy.as_bytes());
+                        o.loaded_lossy = Some(lossy);
+                    }
+                    _ => {
+                        if o.loaded_lossy.take().is_some() {
+                            o.loaded_lines = line_starts(&o.loaded);
+                        } else {
+                            let new_lines = o.loaded[start..]
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, b)| **b == b'\n');
+                            o.loaded_lines.extend(new_lines.map(|(i, _)| start + i + 1));
+                        }
+                    }
+                }
                 if o.pending.as_ref().is_some_and(|p| p.offset == offset) {
                     o.pending = None;
                 }
@@ -875,6 +900,7 @@ impl TranscriptModel {
             } if o.is_offloaded() => {
                 let freed = o.loaded.len();
                 o.loaded = Vec::new();
+                o.loaded_lossy = None;
                 o.loaded_lines = vec![0];
                 o.pending = None;
                 o.autoload_paused = false;
@@ -1011,7 +1037,8 @@ impl TranscriptView {
         cx.notify();
     }
 
-    /// Append a message; `text` may be empty for one about to stream.
+    /// Append a message; `text` may be empty for an assistant message about
+    /// to stream.
     pub fn push_message(
         &mut self,
         role: Role,
@@ -1019,7 +1046,7 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) -> EntryId {
         let text = text.into();
-        let streaming = text.is_empty();
+        let streaming = role == Role::Assistant && text.is_empty();
         let id = self.model.push(
             EntryKind::Message {
                 role,
@@ -1083,6 +1110,9 @@ impl TranscriptView {
         kinds: Vec<EntryKind>,
         cx: &mut Context<Self>,
     ) -> Vec<EntryId> {
+        if kinds.is_empty() {
+            return Vec::new();
+        }
         let ids = self.model.prepend(kinds);
         #[cfg(feature = "markdown")]
         if self.markdown {
@@ -1124,7 +1154,9 @@ impl TranscriptView {
                 }
             }
         }
-        if let Ok(e) = self.model.entry_mut(id) {
+        if let Ok(e) = self.model.entry_mut(id)
+            && matches!(e.kind, EntryKind::Message { .. })
+        {
             e.streaming = true;
         }
         self.changed(id, cx);
@@ -1293,12 +1325,18 @@ impl TranscriptView {
         let near_end = range.end + AUTOLOAD_LINES >= o.expanded_line_count();
         let rows = range
             .map(|i| {
+                let line = o.expanded_line(i);
+                let text = if line.is_empty() {
+                    SharedString::default()
+                } else {
+                    SharedString::from(line.to_string())
+                };
                 div()
                     .h(px(line_h))
                     .w_full()
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .child(SharedString::from(o.expanded_line(i).to_string()))
+                    .child(text)
                     .into_any_element()
             })
             .collect();
@@ -1460,7 +1498,7 @@ impl TranscriptView {
             role.label().to_string()
         };
         div()
-            .id(ElementId::from(("transcript-message", entry.id.0 as u64)))
+            .id(entry_element_id("transcript-message", entry.id))
             .role(AccessRole::Article)
             .aria_label(SharedString::from(format!("{} message", role.label())))
             .w_full()
@@ -1508,7 +1546,7 @@ impl TranscriptView {
         let (status_label, tone) = status.tag();
         let size = output.map(|o| format_bytes(o.size()));
         let header = div()
-            .id(ElementId::from(("transcript-tool-header", id.0 as u64)))
+            .id(entry_element_id("transcript-tool-header", id))
             .role(AccessRole::Button)
             .aria_label(SharedString::from(format!(
                 "Tool call {name}, {status_label}, {}",
@@ -1549,7 +1587,14 @@ impl TranscriptView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_color(hsla(p.placeholder))
-                    .child(SharedString::from(first_line(args).to_string())),
+                    .child({
+                        let first = first_line(args);
+                        if first.is_empty() {
+                            SharedString::default()
+                        } else {
+                            SharedString::from(first.to_string())
+                        }
+                    }),
             )
             .when_some(size, |d, s| {
                 d.child(
@@ -1562,7 +1607,7 @@ impl TranscriptView {
             .child(Tag::new(status_label).tone(tone))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(id, window, cx)));
 
-        let mono_box = |text: SharedString| {
+        let mono_box_base = || {
             div()
                 .w_full()
                 .px(px(8.))
@@ -1572,8 +1617,8 @@ impl TranscriptView {
                 .text_color(hsla(p.text))
                 .bg(hsla(p.base))
                 .rounded(px(style.control_radius))
-                .child(text)
         };
+        let mono_box = |text: SharedString| mono_box_base().child(text);
 
         let body: Option<AnyElement> = output.map(|o| {
             if folded {
@@ -1599,7 +1644,7 @@ impl TranscriptView {
                 let line_h = (style.small_font_size * 1.5).ceil();
                 let lines_h = (lines as f32 * line_h).min(EXPANDED_MAX_H);
                 let output_lines = uniform_list(
-                    ElementId::from(("transcript-output", id.0 as u64)),
+                    entry_element_id("transcript-output", id),
                     lines,
                     cx.processor(move |this, range, window, cx| {
                         this.render_output_lines(id, range, line_h, window, cx)
@@ -1611,7 +1656,7 @@ impl TranscriptView {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(mono_box(SharedString::default()).child(output_lines))
+                    .child(mono_box_base().child(output_lines))
                     .when(more, |d| {
                         d.child(
                             div()
@@ -1630,7 +1675,7 @@ impl TranscriptView {
                                             })
                                             .child(
                                                 Link::new(
-                                                    ("transcript-load-more", id.0 as u64),
+                                                    entry_element_id("transcript-load-more", id),
                                                     "Load more",
                                                 )
                                                 .on_click(move |window, cx| {
@@ -1703,6 +1748,12 @@ impl TranscriptView {
     }
 }
 
+/// Stable, allocation-free element ID for an [`EntryId`] (`i64 -> u64` is
+/// bijective, so negative scrollback IDs never collide with positive ones).
+fn entry_element_id(prefix: &'static str, id: EntryId) -> ElementId {
+    ElementId::from((prefix, id.0 as u64))
+}
+
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
@@ -1715,7 +1766,7 @@ fn render_status(
 ) -> AnyElement {
     let line = hsla(paint::mix(style.active.window, style.active.text, 0.18));
     div()
-        .id(ElementId::from(("transcript-status", id.0 as u64)))
+        .id(entry_element_id("transcript-status", id))
         .role(AccessRole::Status)
         .w_full()
         .flex()
@@ -1745,10 +1796,12 @@ fn plain_body(text: &str, style: &LaceStyle, mono: &SharedString) -> AnyElement 
                     .flex()
                     .flex_col()
                     .children(t.trim_end_matches('\n').split('\n').map(|line| {
-                        div()
-                            .w_full()
-                            .min_h(px(style.font_size * 1.3))
-                            .child(SharedString::from(line.to_string()))
+                        let text = if line.is_empty() {
+                            SharedString::default()
+                        } else {
+                            SharedString::from(line.to_string())
+                        };
+                        div().w_full().min_h(px(style.font_size * 1.3)).child(text)
                     }))
                     .into_any_element(),
                 Block::Code { lang, body } => div()
@@ -2115,6 +2168,59 @@ mod tests {
             unreachable!()
         };
         assert_eq!(o.loaded(), b"hello");
+    }
+
+    #[test]
+    fn expanded_text_handles_oversized_preview_and_invalid_utf8_bytes() {
+        // When size < preview.len(), completion switches to the fetched text.
+        let mut m = TranscriptModel::new();
+        let id = tool(&mut m);
+        m.set_tool_output(
+            id,
+            Some(ToolOutput::offloaded(
+                "longer preview",
+                4,
+                "text/plain",
+                "s",
+            )),
+            ToolStatus::Ok,
+        )
+        .unwrap();
+        assert_eq!(m.supply_chunk(id, 0, b"tiny"), Ok(true));
+        let EntryKind::ToolCall {
+            output: Some(o), ..
+        } = &m.entry(id).unwrap().kind
+        else {
+            unreachable!()
+        };
+        assert_eq!(o.expanded_text(), "tiny");
+        assert_eq!(o.expanded_line(0), "tiny");
+
+        // Genuine invalid UTF-8 byte in the middle renders U+FFFD instead of
+        // truncating the rest of the output.
+        let id2 = tool(&mut m);
+        m.set_tool_output(
+            id2,
+            Some(ToolOutput::offloaded(
+                "ok",
+                9,
+                "application/octet-stream",
+                "b",
+            )),
+            ToolStatus::Ok,
+        )
+        .unwrap();
+        assert_eq!(m.supply_chunk(id2, 0, b"ok\xff\nrest!"), Ok(true));
+        let EntryKind::ToolCall {
+            output: Some(o2), ..
+        } = &m.entry(id2).unwrap().kind
+        else {
+            unreachable!()
+        };
+        assert_eq!(o2.expanded_text(), "ok\u{FFFD}\nrest!");
+        assert_eq!(o2.expanded_line_count(), 2);
+        assert_eq!(o2.expanded_line(0), "ok\u{FFFD}");
+        assert_eq!(o2.expanded_line(1), "rest!");
     }
 
     #[test]

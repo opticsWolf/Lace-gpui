@@ -25,7 +25,9 @@
 
 use std::collections::VecDeque;
 
-use gpui_kit::component::input::{Enter, Escape, InputEvent, MoveDown, MoveUp, TextareaState};
+use gpui_kit::component::input::{
+    Enter, Escape, InputEvent, MoveDown, MoveUp, Position, TextareaState,
+};
 use gpui_kit::gpui::{
     App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
@@ -553,8 +555,14 @@ impl PromptComposer {
 
     fn show_history(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         // `set_value` emits no `Change`, so the walk is not reset.
-        self.editor
-            .update(cx, |e, cx| e.set_value(text, window, cx));
+        let single_line_end = (!text.contains('\n')).then(|| text.encode_utf16().count() as u32);
+        self.editor.update(cx, |e, cx| {
+            e.set_value(text, window, cx);
+            // Place caret at the end of recalled single-line prompts instead of 0..0.
+            if let Some(col) = single_line_end {
+                e.set_cursor_position(Position::new(0, col), window, cx);
+            }
+        });
         cx.notify();
     }
 

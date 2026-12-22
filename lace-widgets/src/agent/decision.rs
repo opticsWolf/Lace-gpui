@@ -97,8 +97,8 @@ pub enum DiffLine {
 
 /// The kind of unified-diff `line`.
 pub fn diff_line_kind(line: &str) -> DiffLine {
-    if line.starts_with("+++")
-        || line.starts_with("---")
+    if line.starts_with("+++ ")
+        || line.starts_with("--- ")
         || line.starts_with("diff ")
         || line.starts_with("index ")
     {
@@ -161,6 +161,9 @@ type Decide = Rc<dyn Fn(Decision, &mut Window, &mut App)>;
 
 /// Height a preview is clipped to, px.
 const PREVIEW_MAX_H: f32 = 220.0;
+/// Cap rendered diff lines per frame so multi-thousand-line patches stay
+/// responsive inside the small preview box without nested `uniform_list`.
+const MAX_PREVIEW_LINES: usize = 500;
 
 /// The decision card. See the module docs.
 #[derive(IntoElement)]
@@ -246,9 +249,14 @@ fn render_preview(
         DecisionPreview::Text(t) => ("Preview", t),
     };
     let lines: Vec<AnyElement> = match preview {
-        DecisionPreview::Diff(t) => t
-            .lines()
-            .map(|line| {
+        DecisionPreview::Diff(t) => {
+            let mut rendered = Vec::new();
+            let mut omitted = 0usize;
+            for line in t.lines() {
+                if rendered.len() >= MAX_PREVIEW_LINES {
+                    omitted += 1;
+                    continue;
+                }
                 let (fg, bg) = match diff_line_kind(line) {
                     DiffLine::Added => (s.success, Some(paint::mix(p.base, s.success, 0.14))),
                     DiffLine::Removed => (s.error, Some(paint::mix(p.base, s.error, 0.14))),
@@ -256,15 +264,30 @@ fn render_preview(
                     DiffLine::Header => (p.placeholder, None),
                     DiffLine::Context => (p.text, None),
                 };
-                div()
-                    .w_full()
-                    .px(px(8.))
-                    .text_color(hsla(fg))
-                    .when_some(bg, |d, b| d.bg(hsla(b)))
-                    .child(SharedString::from(line.to_string()))
-                    .into_any_element()
-            })
-            .collect(),
+                rendered.push(
+                    div()
+                        .w_full()
+                        .px(px(8.))
+                        .text_color(hsla(fg))
+                        .when_some(bg, |d, b| d.bg(hsla(b)))
+                        .child(SharedString::from(line.to_string()))
+                        .into_any_element(),
+                );
+            }
+            if omitted > 0 {
+                rendered.push(
+                    div()
+                        .w_full()
+                        .px(px(8.))
+                        .text_color(hsla(p.placeholder))
+                        .child(SharedString::from(format!(
+                            "… {omitted} more lines not shown"
+                        )))
+                        .into_any_element(),
+                );
+            }
+            rendered
+        }
         _ => vec![
             div()
                 .px(px(8.))
@@ -452,7 +475,10 @@ mod tests {
         assert_eq!(diff_line_kind("diff --git a/x b/x"), DiffLine::Header);
         assert_eq!(diff_line_kind("@@ -1,3 +1,4 @@"), DiffLine::Hunk);
         assert_eq!(diff_line_kind("+added"), DiffLine::Added);
+        assert_eq!(diff_line_kind("+++added"), DiffLine::Added);
         assert_eq!(diff_line_kind("-removed"), DiffLine::Removed);
+        assert_eq!(diff_line_kind("---removed"), DiffLine::Removed);
+        assert_eq!(diff_line_kind("---"), DiffLine::Removed);
         assert_eq!(diff_line_kind(" context"), DiffLine::Context);
         assert_eq!(diff_line_kind(""), DiffLine::Context);
     }

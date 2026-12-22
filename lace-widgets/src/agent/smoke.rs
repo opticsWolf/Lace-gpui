@@ -57,9 +57,21 @@ fn transcript_renders_every_entry_kind_and_streams_byte_exact(cx: &mut TestAppCo
         cx.add_window_view(|_, cx| TranscriptView::new("transcript", cx).markdown(false));
     let (user, reply) = view.update(cx, |t, cx| {
         let user = t.push_message(Role::User, "Find the bug", cx);
+        let empty_user = t.push_message(Role::User, "", cx);
+        assert!(
+            !t.model().entry(empty_user).unwrap().streaming,
+            "empty user message is not marked streaming"
+        );
+        let call = t.push_tool_call("grep", "a", cx);
+        t.append_delta(call, "b", cx).unwrap();
+        assert!(
+            !t.model().entry(call).unwrap().streaming,
+            "tool call args delta keeps streaming consistent"
+        );
         let reply = t.push_message(Role::Assistant, "", cx);
         t.push_citations(vec![Citation::new("lib.rs", "src/lib.rs")], cx);
         t.push_status(StatusKind::Interrupted, "Interrupted", cx);
+        assert!(t.prepend_history(Vec::new(), cx).is_empty());
         (user, reply)
     });
     draw(cx);
@@ -93,10 +105,10 @@ fn transcript_renders_every_entry_kind_and_streams_byte_exact(cx: &mut TestAppCo
     draw(cx);
 
     view.read_with(cx, |t, _| {
-        assert_eq!(t.model().len(), 4);
+        assert_eq!(t.model().len(), 6);
         assert_eq!(
             t.list_state().item_count(),
-            4,
+            6,
             "rows are spliced in, never rebuilt"
         );
         let Some(Entry {
@@ -123,7 +135,7 @@ fn transcript_renders_every_entry_kind_and_streams_byte_exact(cx: &mut TestAppCo
     });
     draw(cx);
     view.read_with(cx, |t, _| {
-        assert_eq!(t.list_state().item_count(), 5);
+        assert_eq!(t.list_state().item_count(), 7);
         assert_eq!(t.model().index_of(older[0]), Some(0));
         assert_eq!(t.model().index_of(user), Some(1));
     });
@@ -550,6 +562,11 @@ fn composer_submits_on_enter_walks_history_and_removes_chips(cx: &mut TestAppCon
     cx.simulate_keystrokes("up");
     draw(cx);
     assert_eq!(view.read_with(cx, |c, cx| c.text(cx)), "first prompt");
+    assert_eq!(
+        view.read_with(cx, |c, cx| c.editor().read(cx).cursor_position().character),
+        "first prompt".encode_utf16().count() as u32,
+        "recalled single-line history puts caret at end"
+    );
     cx.simulate_keystrokes("down");
     draw(cx);
     assert_eq!(view.read_with(cx, |c, cx| c.text(cx)), "draft");
