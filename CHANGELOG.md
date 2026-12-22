@@ -4,12 +4,34 @@ All notable changes to lace-gpui are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
-
-## [0.5.1] - 2026-12-21
+## [0.5.1] - 2026-12-22
 
 ### Added
 
+- **`lace-widgets::agent`**: generic agent / workbench widgets with no agent
+  or contract dependency, bound by host callbacks and events:
+  - `TranscriptView` — an append-only transcript on gpui's variable-height
+    `list` (tail-following) of messages, tool calls, citations and status
+    markers. Streaming deltas concatenate byte-exact and re-measure only
+    their row; scrollback prepends preserve stable ids. Tool output above
+    4 KiB carries a preview, size and blob key, loads in 256 KiB chunks when
+    expanded (in order, byte-exact, via `TranscriptEvent::FetchChunk` /
+    `on_fetch`; fetches are deferred outside render and generation-guarded so
+    stale or empty chunks are ignored), and renders only its visible lines;
+    hosts release far-row chunks with `release_chunks`. Message bodies render
+    on `lace-markdown-gpui`'s `ChatMarkdown` with the new
+    `lace-widgets/markdown` feature, and as plain text with CommonMark-style
+    fenced code blocks (`split_fences`: fence length, backtick info string
+    and ≤3-space indent rules) without it.
+  - `PromptComposer` — a multi-line input with Enter or Ctrl+Enter submit,
+    submit modes, Up/Down command history, removable attachment chips,
+    submission restore, and a Stop action (also Escape) while a run is
+    active; `allow_submit_while_running` keeps Send, submit modes and Stop
+    available mid-run.
+  - `DecisionCard` — a pending approval with an optional vertically
+    scrollable diff or dry-run preview and Allow / Deny / Always callbacks,
+    plus `Y` / `N` / `A` shortcuts on the focused card (Enter never
+    approves; a focused card shows its focus ring while pending).
 - GitHub Actions CI (`ci.yml`: workspace, Mordant and feature-matrix jobs on
   Linux/Windows plus an all-features Tree-sitter precedence check) and a
   tag-driven GitHub release workflow (`release.yml`) that validates the version
@@ -19,6 +41,8 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ### Fixed
 
+- `Cargo.lock` now matches the `[patch.crates-io]` `gpui-fast` path entry, so
+  `cargo … --locked` resolves again.
 - Patched `gpui-fast` 0.1.23 with the dock-canvas paint-cost fixes: a
   background-only rounded quad stays one primitive instead of splitting into
   five, scene layers insert primitives directly instead of cloning and
@@ -606,7 +630,6 @@ the 0.0.x series.
   - a kit page;
   - the workbench.
 
-[Unreleased]: https://github.com/opticsWolf/Lace-gpui/compare/v0.5.1...HEAD
 [0.5.1]: https://github.com/opticsWolf/Lace-gpui/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/opticsWolf/Lace-gpui/compare/v0.4.2...v0.5.0
 [0.3.0]: https://github.com/opticsWolf/Lace-gpui/compare/v0.2.1...v0.3.0

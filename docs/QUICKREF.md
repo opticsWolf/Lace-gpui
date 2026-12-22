@@ -612,6 +612,20 @@ not filled yet draw empty.
 A lazy table never sorts, and a row's `NodeId` is its index.
 `cargo run -p lace-widgets --example lazy_table` shows ten million rows.
 
+### Agent widgets (`lace_widgets::agent`)
+
+Generic agent / workbench building blocks with no agent or contract
+dependency. Each widget is driven by host callbacks or events over a plain,
+window-free model (`TranscriptModel`, `ComposerModel`, `DecisionRequest`).
+
+| Item | Notes |
+|---|---|
+| `TranscriptView` | `new("id", cx)`; append with `push_message(role, text, cx)`, `push_tool_call`, `push_citations`, `push_status` and `prepend_history`; stream with `append_delta(id, delta, cx)` and `finish(id, cx)`. Append-only virtualised `list` with tail following; rows keep stable `EntryId`s. `ChatMarkdown` bodies with the opt-in `lace-widgets/markdown` feature, plain text with CommonMark-style fenced blocks (`split_fences`) otherwise; `.markdown(false)` forces plain text |
+| Tool output | `set_tool_output(id, ToolOutput::inline(..) / ::offloaded(preview, size, mime, blob), cx)`. Above 4 KiB (`PREVIEW_BYTES`) a folded row shows the preview; expanding emits `TranscriptEvent::FetchChunk` / calls `.on_fetch(..)`, deferred outside render, asking for 256 KiB (`CHUNK_BYTES`) chunks answered with `supply_chunk` / `supply_chunk_for`; hosts call `release_chunks` for far rows |
+| `PromptComposer` | `new("id", window, cx)`; `.submit_key(SubmitKey::Enter / CtrlEnter)`, `.modes([..])`, `.rows(n)`, `.placeholder(..)`, `.allow_submit_while_running(bool, cx)`; `set_running`, `add_attachment` / `remove_attachment`, `set_mode`, `submit`, `restore(submission)`, `cancel`. Enter or Ctrl+Enter submits, Up/Down recalls history, Stop / Escape cancels while running |
+| `DecisionCard` | `new("id", DecisionRequest::new(title).summary(..).preview(DecisionPreview::Diff(..) / ::DryRun(..)))`; `.allow_always(bool)`, `.disabled(bool)`, `.resolved(Some(decision))`, `.on_decide(\|decision, window, cx\| ..)`. Diff/dry-run previews scroll vertically; focused pending cards show a focus ring and accept `Y` / `N` / `A` (`decision_for_key`) |
+| Pure helpers | `split_fences`, `preview_cut`, `valid_utf8_prefix`, `format_bytes`, `diff_line_kind`, `is_submit`, `History` |
+
 ## Visualization (`lace-viz` and `lace-viz-gpui`)
 
 `lace-viz` has no GPUI dependency:

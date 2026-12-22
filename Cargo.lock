@@ -2568,8 +2568,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast"
 version = "0.1.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40c4466236cb0d02818afc625222bf6189ae9b4e8013c57c6df3cadaab304d39"
 dependencies = [
  "accesskit 0.25.2",
  "anyhow",
@@ -4330,6 +4328,7 @@ version = "0.0.1"
 dependencies = [
  "gpui-kit",
  "lace-gpui",
+ "lace-markdown-gpui",
 ]
 
 [[package]]
