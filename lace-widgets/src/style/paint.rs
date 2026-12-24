@@ -255,9 +255,10 @@ pub fn accent(style: &LaceStyle, s: State) -> Rgba {
 }
 
 /// A corner radius that scales with `size` and follows `control_radius`:
-/// `size * min(0.22 * control_radius / 4, 0.30)`; 0 stays square.
+/// `size * min(0.22 * control_radius / 4, 0.30)`; 0 stays square. The share
+/// is the same at every font scale: `size` already is at that scale.
 pub fn scaled_radius(style: &LaceStyle, size: f32) -> f32 {
-    let share = RADIUS_SHARE * style.control_radius / RADIUS_REF;
+    let share = RADIUS_SHARE * (style.control_radius / style.font_scale) / RADIUS_REF;
     size * share.min(RADIUS_MAX)
 }
 

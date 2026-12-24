@@ -4,6 +4,20 @@ All notable changes to lace-gpui are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.5.2] - 2026-12-24
+
+### Fixed
+
+- Controls under `with_font_scale` (a zoomed canvas) scale as a whole. Check
+  box and radio indicators, combo and spin box arrows, button icons, switches,
+  sliders, progress bars, paddings and corner radii kept their size while the
+  text and heights followed. At scale 1 nothing changes.
+
+- The Markdown corpus tests build on Linux, and CI checks the feature
+  combinations with the libraries GPUI needs there.
+
 ## [0.5.1] - 2026-12-22
 
 ### Added
@@ -630,6 +644,7 @@ the 0.0.x series.
   - a kit page;
   - the workbench.
 
+[0.5.2]: https://github.com/opticsWolf/Lace-gpui/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/opticsWolf/Lace-gpui/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/opticsWolf/Lace-gpui/compare/v0.4.2...v0.5.0
 [0.3.0]: https://github.com/opticsWolf/Lace-gpui/compare/v0.2.1...v0.3.0

@@ -63,11 +63,11 @@ fn activates(ev: &KeyDownEvent) -> bool {
 /// state like the label does.
 pub type Icon = Rc<dyn Fn(Hsla) -> AnyElement>;
 
-/// Side of a button icon, px.
+/// Side of a button icon at font scale 1, px.
 pub const ICON: f32 = 14.0;
-/// Horizontal padding of a push button, px.
+/// Horizontal padding of a push button at font scale 1, px.
 const PAD: f32 = 10.0;
-/// Gap between icon and label, px.
+/// Gap between icon and label at font scale 1, px.
 const ICON_GAP: f32 = 6.0;
 
 /// How a push button's label behaves when squeezed (Weave's `LabelCollapse`).
@@ -163,12 +163,12 @@ impl PushButton {
             return self.icon_width(style).max(self.min_width);
         }
         let icon = if self.icon.is_some() { ICON + ICON_GAP } else { 0.0 };
-        (text + icon + 2.0 * PAD).max(self.min_width)
+        (text + (icon + 2.0 * PAD) * style.font_scale).max(self.min_width)
     }
 
     /// Width with the icon alone, px.
     pub fn icon_width(&self, style: &LaceStyle) -> f32 {
-        (ICON + 2.0 * 6.0).max(style.control_height)
+        ((ICON + 2.0 * 6.0) * style.font_scale).max(style.control_height)
     }
 
     fn may_collapse(&self) -> bool {
@@ -249,6 +249,7 @@ impl PushButton {
         });
         let style = cx.lace().clone();
         let face = rules::button_face(&style, s, self.kind);
+        let k = style.font_scale;
         let may_collapse = self.may_collapse();
         let labelled = self.labelled_width(window, &style);
         let icon_only = self.icon_width(&style);
@@ -269,15 +270,15 @@ impl PushButton {
         let el = div()
             .id(self.id.clone())
             .h(px(style.control_height))
-            .px(px(if icon_alone { 6.0 } else { PAD }))
+            .px(px(k * if icon_alone { 6.0 } else { PAD }))
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(ICON_GAP))
+            .gap(px(ICON_GAP * k))
             .overflow_hidden()
             .text_size(px(style.font_size))
             .text_color(hsla(face.text))
-            .when_some(self.icon.clone(), |d, icon| d.child(div().flex_none().size(px(ICON)).child(icon(hsla(face.text)))))
+            .when_some(self.icon.clone(), |d, icon| d.child(div().flex_none().size(px(ICON * k)).child(icon(hsla(face.text)))))
             .when(!collapsed && !self.label.is_empty(), |d| d.child(div().whitespace_nowrap().child(self.label)));
         let el = match (self.fill.is_some(), self.collapse) {
             (true, _) => el.w_full().h_full(),
@@ -426,7 +427,7 @@ impl RenderOnce for ToolButton {
         let style = cx.lace().clone();
         let kind = if self.auto_raise { ButtonKind::Flat } else { ButtonKind::Normal };
         let face = rules::button_face(&style, s, kind);
-        let h = style.control_height;
+        let (h, k) = (style.control_height, style.font_scale);
         let content: gpui_kit::gpui::AnyElement = match self.content {
             Some(c) => c,
             None => div().child(self.label).into_any_element(),
@@ -434,7 +435,7 @@ impl RenderOnce for ToolButton {
         let main = div()
             .h_full()
             .min_w(px(h - 2.0))
-            .px(px(6.))
+            .px(px(6. * k))
             .flex()
             .items_center()
             .justify_center()
@@ -456,15 +457,15 @@ impl RenderOnce for ToolButton {
             el.child(
                 div()
                     .id(menu_id)
-                    .w(px(SPLIT_PART))
+                    .w(px(SPLIT_PART * k))
                     .h_full()
                     .flex()
                     .items_center()
                     .when(shows_face, |d| {
-                        d.child(div().w(px(1.)).h(px(h - 8.)).bg(hsla(divider)))
+                        d.child(div().w(px(1.)).h(px(h - 8. * k)).bg(hsla(divider)))
                     })
-                    .child(glyph::glyph_box(SPLIT_PART - 1.0, h, move |b, window, _| {
-                        glyph::paint_chevron(window, b, Dir::Down, glyph_color, 7.0)
+                    .child(glyph::glyph_box(SPLIT_PART * k - 1.0, h, move |b, window, _| {
+                        glyph::paint_chevron_at(window, b, Dir::Down, glyph_color, 7.0, k)
                     }))
                     .when_some(on_menu.filter(|_| !s.disabled), |d, f| {
                         d.on_click(move |_, window, cx| {

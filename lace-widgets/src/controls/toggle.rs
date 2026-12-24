@@ -131,22 +131,23 @@ impl RenderOnce for Switch {
         // same whole number of device pixels on all four sides. The knob is
         // placed absolutely from the track's outer edge (inside the 1px
         // border, hence the -1).
+        let k = style.font_scale;
         let scale = window.scale_factor().max(0.5);
-        let h_dev = (SWITCH_H * scale).round();
-        let mut d_dev = (KNOB * scale).round();
+        let h_dev = (SWITCH_H * k * scale).round();
+        let mut d_dev = (KNOB * k * scale).round();
         if (h_dev - d_dev) as i32 % 2 != 0 {
             d_dev -= 1.0;
         }
         let knob = d_dev / scale;
         let inset = (h_dev - d_dev) / 2.0 / scale;
-        let w = (SWITCH_W * scale).round() / scale;
+        let w = (SWITCH_W * k * scale).round() / scale;
         let travel = w - 2.0 * inset - knob;
         let left = ((inset + travel * eased) * scale).round() / scale;
         let track = div()
             .relative()
             .flex_none()
             .w(px(w))
-            .h(px(SWITCH_H))
+            .h(px(SWITCH_H * k))
             .rounded_full()
             .bg(hsla(c.track))
             .border_1()
@@ -170,9 +171,9 @@ impl RenderOnce for Switch {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(LABEL_GAP))
-            .h(px(style.control_height - 4.0))
-            .px(px(2.))
+            .gap(px(LABEL_GAP * k))
+            .h(px(style.control_height - 4.0 * k))
+            .px(px(2. * k))
             .rounded(px(style.control_radius))
             .text_size(px(style.font_size))
             .text_color(hsla(text))
@@ -284,7 +285,7 @@ impl RenderOnce for Segmented {
             let el = div()
                 .id(id)
                 .h_full()
-                .px(px(10.))
+                .px(px(10. * style.font_scale))
                 .flex()
                 .items_center()
                 .justify_center()

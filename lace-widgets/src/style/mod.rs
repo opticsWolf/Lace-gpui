@@ -215,7 +215,7 @@ pub struct LaceStyle {
     pub small_font_size: f32,
     /// Height of a one-line control (button, field, combo), px.
     pub control_height: f32,
-    /// The font scale the three sizes above are at: 1 is Fusion's 9 pt.
+    /// The font scale the sizes and radii above are at: 1 is Fusion's 9 pt.
     /// [`LaceStyle::scaled`] moves them to another.
     pub font_scale: f32,
     /// Opacity multiplier for every shadow the style paints; 1 is the base.
@@ -328,15 +328,20 @@ impl LaceStyle {
             .collect()
     }
 
-    /// This style at font scale *scale*: its font sizes and control height
-    /// grown or shrunk by the same factor, the way a control's size hint
-    /// follows its font in Qt.
+    /// This style at font scale *scale*: its font sizes, control height and
+    /// corner radii grown or shrunk by the same factor, the way a control's
+    /// size hint follows its font in Qt. The controls scale their own fixed
+    /// sizes (indicators, arrows, paddings) by `font_scale` as they draw.
     pub fn scaled(&self, scale: f32) -> Self {
         let k = scale / self.font_scale;
         Self {
             font_size: self.font_size * k,
             small_font_size: self.small_font_size * k,
             control_height: self.control_height * k,
+            control_radius: self.control_radius * k,
+            corner_radius: self.corner_radius * k,
+            frame_radius: self.frame_radius * k,
+            pill_radius: self.pill_radius.map(|r| r * k),
             font_scale: scale,
             ..self.clone()
         }
@@ -667,6 +672,7 @@ mod tests {
         let base = LaceStyle::preset("dark").expect("a preset");
         let big = base.scaled(1.5);
         assert_eq!((big.font_size, big.small_font_size, big.control_height), (18.0, 16.5, 36.0));
+        assert_eq!(big.control_radius, base.control_radius * 1.5, "the corners keep their shape");
         let back = big.scaled(1.0);
         assert_eq!(back, base);
         assert_eq!(base.scaled(0.75).scaled(2.0), base.scaled(2.0));

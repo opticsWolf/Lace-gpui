@@ -24,9 +24,9 @@ use crate::glyph::{self, Dir};
 use crate::style::rules::{self, ButtonKind};
 use crate::style::{hsla, paint, ActiveStyle, LaceStyle, State};
 
-/// Width of a combo's arrow area, px.
+/// Width of a combo's arrow area at font scale 1, px.
 pub const ARROW_AREA: f32 = 20.0;
-/// Width of a spin box's button column, px.
+/// Width of a spin box's button column at font scale 1, px.
 pub const SPIN_AREA: f32 = 16.0;
 /// gpui-kit's key context for number fields: Up / Down are bound there
 /// to `Increment` / `Decrement`.
@@ -126,10 +126,10 @@ impl LineEdit {
         let style = cx.lace().clone();
         let el = field_div(&style, s)
             .id(self.id.clone())
-            .px(px(4.))
+            .px(px(4. * style.font_scale))
             .child(
                 div().flex_1().min_w_0().child(
-                    Input::new(&self.state).xsmall()
+                    Input::new(&self.state).xsmall().px(px(4. * style.font_scale))
                         .appearance(false)
                         .disabled(self.disabled || self.read_only),
                 ),
@@ -304,7 +304,7 @@ impl ComboBox {
         };
         let mut s = ix.state(window, cx).with_disabled(self.disabled);
         let style = cx.lace().clone();
-        let h = style.control_height;
+        let (h, k) = (style.control_height, style.font_scale);
         let open = ui.read(cx).open && !s.disabled;
 
         let arrow_state = s;
@@ -316,20 +316,20 @@ impl ComboBox {
                     let glyph = rules::field_glyph(&style, s, false, true);
                     let el = field_div(&style, s)
                         .id(self.id.clone())
-                        .pl(px(1.))
+                        .pl(px(k))
                         .child(
                             div().flex_1().min_w_0().child(
-                                Input::new(state).xsmall().appearance(false).disabled(self.disabled),
+                                Input::new(state).xsmall().px(px(4. * k)).appearance(false).disabled(self.disabled),
                             ),
                         )
                         .child(
                             div()
                                 .id(child_id(&self.id, "arrow"))
-                                .w(px(ARROW_AREA))
+                                .w(px(ARROW_AREA * k))
                                 .h_full()
                                 .when_some(tint, |d, t| d.bg(hsla(t)))
                                 .child(glyph::painter(move |b, window, _| {
-                                    glyph::paint_chevron(window, b, Dir::Down, hsla(glyph), 7.0)
+                                    glyph::paint_chevron_at(window, b, Dir::Down, hsla(glyph), 7.0, k)
                                 })),
                         );
                     (el, glyph)
@@ -346,13 +346,13 @@ impl ComboBox {
                         .h(px(h))
                         .flex()
                         .items_center()
-                        .pl(px(6.))
+                        .pl(px(6. * k))
                         .text_size(px(style.font_size))
                         .text_color(hsla(face.text))
                         .child(div().flex_1().min_w_0().overflow_hidden().child(label))
-                        .child(div().w(px(ARROW_AREA)).h_full().child(glyph::painter(
+                        .child(div().w(px(ARROW_AREA * k)).h_full().child(glyph::painter(
                             move |b, window, _| {
-                                glyph::paint_chevron(window, b, Dir::Down, hsla(glyph), 7.0)
+                                glyph::paint_chevron_at(window, b, Dir::Down, hsla(glyph), 7.0, k)
                             },
                         )));
                     (apply_face(el, &face, &style, style.control_radius), glyph)
@@ -390,7 +390,7 @@ impl ComboBox {
 
         let popup: Option<AnyElement> = open.then(|| {
             let (fill, line) = rules::popup(&style, State::NORMAL);
-            let width = ui.read(cx).width.max(80.0);
+            let width = ui.read(cx).width.max(80.0 * k);
             let hovered_row = ui.read(cx).hovered_row;
             let close = ui.clone();
             let rows = self.items.iter().enumerate().map(|(i, item)| {
@@ -410,9 +410,9 @@ impl ComboBox {
                         std::sync::Arc::new(self.id.clone()),
                         SharedString::from(format!("row{i}")),
                     ))
-                    .h(px(h - 2.0))
-                    .mx(px(3.))
-                    .px(px(6.))
+                    .h(px(h - 2.0 * k))
+                    .mx(px(3. * k))
+                    .px(px(6. * k))
                     .flex()
                     .items_center()
                     .rounded(px(style.control_radius))
@@ -448,9 +448,9 @@ impl ComboBox {
                 anchored().snap_to_window_with_margin(px(8.)).child(
                     div()
                         .occlude()
-                        .mt(px(h + 2.0))
+                        .mt(px(h + 2.0 * k))
                         .min_w(px(width))
-                        .py(px(3.))
+                        .py(px(3. * k))
                         .flex()
                         .flex_col()
                         .bg(hsla(fill))
@@ -786,16 +786,17 @@ impl SpinBox {
         let mut s = ix.state(window, cx).with_disabled(self.disabled);
         s.focused = s.focused || ix.is_focused(window);
         let style = cx.lace().clone();
+        let k = style.font_scale;
         let (value, min, max, step) = (self.value, self.min, self.max, self.step);
         let steps = self.on_change.is_some() && !self.disabled && !self.read_only;
 
         let affix = |text: &SharedString| {
             (!text.is_empty()).then(|| div().flex_none().child(text.clone()))
         };
-        let field = Input::new(&input).xsmall().appearance(false).disabled(self.disabled || self.read_only);
+        let field = Input::new(&input).xsmall().px(px(4. * k)).appearance(false).disabled(self.disabled || self.read_only);
         let mut el = field_div(&style, s)
             .id(self.id.clone())
-            .pl(px(4.))
+            .pl(px(4. * k))
             .when_some(affix(&self.prefix), |d, p| d.child(p));
         el = match affix(&self.suffix) {
             // Qt's suffix is part of the text: it follows the value ("2,00
@@ -814,10 +815,10 @@ impl SpinBox {
                 };
                 let w = f32::from(window.text_system().layout_line(&text, size, &[run], None).width).ceil();
                 // The kit's xsmall padding on each side, and the caret.
-                let w = w + 2.0 * 4.0 + 2.0;
+                let w = w + (2.0 * 4.0 + 2.0) * k;
                 let focus = input.read(cx).focus_handle(cx);
                 el.child(div().min_w_0().w(px(w)).child(field))
-                    .child(suffix.pr(px(2.)))
+                    .child(suffix.pr(px(2. * k)))
                     .child(div().flex_1().h_full().on_mouse_down(gpui_kit::gpui::MouseButton::Left, move |_, window, cx| {
                         focus.focus(window, cx);
                     }))
@@ -826,7 +827,7 @@ impl SpinBox {
         };
 
         if self.buttons {
-            let mut col = div().w(px(SPIN_AREA)).h_full().flex().flex_col();
+            let mut col = div().w(px(SPIN_AREA * k)).h_full().flex().flex_col();
             for (up, label) in [(true, "up"), (false, "down")] {
                 let part_id = child_id(&self.id, label);
                 let forced = self.forced_part.filter(|(u, _)| *u == up).map(|(_, st)| st);
@@ -844,15 +845,16 @@ impl SpinBox {
                     .when_some(tint, |d, t| d.bg(hsla(t)))
                     .child(glyph::painter(move |b, window, _| {
                         if plus_minus {
-                            glyph::paint_plus_minus(window, b, up, hsla(glyph));
+                            glyph::paint_plus_minus_at(window, b, up, hsla(glyph), k);
                         } else {
-                            let side = (f32::from(b.size.width)).min(f32::from(b.size.height) * 2.0).min(12.0);
-                            glyph::paint_chevron(
+                            let side = (f32::from(b.size.width)).min(f32::from(b.size.height) * 2.0) / k;
+                            glyph::paint_chevron_at(
                                 window,
                                 b,
                                 if up { Dir::Up } else { Dir::Down },
                                 hsla(glyph),
-                                side * 0.6,
+                                side.min(12.0) * 0.6,
+                                k,
                             );
                         }
                     }));

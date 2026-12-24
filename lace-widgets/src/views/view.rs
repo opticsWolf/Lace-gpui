@@ -1459,14 +1459,15 @@ impl ItemView {
             let branch = hsla(rules::branch(style, s));
             cell = cell.child(div().w(px(r.depth as f32 * INDENT * self.scale)).flex_none());
             if self.root_decorated || r.depth > 0 {
-                let open = r.expanded;
+                let (open, k) = (r.expanded, self.scale);
+                let dir = if open { Dir::Down } else { Dir::Right };
                 let chevron = div()
                     .id(ElementId::NamedInteger(SharedString::from(format!("{}-br", self.id_name())), id as u64))
                     .w(px(BRANCH * self.scale))
                     .h_full()
                     .flex_none()
                     .when(r.has_children, |d| {
-                        d.child(glyph::chevron(if open { Dir::Down } else { Dir::Right }, branch, 0.0))
+                        d.child(glyph::painter(move |b, window, _| glyph::paint_chevron_at(window, b, dir, branch, 0.0, k)))
                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.toggle_expanded(id, None, cx);
@@ -1485,7 +1486,7 @@ impl ItemView {
                     div()
                         .id(ElementId::NamedInteger(SharedString::from(format!("{}-ck", self.id_name())), id as u64))
                         .flex_none()
-                        .child(check_indicator(style, cs, crate::controls::check::INDICATOR))
+                        .child(check_indicator(style, cs, crate::controls::check::INDICATOR * self.scale))
                         .when(r.enabled, |d| {
                             d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -1543,7 +1544,7 @@ impl ItemView {
                     .flex_1()
                     .flex()
                     .justify_center()
-                    .child(check_indicator(style, cs, crate::controls::check::INDICATOR))
+                    .child(check_indicator(style, cs, crate::controls::check::INDICATOR * self.scale))
                     .when(r.enabled && r.editable, |d| {
                         d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -1591,7 +1592,7 @@ impl ItemView {
                     .flex_1()
                     .flex()
                     .justify_center()
-                    .child(radio_indicator(style, cs, crate::controls::check::INDICATOR))
+                    .child(radio_indicator(style, cs, crate::controls::check::INDICATOR * self.scale))
                     .when(r.enabled && r.editable, |d| {
                         d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();

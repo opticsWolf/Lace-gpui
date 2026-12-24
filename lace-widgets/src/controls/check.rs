@@ -13,7 +13,7 @@ use crate::style::paint::scaled_radius;
 use crate::style::rules;
 use crate::style::{hsla, ActiveStyle, LaceStyle, State};
 
-/// Indicator side, px (Fusion's `PM_IndicatorWidth` at 96 dpi).
+/// Indicator side at font scale 1, px (Fusion's `PM_IndicatorWidth` at 96 dpi).
 pub const INDICATOR: f32 = 14.0;
 /// Radio indicator side, px. A circle reads smaller than a square of the
 /// same side, so the radio is a step larger than the check box.
@@ -75,6 +75,7 @@ pub(crate) fn inner_shadow(style: &LaceStyle, radius: Option<f32>) -> Option<Div
 pub fn check_indicator(style: &LaceStyle, s: State, size: f32) -> impl IntoElement {
     let ind = rules::check_box(style, s);
     let glyph_color = hsla(ind.glyph);
+    let k = style.font_scale;
     let (checked, partial) = (s.checked, s.partial && !s.checked);
     div()
         .size(px(size))
@@ -85,8 +86,8 @@ pub fn check_indicator(style: &LaceStyle, s: State, size: f32) -> impl IntoEleme
         .border_1()
         .border_color(hsla(ind.line))
         .children(inner_shadow(style, Some((scaled_radius(style, size) - 1.0).max(0.0))))
-        .when(checked, |d| d.child(glyph::check_mark(glyph_color)))
-        .when(partial, |d| d.child(glyph::dash(glyph_color)))
+        .when(checked, |d| d.child(glyph::painter(move |b, window, _| glyph::paint_check_at(window, b, glyph_color, k))))
+        .when(partial, |d| d.child(glyph::painter(move |b, window, _| glyph::paint_dash_at(window, b, glyph_color, k))))
 }
 
 /// The radio indicator alone.
@@ -95,8 +96,12 @@ pub fn radio_indicator(style: &LaceStyle, s: State, size: f32) -> impl IntoEleme
     let on = s.checked;
     // Lace's dot is 44% of the indicator. Rounded to a whole pixel with the
     // same parity as `size`, so the gap around it is whole and the dot lands
-    // dead centre instead of snapping half a pixel to one side.
-    let dot = {
+    // dead centre instead of snapping half a pixel to one side. A small one
+    // (a zoomed-out canvas) keeps the share itself: whole pixels would make
+    // the dot fill it.
+    let dot = if style.font_scale < 1.0 {
+        size * 0.44
+    } else {
         let d = (size * 0.44).round();
         if (size - d) % 2.0 == 0.0 { d } else { d + 1.0 }
     };
@@ -106,7 +111,7 @@ pub fn radio_indicator(style: &LaceStyle, s: State, size: f32) -> impl IntoEleme
         .relative()
         .rounded_full()
         .bg(hsla(ind.fill))
-        .border(px(if on { 1.5 } else { 1.0 }))
+        .border(px(if on { (1.5 * style.font_scale).max(1.0) } else { 1.0 }))
         .border_color(hsla(ind.line))
         .children(inner_shadow(style, None))
         .flex()
@@ -204,13 +209,13 @@ impl RenderOnce for CheckBox {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(LABEL_GAP))
-            .h(px(style.control_height - 4.0))
-            .px(px(2.))
+            .gap(px(LABEL_GAP * style.font_scale))
+            .h(px(style.control_height - 4.0 * style.font_scale))
+            .px(px(2. * style.font_scale))
             .rounded(px(style.control_radius))
             .text_size(px(style.font_size))
             .text_color(hsla(text))
-            .child(check_indicator(&style, s, INDICATOR))
+            .child(check_indicator(&style, s, INDICATOR * style.font_scale))
             .when_some(self.label, |d, l| d.child(l))
             .when_some(ring, |d, r| d.border(px(1.)).border_color(hsla(r)));
         let el = ix.bind(el, s.disabled);
@@ -300,13 +305,13 @@ impl RenderOnce for RadioButton {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(LABEL_GAP))
-            .h(px(style.control_height - 4.0))
-            .px(px(2.))
+            .gap(px(LABEL_GAP * style.font_scale))
+            .h(px(style.control_height - 4.0 * style.font_scale))
+            .px(px(2. * style.font_scale))
             .rounded(px(style.control_radius))
             .text_size(px(style.font_size))
             .text_color(hsla(text))
-            .child(radio_indicator(&style, s, RADIO))
+            .child(radio_indicator(&style, s, RADIO * style.font_scale))
             .when_some(self.label, |d, l| d.child(l))
             .when_some(ring, |d, r| d.border(px(1.)).border_color(hsla(r)));
         let el = ix.bind(el, s.disabled);

@@ -214,7 +214,9 @@ impl RenderOnce for Slider {
         let vertical = self.vertical;
         let ticks = self.ticks;
         let interval = if self.tick_interval > 0.0 { self.tick_interval } else { page.max(step) };
-        let thick = slider_thickness(ticks);
+        let k = style.font_scale;
+        let (handle, tick, groove) = (HANDLE * k, TICK * k, GROOVE * k);
+        let thick = slider_thickness(ticks) * k;
         let on_change = self.on_change.clone().filter(|_| !s.disabled && self.forced.is_none());
         let on_drag = self.on_drag.clone().filter(|_| on_change.is_some());
         let drag = ui.clone();
@@ -226,8 +228,8 @@ impl RenderOnce for Slider {
             } else {
                 (f32::from(p.x), f32::from(b.origin.x), f32::from(b.size.width))
             };
-            let travel = (len - HANDLE).max(1.0);
-            let mut frac = ((pos - origin - HANDLE / 2.0) / travel).clamp(0.0, 1.0) as f64;
+            let travel = (len - handle).max(1.0);
+            let mut frac = ((pos - origin - handle / 2.0) / travel).clamp(0.0, 1.0) as f64;
             if vertical {
                 frac = 1.0 - frac;
             }
@@ -241,25 +243,25 @@ impl RenderOnce for Slider {
                 let (x0, y0) = (f32::from(b.origin.x), f32::from(b.origin.y));
                 let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
                 let len = if vertical { h } else { w };
-                let travel = (len - HANDLE).max(0.0);
+                let travel = (len - handle).max(0.0);
                 let frac = ((value - min) / span).clamp(0.0, 1.0) as f32;
-                let along = |f: f32| if vertical { travel * (1.0 - f) } else { travel * f } + HANDLE / 2.0;
+                let along = |f: f32| if vertical { travel * (1.0 - f) } else { travel * f } + handle / 2.0;
                 // The groove sits centred in the space the ticks leave.
-                let before = matches!(ticks, Ticks::Above | Ticks::Both) as u8 as f32 * (TICK + 1.0);
-                let after = matches!(ticks, Ticks::Below | Ticks::Both) as u8 as f32 * (TICK + 1.0);
+                let before = matches!(ticks, Ticks::Above | Ticks::Both) as u8 as f32 * (TICK + 1.0) * k;
+                let after = matches!(ticks, Ticks::Below | Ticks::Both) as u8 as f32 * (TICK + 1.0) * k;
                 let across_len = if vertical { w } else { h };
                 let mid = before + (across_len - before - after) / 2.0;
                 let kc = along(frac);
                 let track = hsla(rules::track(&style, s));
                 let fill = hsla(rules::range_fill(&style, s));
                 if vertical {
-                    let gx = x0 + (mid - GROOVE / 2.0).round();
-                    round_rect(window, rect(gx, y0 + HANDLE / 2.0 - 2.0, GROOVE, len - HANDLE + 4.0), GROOVE / 2.0, track, None);
-                    round_rect(window, rect(gx, y0 + kc, GROOVE, len - HANDLE / 2.0 + 2.0 - kc), GROOVE / 2.0, fill, None);
+                    let gx = x0 + (mid - groove / 2.0).round();
+                    round_rect(window, rect(gx, y0 + handle / 2.0 - 2.0 * k, groove, len - handle + 4.0 * k), groove / 2.0, track, None);
+                    round_rect(window, rect(gx, y0 + kc, groove, len - handle / 2.0 + 2.0 * k - kc), groove / 2.0, fill, None);
                 } else {
-                    let gy = y0 + (mid - GROOVE / 2.0).round();
-                    round_rect(window, rect(x0 + HANDLE / 2.0 - 2.0, gy, len - HANDLE + 4.0, GROOVE), GROOVE / 2.0, track, None);
-                    round_rect(window, rect(x0 + HANDLE / 2.0 - 2.0, gy, kc - HANDLE / 2.0 + 2.0, GROOVE), GROOVE / 2.0, fill, None);
+                    let gy = y0 + (mid - groove / 2.0).round();
+                    round_rect(window, rect(x0 + handle / 2.0 - 2.0 * k, gy, len - handle + 4.0 * k, groove), groove / 2.0, track, None);
+                    round_rect(window, rect(x0 + handle / 2.0 - 2.0 * k, gy, kc - handle / 2.0 + 2.0 * k, groove), groove / 2.0, fill, None);
                 }
                 if ticks != Ticks::None && max > min {
                     let color = hsla(rules::ticks(&style, s));
@@ -268,22 +270,22 @@ impl RenderOnce for Slider {
                         let c = along(((v - min) / span) as f32).floor() + 0.5;
                         for (on, at) in [
                             (before > 0.0, 0.0),
-                            (after > 0.0, across_len - TICK),
+                            (after > 0.0, across_len - tick),
                         ] {
                             if !on {
                                 continue;
                             }
                             if vertical {
-                                glyph::paint_line(window, (x0 + at, y0 + c), (x0 + at + TICK, y0 + c), 1.0, color);
+                                glyph::paint_line(window, (x0 + at, y0 + c), (x0 + at + tick, y0 + c), 1.0, color);
                             } else {
-                                glyph::paint_line(window, (x0 + c, y0 + at), (x0 + c, y0 + at + TICK), 1.0, color);
+                                glyph::paint_line(window, (x0 + c, y0 + at), (x0 + c, y0 + at + tick), 1.0, color);
                             }
                         }
                         v += interval;
                     }
                 }
                 let center = if vertical { (x0 + mid, y0 + kc) } else { (x0 + kc, y0 + mid) };
-                let d = HANDLE - 2.0;
+                let d = handle - 2.0 * k;
                 paint_knob(window, &style, knob_state, center, d);
 
                 // Pointer: knob hover, click-to-jump and drag.
@@ -352,7 +354,7 @@ impl RenderOnce for Slider {
         .size_full();
 
         let el = div().id(self.id.clone()).flex_none().child(paint);
-        let el = if vertical { el.w(px(thick)).h_full().min_h(px(60.)) } else { el.h(px(thick)).w_full().min_w(px(60.)) };
+        let el = if vertical { el.w(px(thick)).h_full().min_h(px(60. * k)) } else { el.h(px(thick)).w_full().min_w(px(60. * k)) };
         let el = ix.bind(el, s.disabled);
         match self.on_change.filter(|_| !s.disabled) {
             Some(f) => {
@@ -678,7 +680,7 @@ impl ProgressBar {
         self
     }
 
-    /// Bar thickness, px.
+    /// Bar thickness at font scale 1, px.
     pub fn thickness(mut self, t: f32) -> Self {
         self.thickness = t;
         self
@@ -705,6 +707,7 @@ impl RenderOnce for ProgressBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = cx.lace().clone();
         let s = State::NORMAL.with_disabled(self.disabled);
+        let thickness = self.thickness * style.font_scale;
         let me = self;
         let paint = canvas(
             |_, _, _| (),
@@ -744,9 +747,9 @@ impl RenderOnce for ProgressBar {
         .size_full();
         let el = div().flex_none().child(paint);
         if me.vertical {
-            el.w(px(me.thickness)).h_full()
+            el.w(px(thickness)).h_full()
         } else {
-            el.h(px(me.thickness)).w_full()
+            el.h(px(thickness)).w_full()
         }
     }
 }

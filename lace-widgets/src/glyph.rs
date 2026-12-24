@@ -148,7 +148,13 @@ pub fn on_circle(c: (f32, f32), radius: f32, degrees: f32) -> (f32, f32) {
 /// A stroked chevron centred in `b`. `size` 0 picks Lace's default
 /// (`min(w, h, 14) * 0.55`, at least 4 px).
 pub fn paint_chevron(window: &mut Window, b: Bounds<Pixels>, dir: Dir, color: Hsla, size: f32) {
-    let s = if size > 0.0 { size } else { side(b).min(14.0) * 0.55 }.max(4.0);
+    paint_chevron_at(window, b, dir, color, size, 1.0);
+}
+
+/// [`paint_chevron`] at font scale `k`: `size` is its size at scale 1, and
+/// its limits and its pen follow the scale too.
+pub fn paint_chevron_at(window: &mut Window, b: Bounds<Pixels>, dir: Dir, color: Hsla, size: f32, k: f32) {
+    let s = chevron_side(side(b), size, k);
     let (cx, cy) = center(b);
     let (h, q) = (s / 2.0, s / 4.0);
     let pts = match dir {
@@ -157,7 +163,12 @@ pub fn paint_chevron(window: &mut Window, b: Bounds<Pixels>, dir: Dir, color: Hs
         Dir::Right => [(cx - q, cy - h), (cx + q, cy), (cx - q, cy + h)],
         Dir::Left => [(cx + q, cy - h), (cx - q, cy), (cx + q, cy + h)],
     };
-    paint_polyline(window, &pts, GLYPH_PEN, color);
+    paint_polyline(window, &pts, GLYPH_PEN * k, color);
+}
+
+/// How wide a chevron is in a box `side` px across, at font scale `k`.
+fn chevron_side(side: f32, size: f32, k: f32) -> f32 {
+    if size > 0.0 { size * k } else { side.min(14.0 * k) * 0.55 }.max(4.0 * k)
 }
 
 /// A filled triangle centred in `b` (scrollbar step arrows).
@@ -176,6 +187,11 @@ pub fn paint_triangle(window: &mut Window, b: Bounds<Pixels>, dir: Dir, color: H
 
 /// A stroked tick inside `b`.
 pub fn paint_check(window: &mut Window, b: Bounds<Pixels>, color: Hsla) {
+    paint_check_at(window, b, color, 1.0);
+}
+
+/// [`paint_check`] with its pen at font scale `k`.
+pub fn paint_check_at(window: &mut Window, b: Bounds<Pixels>, color: Hsla, k: f32) {
     let (x, y) = (f32::from(b.origin.x), f32::from(b.origin.y));
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let pts = [
@@ -183,17 +199,22 @@ pub fn paint_check(window: &mut Window, b: Bounds<Pixels>, color: Hsla) {
         (x + w * 0.43, y + h * 0.70),
         (x + w * 0.77, y + h * 0.32),
     ];
-    paint_polyline(window, &pts, GLYPH_PEN.max(w * 0.12), color);
+    paint_polyline(window, &pts, (GLYPH_PEN * k).max(w * 0.12), color);
 }
 
 /// The partially-checked bar.
 pub fn paint_dash(window: &mut Window, b: Bounds<Pixels>, color: Hsla) {
+    paint_dash_at(window, b, color, 1.0);
+}
+
+/// [`paint_dash`] with its pen at font scale `k`.
+pub fn paint_dash_at(window: &mut Window, b: Bounds<Pixels>, color: Hsla, k: f32) {
     let (x, w) = (f32::from(b.origin.x), f32::from(b.size.width));
     let (_, cy) = center(b);
     paint_polyline(
         window,
         &[(x + w * 0.28, cy), (x + w - w * 0.28, cy)],
-        GLYPH_PEN.max(w * 0.12),
+        (GLYPH_PEN * k).max(w * 0.12),
         color,
     );
 }
@@ -209,11 +230,16 @@ pub fn paint_cross(window: &mut Window, b: Bounds<Pixels>, color: Hsla, size: f3
 
 /// A `+` or `-` glyph (spin boxes with plus/minus symbols).
 pub fn paint_plus_minus(window: &mut Window, b: Bounds<Pixels>, plus: bool, color: Hsla) {
+    paint_plus_minus_at(window, b, plus, color, 1.0);
+}
+
+/// [`paint_plus_minus`] with its pen at font scale `k`.
+pub fn paint_plus_minus_at(window: &mut Window, b: Bounds<Pixels>, plus: bool, color: Hsla, k: f32) {
     let s = side(b) * 0.5;
     let (cx, cy) = center(b);
-    paint_polyline(window, &[(cx - s / 2.0, cy), (cx + s / 2.0, cy)], GLYPH_PEN, color);
+    paint_polyline(window, &[(cx - s / 2.0, cy), (cx + s / 2.0, cy)], GLYPH_PEN * k, color);
     if plus {
-        paint_polyline(window, &[(cx, cy - s / 2.0), (cx, cy + s / 2.0)], GLYPH_PEN, color);
+        paint_polyline(window, &[(cx, cy - s / 2.0), (cx, cy + s / 2.0)], GLYPH_PEN * k, color);
     }
 }
 
@@ -255,4 +281,18 @@ pub fn dash(color: Hsla) -> impl IntoElement {
 /// A cross element filling its parent.
 pub fn cross(color: Hsla, size: f32) -> impl IntoElement {
     painter(move |b, window, _| paint_cross(window, b, color, size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chevron_side;
+
+    #[test]
+    fn a_chevron_grows_and_shrinks_with_the_font_scale() {
+        for k in [0.25, 0.5, 1.0, 2.0, 4.0] {
+            assert_eq!(chevron_side(20.0 * k, 7.0, k), 7.0 * k);
+            assert_eq!(chevron_side(16.0 * k, 0.0, k), chevron_side(16.0, 0.0, 1.0) * k);
+            assert_eq!(chevron_side(2.0 * k, 0.0, k), 4.0 * k, "never under its least size");
+        }
+    }
 }
