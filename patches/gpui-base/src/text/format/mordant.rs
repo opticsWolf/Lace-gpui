@@ -2815,6 +2815,9 @@ fn marks_are_empty(mark: &TextMark) -> bool {
 mod tests {
     include!("mordant_tests.rs");
 
-    #[path = "../../mordant_corpus_tests.rs"]
-    mod mordant_corpus_tests;
+    // Not `#[path]`: inside this module it would go through a folder that
+    // does not exist, which only Windows forgives.
+    mod mordant_corpus_tests {
+        include!("mordant_corpus_tests.rs");
+    }
 }

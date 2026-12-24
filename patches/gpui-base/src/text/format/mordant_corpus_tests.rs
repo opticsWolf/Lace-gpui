@@ -1,38 +1,38 @@
-//! CommonMark 0.31.2 and GFM 0.29 corpus coverage for the Mordant adapter.
-//!
-//! Fixture provenance:
-//! - `fixtures/commonmark_0_31_2.json`: normalized from
-//!   `https://spec.commonmark.org/0.31.2/spec.json` (652 examples), keeping
-//!   `example`, `section`, and `markdown`. Fetched 2026-12-20.
-//! - `fixtures/gfm_0_29_extensions.json`: the GFM extension sections (Tables,
-//!   Task list items, Strikethrough, Autolinks extension, Disallowed Raw HTML)
-//!   extracted from `https://raw.githubusercontent.com/github/cmark-gfm/master/test/spec.txt`
-//!   (version 0.29, 24 examples). Fetched 2026-12-20.
-//!
-//! Intentional adapter differences from the HTML-oriented spec outputs:
-//! - Raw HTML is literal text under the default `raw_html: false` policy, so
-//!   examples in the `HTML blocks`, `Raw HTML`, and `Disallowed Raw HTML`
-//!   sections validate as text/inline source instead of executing or exposing
-//!   HTML. They still must convert without panic, fallback, or span errors.
-//! - GFM bare-URL autolinking is disabled by default (`linkify: false`), so
-//!   `Autolinks (extension)` examples without explicit Markdown link syntax
-//!   remain literal text. Explicit `<scheme:...>` autolinks are core
-//!   CommonMark and still link.
-//! - GFM tables, task lists, and strikethrough are enabled by default and must
-//!   convert with valid spans. The adapter intentionally does not compile the
-//!   deferred emoji, definition-list, fenced-div, or link-attributes
-//!   extensions.
-//! - Frontmatter is enabled by default for a closed `---` YAML block at
-//!   absolute offset zero; the CommonMark/GFM corpus has no such example, so
-//!   any frontmatter block here would be a regression rather than an
-//!   intentional difference.
-//!
-//! Known adapter span-invariant gaps found by this corpus (not intentional
-//! Markdown/HTML differences, and not hidden): the examples below still convert
-//! without panics or plain-text fallback, but fail the strict source-span
-//! validator in `mordant_tests.rs`. They are listed explicitly so any new
-//! failure fails the test, and so fixing one forces this list to be updated.
-//! See `KNOWN_COMMONMARK_SPAN_GAPS` for the per-example cause.
+// CommonMark 0.31.2 and GFM 0.29 corpus coverage for the Mordant adapter.
+//
+// Fixture provenance:
+// - `fixtures/commonmark_0_31_2.json`: normalized from
+//   `https://spec.commonmark.org/0.31.2/spec.json` (652 examples), keeping
+//   `example`, `section`, and `markdown`. Fetched 2026-12-20.
+// - `fixtures/gfm_0_29_extensions.json`: the GFM extension sections (Tables,
+//   Task list items, Strikethrough, Autolinks extension, Disallowed Raw HTML)
+//   extracted from `https://raw.githubusercontent.com/github/cmark-gfm/master/test/spec.txt`
+//   (version 0.29, 24 examples). Fetched 2026-12-20.
+//
+// Intentional adapter differences from the HTML-oriented spec outputs:
+// - Raw HTML is literal text under the default `raw_html: false` policy, so
+//   examples in the `HTML blocks`, `Raw HTML`, and `Disallowed Raw HTML`
+//   sections validate as text/inline source instead of executing or exposing
+//   HTML. They still must convert without panic, fallback, or span errors.
+// - GFM bare-URL autolinking is disabled by default (`linkify: false`), so
+//   `Autolinks (extension)` examples without explicit Markdown link syntax
+//   remain literal text. Explicit `<scheme:...>` autolinks are core
+//   CommonMark and still link.
+// - GFM tables, task lists, and strikethrough are enabled by default and must
+//   convert with valid spans. The adapter intentionally does not compile the
+//   deferred emoji, definition-list, fenced-div, or link-attributes
+//   extensions.
+// - Frontmatter is enabled by default for a closed `---` YAML block at
+//   absolute offset zero; the CommonMark/GFM corpus has no such example, so
+//   any frontmatter block here would be a regression rather than an
+//   intentional difference.
+//
+// Known adapter span-invariant gaps found by this corpus (not intentional
+// Markdown/HTML differences, and not hidden): the examples below still convert
+// without panics or plain-text fallback, but fail the strict source-span
+// validator in `mordant_tests.rs`. They are listed explicitly so any new
+// failure fails the test, and so fixing one forces this list to be updated.
+// See `KNOWN_COMMONMARK_SPAN_GAPS` for the per-example cause.
 
 use super::*;
 

@@ -1,4 +1,5 @@
 /target
+/patches/*/target
 # uv-managed venv for coderadar-rs
 /.venv/
 # coderadar code-intelligence store
