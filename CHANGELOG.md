@@ -6,6 +6,18 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-24
+
+### Added
+
+- Menu items can have a tooltip: `MenuAction::tooltip` (and `MenuItem::tooltip`).
+  It looks and waits like Lace's other tooltips, but sits beside the menu,
+  level with the item, so it never covers it; below the item for a submenu's,
+  or where the window has no room beside. Greyed-out items show theirs. It
+  follows the pointer only: the keyboard's current item shows none.
+  `MenuAction` gained a public field, so a struct literal of it needs
+  `..Default::default()`.
+
 ## [0.5.2] - 2026-12-24
 
 ### Fixed
@@ -644,6 +656,7 @@ the 0.0.x series.
   - a kit page;
   - the workbench.
 
+[0.5.3]: https://github.com/opticsWolf/Lace-gpui/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/opticsWolf/Lace-gpui/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/opticsWolf/Lace-gpui/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/opticsWolf/Lace-gpui/compare/v0.4.2...v0.5.0

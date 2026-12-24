@@ -19,6 +19,7 @@ pub mod scroll_area;
 pub mod status;
 pub mod toggle;
 mod interaction;
+mod menu_tip;
 
 pub use button::{apply_face, face_div, measure_text, ButtonRow, FoldOrder, Icon, PushButton, ToolButton};
 pub use chrome::{frame_line, size_grip, splitter_grip, toolbar_handle, toolbar_separator, Scrollbar, Splitter};

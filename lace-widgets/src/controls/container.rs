@@ -1,14 +1,17 @@
 //! Tabs, group boxes, headers, item rows, menus, tooltips and tool boxes
 //! (`_containers.py`, `_popup.py`).
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::gpui::{
-    div, prelude::FluentBuilder, px, AnyElement, App, BoxShadow, Div, ElementId, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, prelude::FluentBuilder, px, AnyElement, App, AppContext, BoxShadow, Div, ElementId, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window,
 };
 
 use super::interaction::{child_id, Interaction};
+use super::menu_tip::{Anchor, MenuTip};
 use crate::glyph::{self, Dir};
 use crate::style::rules::{self, TAB_UNDERLINE};
 use crate::style::{hsla, ActiveStyle, LaceStyle, State};
@@ -650,6 +653,7 @@ pub struct MenuItem {
     disabled: bool,
     forced: Option<State>,
     selector: Option<SharedString>,
+    tooltip: Option<SharedString>,
     on_click: Option<Handler>,
     on_hover: Option<HoverHandler>,
 }
@@ -668,6 +672,7 @@ impl MenuItem {
             disabled: false,
             forced: None,
             selector: None,
+            tooltip: None,
             on_click: None,
             on_hover: None,
         }
@@ -708,6 +713,13 @@ impl MenuItem {
     /// A debug selector for tests (`VisualTestContext::debug_bounds`).
     pub fn selector(mut self, s: impl Into<SharedString>) -> Self {
         self.selector = Some(s.into());
+        self
+    }
+
+    /// Text shown beside the item's menu while the pointer rests on the
+    /// item, greyed out or not. Empty text is no tooltip.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into()).filter(|t| !t.is_empty());
         self
     }
 
@@ -814,6 +826,24 @@ impl RenderOnce for MenuItem {
                     glyph::paint_chevron(window, b, Dir::Right, text_c, 7.0)
                 }))
             });
+        let el = match self.tooltip {
+            Some(text) => {
+                let anchor = window.use_keyed_state(child_id(&self.id, "tip"), cx, |_, _| {
+                    Rc::new(RefCell::new(Anchor::default()))
+                });
+                let anchor = anchor.read(cx).clone();
+                {
+                    let mut a = anchor.borrow_mut();
+                    a.text = text;
+                    a.submenu = self.submenu;
+                }
+                let seen = anchor.clone();
+                el.relative()
+                    .child(canvas(move |b, _, _| seen.borrow_mut().row = b, |_, _, _, _| {}).absolute().size_full())
+                    .tooltip(move |_, cx| cx.new(|_| MenuTip(anchor.clone())).into())
+            }
+            None => el,
+        };
         let el = ix.bind(el, s.disabled);
         let el = match self.on_hover {
             Some(f) => el.on_hover(move |h, window, cx| f(*h, window, cx)),

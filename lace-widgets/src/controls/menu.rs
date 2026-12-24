@@ -13,6 +13,7 @@
 //! ```ignore
 //! let entries = vec![
 //!     MenuEntry::action(MenuAction::new("Undo").icon_named("undo", cx).shortcut("Ctrl+Z")),
+//!     MenuEntry::action(MenuAction::new("Weld").tooltip("Merge vertices closer than a threshold.")),
 //!     MenuEntry::Separator,
 //!     MenuEntry::submenu(MenuAction::new("Themes"), themes),
 //! ];
@@ -61,6 +62,8 @@ pub struct MenuAction {
     pub disabled: bool,
     /// A debug selector for tests.
     pub selector: Option<SharedString>,
+    /// What it does, shown beside the menu while the pointer rests on it.
+    pub tooltip: Option<SharedString>,
 }
 
 impl MenuAction {
@@ -110,6 +113,16 @@ impl MenuAction {
     /// A debug selector for tests.
     pub fn selector(mut self, s: impl Into<SharedString>) -> Self {
         self.selector = Some(s.into());
+        self
+    }
+
+    /// A tooltip, shown after the usual delay while the pointer rests on the
+    /// item, greyed out or not. It is placed beside the menu (below the item
+    /// for a submenu's, or where the window has no room beside), never over
+    /// the item, and takes no clicks or focus. The keyboard's current item
+    /// does not show it, and a key press hides it. Empty text is no tooltip.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into()).filter(|t| !t.is_empty());
         self
     }
 }
@@ -637,6 +650,9 @@ fn row(id: impl Into<ElementId>, a: &MenuAction, submenu: bool) -> MenuItem {
     if let Some(s) = &a.selector {
         item = item.selector(s.clone());
     }
+    if let Some(t) = &a.tooltip {
+        item = item.tooltip(t.clone());
+    }
     if submenu {
         item = item.submenu();
     }
@@ -886,5 +902,182 @@ mod tests {
         assert_eq!(fan_origin((10.0, 50.0), 200.0, (700.0, 100.0), (800.0, 600.0)), (96.0, 46.0));
         // Near the bottom: moved up.
         assert_eq!(fan_origin((100.0, 560.0), 200.0, (150.0, 100.0), (800.0, 600.0)), (299.0, 496.0));
+    }
+}
+
+/// Tooltips, in a window: GPUI shows them, the menu places them.
+#[cfg(test)]
+mod tooltip_tests {
+    use std::time::Duration;
+
+    use gpui_kit::gpui::{point, Context, Modifiers, Pixels, Point, Render};
+    use gpui_kit::{TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    const LONG: &str = "A much longer description, the kind a node type gives, which has to wrap \
+                        onto several lines rather than run across the whole window.";
+
+    /// A menu a host drives: hover settles at once, a click is logged.
+    struct Host {
+        nav: MenuNav,
+        open: bool,
+        ran: Vec<Vec<usize>>,
+    }
+
+    fn entries() -> Vec<MenuEntry> {
+        let item = |label: &'static str| MenuAction::new(label).selector(label);
+        vec![
+            MenuEntry::action(item("told").tooltip("Says what it does")),
+            MenuEntry::action(item("plain")),
+            MenuEntry::action(item("off").tooltip("Greyed, still told").disabled(true)),
+            MenuEntry::action(item("long").tooltip(LONG)),
+            MenuEntry::submenu(
+                item("more").tooltip("Opens more"),
+                vec![MenuEntry::action(item("inner").tooltip("Told in a submenu"))],
+            ),
+            MenuEntry::action(item("empty").tooltip("")),
+        ]
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (hover, run) = (cx.entity(), cx.entity());
+            div().size_full().p(px(10.)).flex().items_start().when(self.open, |d| {
+                d.child(
+                    Menu::new("menu", entries(), self.nav.clone())
+                        .on_hover(move |path, _, cx| {
+                            hover.update(cx, |h, cx| {
+                                h.nav.hover(path);
+                                h.nav.settle(&entries(), path);
+                                cx.notify();
+                            })
+                        })
+                        .on_activate(move |path, _, cx| run.update(cx, |h, _| h.ran.push(path.to_vec()))),
+                )
+            })
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (gpui_kit::gpui::Entity<Host>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            assert!(crate::style::install_preset("dracula", cx));
+        });
+        let (host, cx) = cx.add_window_view(|_, _| Host { nav: MenuNav::new(), open: true, ran: Vec::new() });
+        draw(cx);
+        (host, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
+        cx.debug_bounds(Box::leak(selector.to_string().into_boxed_str()))
+    }
+
+    fn tip(cx: &mut VisualTestContext, text: &str) -> Option<Bounds<Pixels>> {
+        bounds(cx, &format!("menu-tip:{text}"))
+    }
+
+    /// Move onto `at` and stay long enough for a tooltip.
+    fn rest(cx: &mut VisualTestContext, at: Point<Pixels>) {
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(700));
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn rest_on(cx: &mut VisualTestContext, row: &str) -> Bounds<Pixels> {
+        let at = bounds(cx, row).unwrap_or_else(|| panic!("row {row}"));
+        rest(cx, at.center());
+        at
+    }
+
+    fn inside(cx: &mut VisualTestContext, b: Bounds<Pixels>) -> bool {
+        let size = cx.update(|window, _| window.viewport_size());
+        b.left() >= px(0.) && b.top() >= px(0.) && b.right() <= size.width && b.bottom() <= size.height
+    }
+
+    #[gpui_kit::test]
+    fn a_tooltip_waits_sits_beside_its_item_and_leaves_with_it(cx: &mut TestAppContext) {
+        let (host, cx) = open(cx);
+        let row = bounds(cx, "told").unwrap();
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        draw(cx);
+        assert!(tip(cx, "Says what it does").is_none(), "not at once");
+
+        rest(cx, row.center());
+        let shown = tip(cx, "Says what it does").expect("after the delay");
+        assert!(shown.left() >= row.right(), "beside the menu: {shown:?} {row:?}");
+        assert_eq!(shown.top(), row.top().round(), "level with its item");
+        assert!(inside(cx, shown));
+
+        // The item still takes its click, and keeps the current item.
+        cx.simulate_click(row.center(), Modifiers::default());
+        draw(cx);
+        host.read_with(cx, |h, _| {
+            assert_eq!(h.ran, vec![vec![0]]);
+            assert_eq!(h.nav.current(0), Some(0));
+        });
+
+        rest_on(cx, "plain");
+        assert!(tip(cx, "Says what it does").is_none(), "gone with its item");
+        rest_on(cx, "empty");
+        assert!(tip(cx, "").is_none(), "empty text is none");
+    }
+
+    #[gpui_kit::test]
+    fn greyed_long_submenu_and_inner_items_show_theirs(cx: &mut TestAppContext) {
+        let (_host, cx) = open(cx);
+        rest_on(cx, "off");
+        assert!(tip(cx, "Greyed, still told").is_some());
+
+        let row = rest_on(cx, "long");
+        let shown = tip(cx, LONG).expect("the long one");
+        assert!(shown.size.width <= px(320.), "{shown:?}");
+        assert!(shown.size.height > row.size.height, "wrapped: {shown:?}");
+        assert!(inside(cx, shown) && shown.left() >= row.right());
+
+        let row = rest_on(cx, "more");
+        let shown = tip(cx, "Opens more").expect("a submenu's item");
+        let inner = bounds(cx, "inner").expect("its submenu is open");
+        assert!(shown.top() >= row.bottom(), "below its item: {shown:?} {row:?}");
+        assert!(shown.right() <= inner.left() || shown.top() >= inner.bottom(), "clear of the submenu");
+
+        let row = rest_on(cx, "inner");
+        let shown = tip(cx, "Told in a submenu").expect("inside a submenu");
+        assert!(shown.left() >= row.right() && inside(cx, shown));
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_shows_none_and_closing_the_menu_takes_it_away(cx: &mut TestAppContext) {
+        let (host, cx) = open(cx);
+        host.update(cx, |h, cx| {
+            h.nav = MenuNav::first(&entries());
+            cx.notify();
+        });
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(700));
+        draw(cx);
+        assert!(tip(cx, "Says what it does").is_none(), "current, but not pointed at");
+
+        rest_on(cx, "told");
+        assert!(tip(cx, "Says what it does").is_some());
+        cx.simulate_keystrokes("down");
+        draw(cx);
+        assert!(tip(cx, "Says what it does").is_none(), "a key press hides it");
+
+        cx.simulate_mouse_move(point(px(500.), px(500.)), None, Modifiers::default());
+        rest_on(cx, "told");
+        host.update(cx, |h, cx| {
+            h.open = false;
+            cx.notify();
+        });
+        draw(cx);
+        assert!(tip(cx, "Says what it does").is_none(), "gone with the menu");
     }
 }
