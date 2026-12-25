@@ -622,6 +622,9 @@ pub fn popup_panel(style: &LaceStyle) -> Div {
 
 /// Width of a menu item's leading column (icon, check mark or dot), px.
 pub const MENU_LEAD: f32 = 22.0;
+/// Width of the column before it that holds the check mark in a menu whose
+/// checkable items have icons, px.
+pub const MENU_MARK: f32 = 18.0;
 /// Side of a menu item's icon, px.
 pub const MENU_ICON: f32 = 16.0;
 /// A menu item's horizontal inset in its panel, px (each side).
@@ -640,7 +643,9 @@ type HoverHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 ///
 /// The leading column holds the item's icon, or, without one, its check
 /// mark (or an exclusive item's dot) while checked: a checkable `QAction`
-/// draws its mark in the icon column, and an icon takes its place.
+/// draws its mark in the icon column, and an icon takes its place. With
+/// [`mark_column`](Self::mark_column) the mark has a column of its own
+/// before the icon, so an item shows both.
 #[derive(IntoElement)]
 pub struct MenuItem {
     id: ElementId,
@@ -649,6 +654,7 @@ pub struct MenuItem {
     shortcut: Option<SharedString>,
     checked: Option<bool>,
     radio: bool,
+    mark_column: bool,
     submenu: bool,
     disabled: bool,
     forced: Option<State>,
@@ -668,6 +674,7 @@ impl MenuItem {
             shortcut: None,
             checked: None,
             radio: false,
+            mark_column: false,
             submenu: false,
             disabled: false,
             forced: None,
@@ -710,6 +717,14 @@ impl MenuItem {
         self
     }
 
+    /// Give the check mark (or dot) a column of its own before the icon.
+    /// Every item of one menu has it or none does, so their labels line up;
+    /// [`Menu`](super::menu::Menu) sees to that.
+    pub fn mark_column(mut self, on: bool) -> Self {
+        self.mark_column = on;
+        self
+    }
+
     /// A debug selector for tests (`VisualTestContext::debug_bounds`).
     pub fn selector(mut self, s: impl Into<SharedString>) -> Self {
         self.selector = Some(s.into());
@@ -742,7 +757,8 @@ impl MenuItem {
             .filter(|s| !s.is_empty())
             .map_or(0.0, |s| MENU_SHORTCUT_GAP + super::button::measure_text(s, window, style));
         let arrow = if self.submenu { MENU_ARROW } else { 0.0 };
-        2.0 * MENU_INSET + MENU_LEAD + label + shortcut + arrow + MENU_TAIL
+        let mark = if self.mark_column { MENU_MARK } else { 0.0 };
+        2.0 * MENU_INSET + mark + MENU_LEAD + label + shortcut + arrow + MENU_TAIL
     }
 
     /// Show a submenu chevron.
@@ -783,13 +799,21 @@ impl RenderOnce for MenuItem {
         let check = hsla(if fill.is_some() { text } else { rules::menu_check(&style, s) });
         let text_c = hsla(text);
         let lead = div().w(px(MENU_LEAD)).h_full().flex_none().flex().items_center().justify_center();
-        let lead = match (self.icon, s.checked, self.radio) {
-            (Some(icon), _, _) => lead.child(icon(text_c)),
-            (None, true, false) => {
-                lead.child(glyph::painter(move |b, window, _| glyph::paint_check(window, glyph::centered(b, 10.0), check)))
+        let radio = self.radio;
+        let marked = |column: Div| match (s.checked, radio) {
+            (true, false) => {
+                column.child(glyph::painter(move |b, window, _| glyph::paint_check(window, glyph::centered(b, 10.0), check)))
             }
-            (None, true, true) => lead.child(div().size(px(6.)).rounded_full().bg(check)),
-            (None, false, _) => lead,
+            (true, true) => column.child(div().size(px(6.)).rounded_full().bg(check)),
+            (false, _) => column,
+        };
+        let mark = self.mark_column.then(|| {
+            marked(div().w(px(MENU_MARK)).h_full().flex_none().flex().items_center().justify_end())
+        });
+        let lead = match self.icon {
+            Some(icon) => lead.child(icon(text_c)),
+            None if mark.is_some() => lead,
+            None => marked(lead),
         };
         let el = div()
             .id(self.id.clone())
@@ -803,6 +827,7 @@ impl RenderOnce for MenuItem {
             .text_color(text_c)
             .when_some(fill, |d, f| d.bg(hsla(f)))
             .when_some(self.selector, |d, sel| d.debug_selector(move || sel.to_string()))
+            .children(mark)
             .child(lead)
             // A label or hint too long for a fixed-width menu elides
             // rather than spilling past the panel; the hint gives way

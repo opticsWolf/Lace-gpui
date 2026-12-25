@@ -6,6 +6,23 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A checkable menu item can have an icon and still show its mark. In a menu
+  where one does, the check marks and dots get a column of their own before the
+  icons (`MenuItem::mark_column`); until now the icon took the mark's place.
+  Other menus look as before.
+- `LineEdit::icon`: an icon before the text, such as a search field's lens.
+- `MenuNav::settle_delay`, `SUBMENU_OPEN_DELAY` (225 ms) and
+  `SUBMENU_CLOSE_DELAY` (400 ms): how long the pointer rests before a submenu
+  opens, and before another item closes it.
+
+### Fixed
+
+- A submenu no longer closes under the pointer that crossed another item on its
+  way into it: `MenuNav::hover` makes the items the submenu was opened from
+  current again. It now returns whether anything changed.
+
 ## [0.5.4] - 2026-12-25
 
 ### Fixed

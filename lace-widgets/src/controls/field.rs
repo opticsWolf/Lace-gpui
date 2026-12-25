@@ -60,6 +60,7 @@ pub fn field_div(style: &LaceStyle, s: State) -> gpui_kit::gpui::Div {
 pub struct LineEdit {
     id: ElementId,
     state: Entity<InputState>,
+    icon: Option<super::button::Icon>,
     disabled: bool,
     read_only: bool,
     forced: Option<State>,
@@ -69,7 +70,22 @@ pub struct LineEdit {
 impl LineEdit {
     /// A line edit over `state` (create it with `InputState::new`).
     pub fn new(id: impl Into<ElementId>, state: &Entity<InputState>) -> Self {
-        Self { id: id.into(), state: state.clone(), disabled: false, read_only: false, forced: None, fill: None }
+        Self {
+            id: id.into(),
+            state: state.clone(),
+            icon: None,
+            disabled: false,
+            read_only: false,
+            forced: None,
+            fill: None,
+        }
+    }
+
+    /// An icon before the text (`QLineEdit::addAction`, leading), built for
+    /// the field's muted text colour.
+    pub fn icon(mut self, icon: super::button::Icon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     /// Fill the parent, height included, with no margin (an item view's
@@ -124,9 +140,13 @@ impl LineEdit {
         let mut s = ix.state(window, cx).with_disabled(self.disabled);
         s.focused = s.focused || ix.is_focused(window);
         let style = cx.lace().clone();
+        let muted = hsla(paint::muted(&style, s));
         let el = field_div(&style, s)
             .id(self.id.clone())
             .px(px(4. * style.font_scale))
+            .when_some(self.icon, |d, icon| {
+                d.child(div().flex_none().pl(px(2. * style.font_scale)).child(icon(muted)))
+            })
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&self.state).xsmall().px(px(4. * style.font_scale))

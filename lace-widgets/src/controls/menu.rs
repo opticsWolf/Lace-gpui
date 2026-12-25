@@ -7,8 +7,8 @@
 //! `MenuNav` does the bookkeeping (Up and Down past separators and greyed
 //! items, Right and Enter into a submenu, Left out of one), so the app only
 //! decides *when*: Qt opens a submenu a moment after the pointer rests on
-//! its item ([`MenuNav::hover`] then, later, [`MenuNav::settle`]), at once
-//! on a click ([`MenuNav::open`]).
+//! its item ([`MenuNav::hover`] then, [`MenuNav::settle_delay`] later,
+//! [`MenuNav::settle`]), at once on a click ([`MenuNav::open`]).
 //!
 //! ```ignore
 //! let entries = vec![
@@ -23,6 +23,7 @@
 //! ```
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::gpui::{
     deferred, div, point, prelude::FluentBuilder, px, AnyElement, App, Bounds, Display, Edges, Element, ElementId,
@@ -34,6 +35,14 @@ use super::button::Icon;
 use super::container::{menu_section, menu_section_width, menu_separator, popup_panel, MenuItem};
 use super::interaction::child_id;
 use crate::style::{hsla, ActiveStyle, LaceStyle, State};
+
+/// How long the pointer rests on an item before its submenu opens (Qt's
+/// Fusion style).
+pub const SUBMENU_OPEN_DELAY: Duration = Duration::from_millis(225);
+/// How long it rests on another item before the submenu open beside it
+/// closes (Windows' menu delay): the way to a submenu's lower items leads
+/// over its parent's next ones.
+pub const SUBMENU_CLOSE_DELAY: Duration = Duration::from_millis(400);
 
 /// Whether a menu item can be checked, and how.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,7 +61,8 @@ pub enum Check {
 pub struct MenuAction {
     /// The text.
     pub label: SharedString,
-    /// The icon in the leading column.
+    /// The icon in the leading column. In a menu where a checkable item has
+    /// one, the check marks get a column of their own before the icons.
     pub icon: Option<Icon>,
     /// Right-aligned text: a shortcut, or any short hint.
     pub shortcut: Option<SharedString>,
@@ -302,12 +312,30 @@ impl MenuNav {
     }
 
     /// The pointer is on the item at `path`: it becomes current at its
-    /// level. Submenus stay as they are until [`settle`](Self::settle).
-    pub fn hover(&mut self, path: &[usize]) {
-        let Some((&i, outer)) = path.split_last() else { return };
+    /// level, and the items its submenu was opened from at theirs (the
+    /// pointer may have crossed others on its way). Submenus stay as they
+    /// are until [`settle`](Self::settle). False if nothing changed.
+    pub fn hover(&mut self, path: &[usize]) -> bool {
+        let Some((_, outer)) = path.split_last() else { return false };
         // Only an item of an open panel can be under the pointer.
-        if outer.len() < self.depth() && self.open.starts_with(outer) {
-            self.set_current(outer.len(), Some(i));
+        if outer.len() >= self.depth() || !self.open.starts_with(outer) {
+            return false;
+        }
+        let before = self.current.clone();
+        for (level, &i) in path.iter().enumerate() {
+            self.set_current(level, Some(i));
+        }
+        self.current != before
+    }
+
+    /// How long the pointer rests on the item at `path` before
+    /// [`settle`](Self::settle): longer when that closes another item's
+    /// submenu than when it only opens its own.
+    pub fn settle_delay(&self, path: &[usize]) -> Duration {
+        let level = path.len().saturating_sub(1);
+        match self.open.get(level) {
+            Some(open) if path.last() != Some(open) => SUBMENU_CLOSE_DELAY,
+            _ => SUBMENU_OPEN_DELAY,
         }
     }
 
@@ -500,11 +528,12 @@ impl Menu {
 
     /// Width of a panel of `entries`, px.
     fn panel_width(&self, entries: &[MenuEntry], window: &mut Window, style: &LaceStyle) -> f32 {
+        let marks = mark_column(entries);
         let widest = entries
             .iter()
             .map(|e| match e {
-                MenuEntry::Action(a) => row("menu-row", a, false).needed_width(window, style),
-                MenuEntry::Submenu(a, _) => row("menu-row", a, true).needed_width(window, style),
+                MenuEntry::Action(a) => row("menu-row", a, false, marks).needed_width(window, style),
+                MenuEntry::Submenu(a, _) => row("menu-row", a, true, marks).needed_width(window, style),
                 MenuEntry::Section(t) => menu_section_width(t, window, style),
                 MenuEntry::Widget(w) => w.width,
                 MenuEntry::Separator => 0.0,
@@ -559,6 +588,7 @@ impl Menu {
             list = list.child(div().px(px(8.)).py(px(3.)).text_color(muted).child(t));
         }
         let open_here = self.nav.opened().get(level).copied().filter(|_| self.nav.opened().starts_with(prefix));
+        let marks = mark_column(entries);
         for (i, entry) in entries.iter().enumerate() {
             let mut path = prefix.to_vec();
             path.push(i);
@@ -586,7 +616,7 @@ impl Menu {
                     let is_sub = matches!(entry, MenuEntry::Submenu(..));
                     let on = self.nav.current(level) == Some(i) || open_here == Some(i);
                     let id = path_id(&self.id, &path);
-                    let mut item = row(id, a, is_sub)
+                    let mut item = row(id, a, is_sub, marks)
                         .state(if on { State::hover() } else { State::NORMAL })
                         .disabled(a.disabled);
                     let (hover, click) = (self.on_hover.clone(), self.on_activate.clone());
@@ -637,8 +667,14 @@ impl Menu {
 /// A header's inset from the panel's sides, px.
 const MENU_HEADER_INSET: f32 = 4.0;
 
-fn row(id: impl Into<ElementId>, a: &MenuAction, submenu: bool) -> MenuItem {
-    let mut item = MenuItem::new(id, a.label.clone()).icon_rc(a.icon.clone());
+/// Whether the menu of `entries` needs a column for its check marks: one of
+/// its checkable items has an icon, which takes the mark's usual place.
+fn mark_column(entries: &[MenuEntry]) -> bool {
+    entries.iter().filter_map(MenuEntry::item).any(|a| a.icon.is_some() && a.check != Check::None)
+}
+
+fn row(id: impl Into<ElementId>, a: &MenuAction, submenu: bool, marks: bool) -> MenuItem {
+    let mut item = MenuItem::new(id, a.label.clone()).icon_rc(a.icon.clone()).mark_column(marks);
     if let Some(s) = &a.shortcut {
         item = item.shortcut(s.clone());
     }
@@ -875,6 +911,33 @@ mod tests {
         assert_eq!(nav.depth(), 1, "Quit closes the submenu");
         nav.hover(&[3, 1]);
         assert_eq!(nav.current(0), Some(4), "a closed panel's item cannot be hovered");
+    }
+
+    #[test]
+    fn crossing_another_item_on_the_way_into_a_submenu_does_not_close_it() {
+        let m = menu();
+        let mut nav = MenuNav::new();
+        assert_eq!(nav.settle_delay(&[3]), SUBMENU_OPEN_DELAY);
+        nav.open(&m, &[3]);
+        // From View over Quit into View's submenu, before Quit settled.
+        assert!(nav.hover(&[4]));
+        assert_eq!(nav.settle_delay(&[4]), SUBMENU_CLOSE_DELAY, "it would close View's");
+        assert!(nav.hover(&[3, 2]));
+        assert_eq!(nav.current(0), Some(3), "View again, where the pointer is");
+        assert!(!nav.settle(&m, &[4]), "Quit's rest is over");
+        assert_eq!(nav.depth(), 2);
+        assert!(!nav.hover(&[3, 2]), "nothing new");
+        assert_eq!(nav.settle_delay(&[3, 3]), SUBMENU_OPEN_DELAY);
+    }
+
+    #[test]
+    fn check_marks_get_a_column_only_where_a_checkable_item_has_an_icon() {
+        let icon = || -> Icon { Rc::new(|_| div().into_any_element()) };
+        let plain = MenuEntry::action(MenuAction::new("Open").icon(icon()));
+        let checked = MenuEntry::action(MenuAction::new("Snap").checked(true));
+        let both = MenuEntry::action(MenuAction::new("Dark").checked(false).icon(icon()));
+        assert!(!mark_column(&[plain.clone(), checked.clone()]));
+        assert!(mark_column(&[plain, checked, both]));
     }
 
     #[test]
