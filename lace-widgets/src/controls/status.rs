@@ -571,6 +571,14 @@ impl ProgressRing {
     }
 }
 
+/// The label's font size and the ring's pen for a ring *size* px wide, in a
+/// style of *font_size* at *scale*. The least of each shrinks with a style
+/// scaled down, so a font below 9 px is no reason to be larger than it.
+fn ring_metrics(size: f32, font_size: f32, scale: f32) -> (f32, f32) {
+    let k = scale.min(1.0);
+    ((size * 0.26).max(9.0 * k).min(font_size), (size / 10.0).max(3.0 * k))
+}
+
 impl RenderOnce for ProgressRing {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = cx.lace().clone();
@@ -578,13 +586,12 @@ impl RenderOnce for ProgressRing {
         let size = self.size;
         let frac = self.value.clamp(0.0, 1.0) as f32;
         let text = hsla(style.pal(s).window_text);
-        let font = (size * 0.26).clamp(9.0, style.font_size);
+        let (font, pen) = ring_metrics(size, style.font_size, style.font_scale);
         let (track, fill) = (hsla(rules::track(&style, s)), hsla(rules::range_fill(&style, s)));
         let paint = canvas(
             |_, _, _| (),
             move |b, (), window, _| {
                 let c = (f32::from(b.center().x), f32::from(b.center().y));
-                let pen = (size / 10.0).max(3.0);
                 let r = size / 2.0 - pen / 2.0;
                 glyph::paint_arc(window, c, r, 0.0, 360.0, pen, track);
                 // From 12 o'clock, clockwise.
@@ -609,7 +616,20 @@ impl RenderOnce for ProgressRing {
 
 #[cfg(test)]
 mod tests {
-    use super::initials;
+    use super::{initials, ring_metrics};
+
+    #[test]
+    fn a_ring_draws_with_a_font_smaller_than_its_least_label() {
+        // As it was at scale 1: 9 px at least, the style's font at most.
+        assert_eq!(ring_metrics(20.0, 13.0, 1.0), (9.0, 3.0));
+        assert_eq!(ring_metrics(80.0, 13.0, 1.0), (13.0, 8.0));
+        // A style scaled down to a quarter, and a theme with a tiny font:
+        // both panicked in `f32::clamp`.
+        assert_eq!(ring_metrics(10.0, 3.25, 0.25), (2.6, 1.0));
+        assert_eq!(ring_metrics(40.0, 8.0, 1.0).0, 8.0);
+        // Scaled up, a ring that stays 40 px keeps a label that fits it.
+        assert_eq!(ring_metrics(40.0, 26.0, 2.0).0, 40.0 * 0.26);
+    }
 
     #[test]
     fn initials_take_first_and_last_word() {

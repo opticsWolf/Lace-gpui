@@ -6,6 +6,15 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-25
+
+### Fixed
+
+- `ProgressRing` no longer panics when the style's font is smaller than 9 px,
+  as under `with_font_scale` on a canvas zoomed far out. The least size of its
+  label and line now shrink with a style scaled down. At scale 1 and above
+  nothing changes.
+
 ## [0.5.3] - 2026-12-24
 
 ### Added
