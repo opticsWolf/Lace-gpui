@@ -6,6 +6,13 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-26
+
+### Added
+
+- A menu, or a submenu, with more items than it shows has a thin scrollbar at
+  its right edge, which can be dragged. Items keep their width and place.
+
 ## [0.5.6] - 2026-12-25
 
 ### Fixed

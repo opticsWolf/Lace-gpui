@@ -26,12 +26,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::gpui::{
-    deferred, div, point, prelude::FluentBuilder, px, AnyElement, App, Bounds, Display, Edges, Element, ElementId,
+    canvas, deferred, div, point, prelude::FluentBuilder, px, AnyElement, App, Bounds, Display, Edges, Element, ElementId,
     GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement,
     Pixels, Position, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Style, Styled, Window,
 };
 
 use super::button::Icon;
+use super::chrome::Scrollbar;
 use super::container::{menu_section, menu_section_width, menu_separator, popup_panel, MenuItem};
 use super::interaction::child_id;
 use crate::style::{hsla, ActiveStyle, LaceStyle, State};
@@ -659,9 +660,52 @@ impl Menu {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .when_some(title, |d, t| d.child(div().px(px(8.)).pb(px(2.)).text_color(muted).child(t)))
             .when_some(header, |d, h| d.child(div().mx(px(MENU_HEADER_INSET)).mb(px(3.)).child(h)))
-            .child(list)
+            .child(div().relative().child(list).child(scroll_bar(child_id(&level_id(&self.id, level), "bar"), &scroll)))
             .into_any_element()
     }
+}
+
+/// Width of a menu's scrollbar, px: it lies in the space items leave free at
+/// their right end ([`super::container::MENU_INSET`] and their tail), over no
+/// text, so nothing moves when it appears.
+const MENU_BAR: f32 = 8.0;
+
+/// The thin scrollbar at the right edge of a menu's list, `scroll`: there
+/// while the list is longer than the menu.
+fn scroll_bar(id: ElementId, scroll: &ScrollHandle) -> AnyElement {
+    let (offset, max, page) = (scroll.offset(), scroll.max_offset().y, scroll.bounds().size.height);
+    // The list is measured as it is laid out, after this: once it has another
+    // length than the bar was made for, draw again.
+    let measured = scroll.clone();
+    let check = canvas(
+        move |_, window, _| {
+            if measured.max_offset().y != max || measured.bounds().size.height != page {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    );
+    let to = scroll.clone();
+    let bar = (max > px(0.5)).then(|| {
+        div().size_full().occlude().debug_selector(|| "menu-scrollbar".into()).child(
+            Scrollbar::new(id, f64::from(-f32::from(offset.y)), f64::from(f32::from(max)), f64::from(f32::from(page)))
+                .vertical()
+                .width(MENU_BAR)
+                .on_scroll(move |v, window, _| {
+                    to.set_offset(point(to.offset().x, px(-(v as f32))));
+                    window.refresh();
+                }),
+        )
+    });
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .w(px(MENU_BAR))
+        .child(check.absolute().size_0())
+        .children(bar)
+        .into_any_element()
 }
 
 /// A header's inset from the panel's sides, px.
@@ -1069,6 +1113,55 @@ mod tooltip_tests {
                 assert!(item - gap >= texts + 2.0, "{label}: {item} for {texts} and {gap}");
             }
         });
+    }
+
+    /// Twenty items in a menu `height` px high.
+    struct Long {
+        height: f32,
+    }
+
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let entries: Vec<_> = (0..20)
+                .map(|i| MenuEntry::action(MenuAction::new(format!("Item {i}")).selector(format!("item-{i}"))))
+                .collect();
+            div().size_full().flex().items_start().child(Menu::new("long", entries, MenuNav::new()).max_height(self.height))
+        }
+    }
+
+    /// A menu with more items than it shows has a scrollbar, clear of their
+    /// texts, that a drag scrolls it with; one that fits has none.
+    #[gpui_kit::test]
+    fn a_long_menu_has_a_thin_scrollbar(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            assert!(crate::style::install_preset("dracula", cx));
+        });
+        let (host, cx) = cx.add_window_view(|_, _| Long { height: 120.0 });
+        draw(cx);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        draw(cx);
+        let bar = bounds(cx, "menu-scrollbar").expect("a bar");
+        let first = bounds(cx, "item-0").unwrap();
+        assert_eq!((bar.size.width, bar.size.height), (px(MENU_BAR), px(120.)));
+        assert!(bar.left() >= first.right() - px(8.), "in the items' free end: {bar:?} {first:?}");
+
+        let grab = point(bar.center().x, bar.top() + px(6.));
+        cx.simulate_mouse_move(grab, None, Modifiers::default());
+        cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(point(grab.x, bar.bottom()), Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(point(grab.x, bar.bottom()), MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(bounds(cx, "item-19").unwrap().bottom() <= bar.bottom() + px(1.), "dragged to the end");
+
+        host.update(cx, |h, cx| {
+            h.height = 2000.0;
+            cx.notify();
+        });
+        draw(cx);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        draw(cx);
+        assert!(bounds(cx, "menu-scrollbar").is_none(), "it all fits");
     }
 
     fn rest_on(cx: &mut VisualTestContext, row: &str) -> Bounds<Pixels> {
