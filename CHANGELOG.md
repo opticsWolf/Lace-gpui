@@ -6,6 +6,8 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-25
+
 ### Added
 
 - A checkable menu item can have an icon and still show its mark. In a menu
