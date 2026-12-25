@@ -6,6 +6,8 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-25
+
 ### Fixed
 
 - The widest item of a menu could lose its last letters to an ellipsis: the
