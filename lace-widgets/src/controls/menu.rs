@@ -1054,6 +1054,23 @@ mod tooltip_tests {
         draw(cx);
     }
 
+    /// The widest item has room for its texts once they snap to pixels.
+    #[gpui_kit::test]
+    fn an_item_asks_for_whole_pixels_and_one_to_spare(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        cx.update(|window, cx| {
+            let style = cx.lace().clone();
+            for (label, key) in [("Invert Selection", "Ctrl+Shift+I"), ("Copy", "Ctrl+C")] {
+                let mut text = |t: &str| crate::controls::button::measure_text(t, window, &style);
+                let texts = text(label) + text(key);
+                let bare = MenuItem::new("bare", "").shortcut(" ").needed_width(window, &style);
+                let gap = bare - crate::controls::button::measure_text(" ", window, &style).ceil() - 2.0;
+                let item = MenuItem::new("item", label).shortcut(key).needed_width(window, &style);
+                assert!(item - gap >= texts + 2.0, "{label}: {item} for {texts} and {gap}");
+            }
+        });
+    }
+
     fn rest_on(cx: &mut VisualTestContext, row: &str) -> Bounds<Pixels> {
         let at = bounds(cx, row).unwrap_or_else(|| panic!("row {row}"));
         rest(cx, at.center());

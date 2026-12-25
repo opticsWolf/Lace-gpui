@@ -749,13 +749,18 @@ impl MenuItem {
 
     /// Width the item needs, px: inset, leading column, label, shortcut,
     /// arrow and tail.
+    ///
+    /// Laid out, a text's box snaps to device pixels, so each text gets the
+    /// next whole pixel and one more: a fraction too few, and the widest
+    /// item of a menu would elide.
     pub fn needed_width(&self, window: &mut Window, style: &LaceStyle) -> f32 {
-        let label = super::button::measure_text(&self.label, window, style);
+        let mut text = |t: &str| super::button::measure_text(t, window, style).ceil() + 1.0;
+        let label = text(&self.label);
         let shortcut = self
             .shortcut
             .as_ref()
             .filter(|s| !s.is_empty())
-            .map_or(0.0, |s| MENU_SHORTCUT_GAP + super::button::measure_text(s, window, style));
+            .map_or(0.0, |s| MENU_SHORTCUT_GAP + text(s));
         let arrow = if self.submenu { MENU_ARROW } else { 0.0 };
         let mark = if self.mark_column { MENU_MARK } else { 0.0 };
         2.0 * MENU_INSET + mark + MENU_LEAD + label + shortcut + arrow + MENU_TAIL
