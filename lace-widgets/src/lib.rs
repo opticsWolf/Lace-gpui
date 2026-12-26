@@ -7,6 +7,7 @@
 //!   containers and chrome, each painting itself from the installed
 //!   [`style::LaceStyle`].
 //! - [`views`] — tree, table and list item views over one model.
+//! - [`dialogs`] — the question box and the file dialog, drawn in the window.
 //! - [`agent`] — generic agent / workbench widgets: the append-only
 //!   [`agent::TranscriptView`], the [`agent::PromptComposer`] and the
 //!   [`agent::DecisionCard`].
@@ -22,6 +23,7 @@
 
 pub mod agent;
 pub mod controls;
+pub mod dialogs;
 pub mod dynamic_button;
 pub mod edge;
 pub mod glyph;

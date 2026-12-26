@@ -54,6 +54,7 @@ use lace_gpui::skin::{self, WidgetStyle};
 use lace_viz_gpui::{LinePlot, PlotStyle};
 use lace_widgets::controls as lw;
 use lace_widgets::controls::{CheckState, Tone};
+use lace_widgets::dialogs::{pick_path, FileDialogOptions};
 use lace_widgets::glyph::{self, Dir};
 use lace_widgets::style::{hsla, rules, ActiveStyle, LaceStyle, State};
 use lace_widgets::views::{
@@ -2001,7 +2002,7 @@ struct Snapshot {
 }
 
 /// The floating colour editor popup is laid out over the editor column.
-const POPUP_TOP: f32 = 92.0;
+const POPUP_TOP: f32 = 92.0 + lw::TITLE_BAR_HEIGHT;
 const POPUP_LEFT: f32 = 72.0;
 
 const SEED_COLOURS: &[(&str, &str)] = &[
@@ -2713,36 +2714,34 @@ impl Studio {
         cx.notify();
     }
 
-    fn open_dialog(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Open a studio or theme JSON file".into()),
-        });
+    /// Ask for a path in Lace's file dialog, and hand it to `then`; the status
+    /// says when the person cancels `what`.
+    fn ask_path(
+        &self,
+        what: &'static str,
+        options: FileDialogOptions,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let options = options.dir(self.start_dir()).filter("themes", ["json"]);
+        let chosen = pick_path(options, window, cx);
         cx.spawn(async move |this, cx| {
-            let result = rx.await;
-            let _ = this.update(cx, |studio, cx| match result {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        studio.load_file(path, cx);
-                    }
-                }
-                Ok(Ok(None)) => {
-                    studio.status = "Open cancelled".into();
-                    cx.notify();
-                }
-                Ok(Err(error)) => {
-                    studio.status = format!("Open failed: {error}").into();
-                    cx.notify();
-                }
-                Err(_) => {
-                    studio.status = "Open failed: dialog closed".into();
+            let path = chosen.await;
+            let _ = this.update(cx, |studio, cx| match path {
+                Some(path) => then(studio, path, cx),
+                None => {
+                    studio.status = format!("{what} cancelled").into();
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = FileDialogOptions::open("Open a studio or theme file");
+        self.ask_path("Open", options, Self::load_file, window, cx);
     }
 
     fn load_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -2784,37 +2783,17 @@ impl Studio {
         }
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.path.clone() {
             self.save_to(path, cx);
         } else {
-            self.save_as_dialog(cx);
+            self.save_as_dialog(window, cx);
         }
     }
 
-    fn save_as_dialog(&mut self, cx: &mut Context<Self>) {
-        let directory = self.start_dir();
-        let suggested = self.suggested_name();
-        let rx = cx.prompt_for_new_path(&directory, Some(&suggested));
-        cx.spawn(async move |this, cx| {
-            let result = rx.await;
-            let _ = this.update(cx, |studio, cx| match result {
-                Ok(Ok(Some(path))) => studio.save_to(path, cx),
-                Ok(Ok(None)) => {
-                    studio.status = "Save As cancelled".into();
-                    cx.notify();
-                }
-                Ok(Err(error)) => {
-                    studio.status = format!("Save As failed: {error}").into();
-                    cx.notify();
-                }
-                Err(_) => {
-                    studio.status = "Save As failed: dialog closed".into();
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+    fn save_as_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = FileDialogOptions::save("Save As").name(self.suggested_name());
+        self.ask_path("Save As", options, Self::save_to, window, cx);
     }
 
     fn save_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -2833,41 +2812,18 @@ impl Studio {
         cx.notify();
     }
 
-    fn export_palette_dialog(&mut self, cx: &mut Context<Self>) {
-        let directory = self.start_dir();
-        let suggested = format!("{}.theme.json", self.spec.name);
-        let rx = cx.prompt_for_new_path(&directory, Some(&suggested));
-        cx.spawn(async move |this, cx| {
-            let result = rx.await;
-            let _ = this.update(cx, |studio, cx| match result {
-                Ok(Ok(Some(path))) => {
-                    let palette = studio.document().palette_json();
-                    match std::fs::write(&path, palette) {
-                        Ok(()) => {
-                            studio.status =
-                                format!("Exported palette-only theme {}", path.display()).into();
-                        }
-                        Err(error) => {
-                            studio.status = format!("Export failed: {error}").into();
-                        }
-                    }
-                    cx.notify();
-                }
-                Ok(Ok(None)) => {
-                    studio.status = "Export cancelled".into();
-                    cx.notify();
-                }
-                Ok(Err(error)) => {
-                    studio.status = format!("Export failed: {error}").into();
-                    cx.notify();
-                }
-                Err(_) => {
-                    studio.status = "Export failed: dialog closed".into();
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+    fn export_palette_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = format!("{}.theme.json", self.spec.name);
+        let options = FileDialogOptions::save("Export Theme").accept("Export").name(name);
+        let export = |studio: &mut Self, path: PathBuf, cx: &mut Context<Self>| {
+            let palette = studio.document().palette_json();
+            studio.status = match std::fs::write(&path, palette) {
+                Ok(()) => format!("Exported palette-only theme {}", path.display()).into(),
+                Err(error) => format!("Export failed: {error}").into(),
+            };
+            cx.notify();
+        };
+        self.ask_path("Export", options, export, window, cx);
     }
 
     // -- colour editor ------------------------------------------------------
@@ -3048,6 +3004,7 @@ impl Studio {
         kind: MenuKind,
         entries: &[lw::MenuEntry],
         path: &[usize],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if matches!(
@@ -3060,20 +3017,20 @@ impl Studio {
         }
         self.menu_open = None;
         self.menu_nav = lw::MenuNav::new();
-        self.run_action(kind, path, cx);
+        self.run_action(kind, path, window, cx);
     }
 
-    fn run_action(&mut self, kind: MenuKind, path: &[usize], cx: &mut Context<Self>) {
+    fn run_action(&mut self, kind: MenuKind, path: &[usize], window: &mut Window, cx: &mut Context<Self>) {
         match (kind, path) {
             (MenuKind::File, [0, i]) => {
                 if let Some(theme) = THEMES.get(*i) {
                     self.new_from_theme(theme.name, cx);
                 }
             }
-            (MenuKind::File, [2]) => self.open_dialog(cx),
-            (MenuKind::File, [4]) => self.save(cx),
-            (MenuKind::File, [5]) => self.save_as_dialog(cx),
-            (MenuKind::File, [7]) => self.export_palette_dialog(cx),
+            (MenuKind::File, [2]) => self.open_dialog(window, cx),
+            (MenuKind::File, [4]) => self.save(window, cx),
+            (MenuKind::File, [5]) => self.save_as_dialog(window, cx),
+            (MenuKind::File, [7]) => self.export_palette_dialog(window, cx),
             (MenuKind::Edit, [0]) => self.undo(cx),
             (MenuKind::Edit, [1]) => self.redo(cx),
             (MenuKind::Edit, [3]) => self.revert_to_base(cx),
@@ -4226,17 +4183,32 @@ impl Studio {
                                     cx.notify();
                                 });
                             })
-                            .on_activate(move |path: &[usize], _window, cx| {
+                            .on_activate(move |path: &[usize], window, cx| {
                                 let path = path.to_vec();
                                 let entries = entries_click.clone();
                                 let _ = w_click.update(cx, |s: &mut Studio, cx| {
-                                    s.menu_activate(kind, &entries, &path, cx);
+                                    s.menu_activate(kind, &entries, &path, window, cx);
                                 });
                             }),
                     ),
             )
             .with_priority(100),
         )
+    }
+
+    /// The window's title bar, with the menus in it.
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let w = cx.entity().downgrade();
+        let title = match self.path.as_ref().and_then(|p| p.file_name()) {
+            Some(name) => format!("{} — Lace Theme Studio", name.to_string_lossy()),
+            None => "Lace Theme Studio".to_string(),
+        };
+        lw::TitleBar::new(title)
+            .modified(self.dirty)
+            .icon(lucide("palette"))
+            .start(self.menu_button(MenuKind::File, "File", &w))
+            .start(self.menu_button(MenuKind::Edit, "Edit", &w))
+            .start(self.menu_button(MenuKind::View, "View", &w))
     }
 
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
@@ -4253,20 +4225,6 @@ impl Studio {
             .border_b_1()
             .border_color(line)
             .child(
-                div()
-                    .w(px(148.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(lucide("palette"))
-                    .child("Lace Theme Studio"),
-            )
-            .child(self.menu_button(MenuKind::File, "File", &w))
-            .child(self.menu_button(MenuKind::Edit, "Edit", &w))
-            .child(self.menu_button(MenuKind::View, "View", &w))
-            .child(div().w(px(10.)))
-            .child(
                 lw::ToolButton::new("tb-undo", "Undo")
                     .disabled(self.undo.is_empty())
                     .on_click(tap(&w, |s, _, cx| s.undo(cx))),
@@ -4279,17 +4237,17 @@ impl Studio {
             .child(
                 lw::ToolButton::new("tb-open", "Open")
                     .auto_raise()
-                    .on_click(tap(&w, |s, _, cx| s.open_dialog(cx))),
+                    .on_click(tap(&w, |s, window, cx| s.open_dialog(window, cx))),
             )
             .child(
                 lw::ToolButton::new("tb-save", "Save")
                     .auto_raise()
-                    .on_click(tap(&w, |s, _, cx| s.save(cx))),
+                    .on_click(tap(&w, |s, window, cx| s.save(window, cx))),
             )
             .child(
                 lw::ToolButton::new("tb-export", "Export theme")
                     .auto_raise()
-                    .on_click(tap(&w, |s, _, cx| s.export_palette_dialog(cx))),
+                    .on_click(tap(&w, |s, window, cx| s.export_palette_dialog(window, cx))),
             )
             .child(div().flex_1().min_w_0())
             .child(
@@ -4476,6 +4434,7 @@ impl Render for Studio {
         let line = hsla(rules::frame_line(&style, State::NORMAL));
         let w = cx.entity().downgrade();
         let editor = self.editor(cx);
+        let title = self.title_bar(cx);
         let top = self.top_bar(cx);
         let popup = self.colour_popup(cx);
 
@@ -4492,7 +4451,8 @@ impl Render for Studio {
             .font_family("Segoe UI")
             .on_action(cx.listener(|this, _: &UndoAction, _window, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &RedoAction, _window, cx| this.redo(cx)))
-            .on_action(cx.listener(|this, _: &SaveAction, _window, cx| this.save(cx)))
+            .on_action(cx.listener(|this, _: &SaveAction, window, cx| this.save(window, cx)))
+            .child(title)
             .child(top)
             .child(
                 div()
@@ -4542,6 +4502,7 @@ fn main() {
             gpui_kit::init(cx);
             skin::apply("midnight", cx);
             lace_widgets::install_preset("midnight", cx);
+            lace_widgets::dialogs::init(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-z", UndoAction, None),
                 KeyBinding::new("ctrl-y", RedoAction, None),
@@ -4552,13 +4513,10 @@ fn main() {
             let bounds = Bounds::centered(None, size(px(1440.0), px(920.0)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Lace Theme Studio".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
+                ..lw::TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
+                window.set_window_title("Lace Theme Studio");
                 cx.new(|cx| Studio::new(window, cx))
             })
             .detach_and_log_err(cx);

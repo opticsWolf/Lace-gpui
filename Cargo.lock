@@ -4243,7 +4243,7 @@ dependencies = [
 
 [[package]]
 name = "lace-gpui"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "gpui-kit",
  "lace-markdown",
@@ -4326,9 +4326,13 @@ dependencies = [
 name = "lace-widgets"
 version = "0.0.1"
 dependencies = [
+ "dirs 6.0.0",
  "gpui-kit",
+ "image",
+ "jiff 1.1.1",
  "lace-gpui",
  "lace-markdown-gpui",
+ "windows 0.62.2",
 ]
 
 [[package]]

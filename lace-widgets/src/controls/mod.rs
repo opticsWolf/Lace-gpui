@@ -18,6 +18,7 @@ pub mod range;
 pub mod scroll_area;
 pub mod status;
 pub mod toggle;
+pub mod title_bar;
 mod interaction;
 mod menu_tip;
 
@@ -41,5 +42,6 @@ pub use nav::{Breadcrumb, Pagination, Stepper};
 pub use range::{round_rect, Dial, DynamicRange, DynamicSlider, ProgressBar, Slider, Ticks};
 pub use scroll_area::{ScrollArea, ScrollbarVisibility, SCROLLING_LINGER_MS};
 pub use status::{Alert, Avatar, Badge, Link, ProgressRing, Separator, Skeleton, Spinner, Tag};
+pub use title_bar::{title_bar_height, TitleBar, TITLE_BAR_HEIGHT};
 pub use toggle::{nth_id, Rating, Segmented, Switch};
 pub use crate::style::tones::Tone;

@@ -21,6 +21,14 @@ markdown = ["dep:lace-markdown-gpui", "lace-gpui/mordant"]
 gpui-kit = { version = "1.0", default-features = false, features = ["component", "assets"] }
 lace-gpui = { path = "..", features = ["gpui-kit"] }
 lace-markdown-gpui = { path = "../crates/lace-markdown-gpui", optional = true, default-features = false }
+# The file dialog: the folders of the person, and dates in their time zone.
+dirs = "6"
+jiff = "1"
+
+# The file dialog shows Explorer's icons.
+[target.'cfg(windows)'.dependencies]
+image = { version = "0.25", default-features = false }
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_Shell"] }
 
 [dev-dependencies]
 # TestAppContext from the selected GPUI backend, for the widget smoke tests.

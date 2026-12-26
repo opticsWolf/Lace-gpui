@@ -21,7 +21,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::AppContext;
 use gpui_kit::gpui::{
     canvas, div, point, AccessibleAction, ClickEvent, prelude::FluentBuilder, px, uniform_list, AnyElement, App, Context,
-    DispatchPhase, Div, ElementId, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    DispatchPhase, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Role,
     ScrollStrategy, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription,
     TextRun, UniformListScrollHandle, Window,
@@ -547,6 +547,12 @@ pub struct ItemView {
 }
 
 impl EventEmitter<ViewEvent> for ItemView {}
+
+impl Focusable for ItemView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
 
 impl ItemView {
     /// A view over `model`.

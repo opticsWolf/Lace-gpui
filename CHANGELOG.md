@@ -6,6 +6,28 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.9] - 2026-12-26
+
+### Added
+
+- `controls::TitleBar`: a window's own title bar on the window's ground, with
+  the app's icon, the title in the middle, a dot for unsaved changes, room for
+  controls, and the window buttons. Dragging, double-click and Windows' snap
+  layouts work as before. Open the window with `TitleBar::window_options()`.
+- `dialogs::init`: every `Window::prompt` is a question box in the theme, drawn
+  in the window.
+- `dialogs::pick_path`: a file dialog in the theme, to open or save a file or
+  to choose a folder. It has the person's folders and drives, a list that
+  sorts, a filter, a new folder, and asks before it replaces a file. **System
+  Dialog…** opens the system's. On Windows files, folders and drives have the
+  icons Explorer shows.
+- `dialogs::DialogFrame`: the box these dialogs share, for the app's own: a
+  title bar in the tab strip's colour with a close button, and the body.
+
+### Changed
+
+- Theme Studio uses all three; its menus are in the title bar.
+
 ## [0.5.8] - 2026-12-26
 
 ### Added
