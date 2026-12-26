@@ -6,6 +6,30 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.8] - 2026-12-26
+
+### Added
+
+- `MenuHover` decides when submenus open and close under the pointer, so every
+  app's menus feel the same. A submenu opens after 150 ms, in the place of
+  another's as soon; one that is open stays while the pointer moves sideways,
+  on its way into it, until it pauses. The app runs the timer it asks for.
+
+### Changed
+
+- `SUBMENU_OPEN_DELAY` is 150 ms (was 225).
+- Theme Studio's submenus wait for the pointer to rest; they opened and closed
+  the moment it crossed an item.
+
+### Deprecated
+
+- `MenuNav::settle_delay` and `SUBMENU_CLOSE_DELAY`: use `MenuHover`.
+
+### Fixed
+
+- A menu lights one item. While the pointer rested on another item before a
+  submenu closed, that item and the one it was opened from were both lit.
+
 ## [0.5.7] - 2026-12-26
 
 ### Added

@@ -700,6 +700,7 @@ struct PreviewGallery {
     step: usize,
     tool_box: usize,
     menu_nav: lw::MenuNav,
+    menu_hover: lw::MenuHover,
     // Item views.
     list: Entity<ItemView>,
     tree: Entity<ItemView>,
@@ -712,6 +713,28 @@ struct PreviewGallery {
 }
 
 dock_panel!(PreviewGallery, "Gallery", "layout-grid");
+
+/// Give a menu's submenus their time: look at the pointer again once *wait*
+/// is up, for as long as the menu (*menu* of the view) asks to.
+fn wait_menu<V: 'static>(
+    wait: Option<lw::MenuWait>,
+    entries: Rc<Vec<lw::MenuEntry>>,
+    menu: fn(&mut V) -> (&mut lw::MenuHover, &mut lw::MenuNav),
+    window: &mut Window,
+    cx: &mut Context<V>,
+) {
+    let Some(wait) = wait else { return };
+    cx.spawn_in(window, async move |view, cx| {
+        cx.background_executor().timer(wait.after()).await;
+        let _ = view.update_in(cx, |v, window, cx| {
+            let (hover, nav) = menu(v);
+            let again = hover.settle(nav, &entries, wait, window.mouse_position().x);
+            wait_menu(again, entries, menu, window, cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
 
 fn gallery_menu_entries() -> Vec<lw::MenuEntry> {
     vec![
@@ -826,6 +849,7 @@ impl PreviewGallery {
             step: 1,
             tool_box: 0,
             menu_nav,
+            menu_hover: lw::MenuHover::default(),
             list,
             tree,
             stock_input: input(window, cx, "gpui-kit Input"),
@@ -1180,12 +1204,11 @@ impl Render for PreviewGallery {
         let w_menu = w.clone();
         let menu = lw::Menu::new("g-menu", entries.clone(), menu_nav)
             .title("Open menu")
-            .on_hover(move |path: &[usize], _window, cx| {
-                let path = path.to_vec();
+            .on_hover(move |path: &[usize], window, cx| {
                 let entries = entries_hover.clone();
                 let _ = w_menu.update(cx, |g: &mut PreviewGallery, cx| {
-                    g.menu_nav.hover(&path);
-                    g.menu_nav.settle(&entries, &path);
+                    let wait = g.menu_hover.enter(&mut g.menu_nav, path);
+                    wait_menu(wait, entries, |g| (&mut g.menu_hover, &mut g.menu_nav), window, cx);
                     cx.notify();
                 });
             });
@@ -2040,6 +2063,7 @@ struct Studio {
     // Menus and the colour popup.
     menu_open: Option<MenuKind>,
     menu_nav: lw::MenuNav,
+    menu_hover: lw::MenuHover,
     editing: Option<ColorTarget>,
     hex_input: Entity<InputState>,
     _hex_subscription: Subscription,
@@ -2391,6 +2415,7 @@ impl Studio {
             status: status.into(),
             menu_open: None,
             menu_nav: lw::MenuNav::new(),
+            menu_hover: lw::MenuHover::default(),
             editing: None,
             hex_input,
             _hex_subscription: hex_subscription,
@@ -3012,6 +3037,7 @@ impl Studio {
             self.menu_open = Some(kind);
             let entries = self.entries_for(kind);
             self.menu_nav = lw::MenuNav::first(&entries);
+            self.menu_hover.cancel();
             self.editing = None;
         }
         cx.notify();
@@ -4192,12 +4218,11 @@ impl Studio {
                     .left_0()
                     .child(
                         lw::Menu::new(kind.menu_id(), entries, nav)
-                            .on_hover(move |path: &[usize], _window, cx| {
-                                let path = path.to_vec();
+                            .on_hover(move |path: &[usize], window, cx| {
                                 let entries = entries_hover.clone();
                                 let _ = w_hover.update(cx, |s: &mut Studio, cx| {
-                                    s.menu_nav.hover(&path);
-                                    s.menu_nav.settle(&entries, &path);
+                                    let wait = s.menu_hover.enter(&mut s.menu_nav, path);
+                                    wait_menu(wait, entries, |s| (&mut s.menu_hover, &mut s.menu_nav), window, cx);
                                     cx.notify();
                                 });
                             })

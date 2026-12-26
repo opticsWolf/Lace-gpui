@@ -32,9 +32,11 @@ pub use field::{field_div, ComboBox, LineEdit, SpinBox, TextEdit};
 pub use interaction::{child_id, Interaction};
 pub use margin::Margin;
 pub use menu::{
-    entry_at, Activation, Check, Menu, MenuAction, MenuEntry, MenuNav, MenuWidget, SUBMENU_CLOSE_DELAY,
+    entry_at, Activation, Check, Menu, MenuAction, MenuEntry, MenuHover, MenuNav, MenuWait, MenuWidget,
     SUBMENU_OPEN_DELAY,
 };
+#[allow(deprecated)]
+pub use menu::SUBMENU_CLOSE_DELAY;
 pub use nav::{Breadcrumb, Pagination, Stepper};
 pub use range::{round_rect, Dial, DynamicRange, DynamicSlider, ProgressBar, Slider, Ticks};
 pub use scroll_area::{ScrollArea, ScrollbarVisibility, SCROLLING_LINGER_MS};

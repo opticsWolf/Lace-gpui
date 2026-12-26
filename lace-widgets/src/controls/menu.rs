@@ -5,10 +5,11 @@
 //! current at each level, which submenus are open), hands it to [`Menu`]
 //! each frame, and updates it from the menu's callbacks and its own keys.
 //! `MenuNav` does the bookkeeping (Up and Down past separators and greyed
-//! items, Right and Enter into a submenu, Left out of one), so the app only
-//! decides *when*: Qt opens a submenu a moment after the pointer rests on
-//! its item ([`MenuNav::hover`] then, [`MenuNav::settle_delay`] later,
-//! [`MenuNav::settle`]), at once on a click ([`MenuNav::open`]).
+//! items, Right and Enter into a submenu, Left out of one), and
+//! [`MenuHover`] decides *when* a submenu opens or closes under the pointer:
+//! a moment after it rests on an item, but not while it is on its way into
+//! the open submenu. The app only runs the timer it asks for. A click opens
+//! one at once ([`MenuNav::open`]).
 //!
 //! ```ignore
 //! let entries = vec![
@@ -18,8 +19,26 @@
 //!     MenuEntry::submenu(MenuAction::new("Themes"), themes),
 //! ];
 //! Menu::new("menu", entries, self.nav.clone())
-//!     .on_hover(cx.listener(|this, path: &[usize], _, cx| { this.nav.hover(path); cx.notify() }))
+//!     .on_hover(cx.listener(|this, path: &[usize], window, cx| {
+//!         let wait = this.hover.enter(&mut this.nav, path);
+//!         this.wait(wait, window, cx);
+//!         cx.notify();
+//!     }))
 //!     .on_activate(cx.listener(|this, path: &[usize], window, cx| this.activate(path, window, cx)))
+//!
+//! fn wait(&mut self, wait: Option<MenuWait>, window: &mut Window, cx: &mut Context<Self>) {
+//!     let Some(wait) = wait else { return };
+//!     cx.spawn_in(window, async move |this, cx| {
+//!         cx.background_executor().timer(wait.after()).await;
+//!         this.update_in(cx, |this, window, cx| {
+//!             let x = window.mouse_position().x;
+//!             let again = this.hover.settle(&mut this.nav, &this.entries, wait, x);
+//!             this.wait(again, window, cx);
+//!             cx.notify();
+//!         })
+//!     })
+//!     .detach();
+//! }
 //! ```
 
 use std::rc::Rc;
@@ -37,13 +56,19 @@ use super::container::{menu_section, menu_section_width, menu_separator, popup_p
 use super::interaction::child_id;
 use crate::style::{hsla, ActiveStyle, LaceStyle, State};
 
-/// How long the pointer rests on an item before its submenu opens (Qt's
-/// Fusion style).
-pub const SUBMENU_OPEN_DELAY: Duration = Duration::from_millis(225);
+/// How long the pointer rests on an item before its submenu opens, in the
+/// place of another's if one is open.
+pub const SUBMENU_OPEN_DELAY: Duration = Duration::from_millis(150);
 /// How long it rests on another item before the submenu open beside it
-/// closes (Windows' menu delay): the way to a submenu's lower items leads
-/// over its parent's next ones.
+/// closes, in an app that does not use [`MenuHover`].
+#[deprecated(since = "0.5.8", note = "`MenuHover` times submenus, and sees a pointer on its way into one")]
 pub const SUBMENU_CLOSE_DELAY: Duration = Duration::from_millis(400);
+/// How often a pointer that may be on its way into an open submenu is looked
+/// at: the submenu stays until the pointer has paused for this long.
+const SUBMENU_PAUSE: Duration = Duration::from_millis(50);
+/// How far the pointer moves sideways in that time, px, to be on its way
+/// there and not resting on the item it crosses.
+const SUBMENU_TRAVEL: f32 = 3.0;
 
 /// Whether a menu item can be checked, and how.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -332,12 +357,16 @@ impl MenuNav {
     /// How long the pointer rests on the item at `path` before
     /// [`settle`](Self::settle): longer when that closes another item's
     /// submenu than when it only opens its own.
+    #[deprecated(since = "0.5.8", note = "`MenuHover` times submenus, and sees a pointer on its way into one")]
+    #[allow(deprecated)]
     pub fn settle_delay(&self, path: &[usize]) -> Duration {
+        if self.closes_another(path) { SUBMENU_CLOSE_DELAY } else { SUBMENU_OPEN_DELAY }
+    }
+
+    /// Whether settling on the item at `path` closes another item's submenu.
+    fn closes_another(&self, path: &[usize]) -> bool {
         let level = path.len().saturating_sub(1);
-        match self.open.get(level) {
-            Some(open) if path.last() != Some(open) => SUBMENU_CLOSE_DELAY,
-            _ => SUBMENU_OPEN_DELAY,
-        }
+        self.open.get(level).is_some_and(|open| path.last() != Some(open))
     }
 
     /// The pointer rested on the item at `path`: close the submenus below
@@ -419,6 +448,88 @@ impl MenuNav {
     fn truncate(&mut self, level: usize) {
         self.open.truncate(level);
         self.current.truncate(level + 1);
+    }
+}
+
+/// When submenus open and close under the pointer (see the module docs).
+///
+/// The item under the pointer is current at once. Its submenu opens, in the
+/// place of another's, once the pointer has rested on it for
+/// [`SUBMENU_OPEN_DELAY`]. The way to an open submenu's lower items leads
+/// over its parent's next ones, so a pointer still moving sideways then keeps
+/// it open until it pauses.
+///
+/// Keep one beside the [`MenuNav`]. [`enter`](Self::enter) and
+/// [`settle`](Self::settle) return a [`MenuWait`]: hand it back to `settle`
+/// after its time.
+#[derive(Clone, Debug, Default)]
+pub struct MenuHover {
+    /// How often the pointer has moved to another item: a wait from before a
+    /// later move does nothing.
+    moves: usize,
+    /// Where the pointer was when last looked at (px, across), since it moved
+    /// to this item.
+    x: Option<Pixels>,
+}
+
+/// A look at the pointer to take after a while ([`MenuHover::settle`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuWait {
+    after: Duration,
+    moves: usize,
+    path: Vec<usize>,
+}
+
+impl MenuWait {
+    /// How long from now.
+    pub fn after(&self) -> Duration {
+        self.after
+    }
+}
+
+impl MenuHover {
+    /// The pointer entered the item at `path` ([`Menu::on_hover`]): it becomes
+    /// current. `None` if it already was.
+    pub fn enter(&mut self, nav: &mut MenuNav, path: &[usize]) -> Option<MenuWait> {
+        if !nav.hover(path) {
+            return None;
+        }
+        self.cancel();
+        // The first look at a pointer that may be travelling comes a pause
+        // early, so one at rest waits no longer for it.
+        let early = if nav.closes_another(path) { SUBMENU_PAUSE } else { Duration::ZERO };
+        Some(self.wait(path.to_vec(), SUBMENU_OPEN_DELAY.saturating_sub(early)))
+    }
+
+    /// The time of `wait` is up, with the pointer at `x` (px, across; the
+    /// window's `mouse_position`): open and close submenus, or say how long
+    /// to wait again for a pointer on its way into the open one.
+    pub fn settle(&mut self, nav: &mut MenuNav, root: &[MenuEntry], wait: MenuWait, x: Pixels) -> Option<MenuWait> {
+        if wait.moves != self.moves {
+            return None;
+        }
+        if nav.closes_another(&wait.path) && self.travels(x) {
+            return Some(self.wait(wait.path, SUBMENU_PAUSE));
+        }
+        nav.settle(root, &wait.path);
+        None
+    }
+
+    /// Forget the pointer's rest: call it when the menu opens, or its entries
+    /// become others, so that a wait from before does nothing.
+    pub fn cancel(&mut self) {
+        self.moves = self.moves.wrapping_add(1);
+        self.x = None;
+    }
+
+    fn wait(&self, path: Vec<usize>, after: Duration) -> MenuWait {
+        MenuWait { after, moves: self.moves, path }
+    }
+
+    /// Whether the pointer, now at `x`, has moved sideways since the last
+    /// look (or this is the first).
+    fn travels(&mut self, x: Pixels) -> bool {
+        self.x.replace(x).is_none_or(|last| f32::from(x - last).abs() >= SUBMENU_TRAVEL)
     }
 }
 
@@ -615,7 +726,9 @@ impl Menu {
                     .into_any_element(),
                 MenuEntry::Action(a) | MenuEntry::Submenu(a, _) => {
                     let is_sub = matches!(entry, MenuEntry::Submenu(..));
-                    let on = self.nav.current(level) == Some(i) || open_here == Some(i);
+                    // One item is lit, as in Qt: on the way to another item the one
+                    // whose submenu is still open is not (inside it, it is current).
+                    let on = self.nav.current(level) == Some(i);
                     let id = path_id(&self.id, &path);
                     let mut item = row(id, a, is_sub, marks)
                         .state(if on { State::hover() } else { State::NORMAL })
@@ -961,17 +1074,57 @@ mod tests {
     fn crossing_another_item_on_the_way_into_a_submenu_does_not_close_it() {
         let m = menu();
         let mut nav = MenuNav::new();
-        assert_eq!(nav.settle_delay(&[3]), SUBMENU_OPEN_DELAY);
         nav.open(&m, &[3]);
         // From View over Quit into View's submenu, before Quit settled.
         assert!(nav.hover(&[4]));
-        assert_eq!(nav.settle_delay(&[4]), SUBMENU_CLOSE_DELAY, "it would close View's");
         assert!(nav.hover(&[3, 2]));
         assert_eq!(nav.current(0), Some(3), "View again, where the pointer is");
         assert!(!nav.settle(&m, &[4]), "Quit's rest is over");
         assert_eq!(nav.depth(), 2);
         assert!(!nav.hover(&[3, 2]), "nothing new");
-        assert_eq!(nav.settle_delay(&[3, 3]), SUBMENU_OPEN_DELAY);
+    }
+
+    #[test]
+    fn a_submenu_opens_after_a_rest_and_another_takes_its_place_as_soon() {
+        let m = menu();
+        let (mut nav, mut hover) = (MenuNav::new(), MenuHover::default());
+        let wait = hover.enter(&mut nav, &[3]).expect("a new item");
+        assert_eq!((wait.after(), nav.current(0), nav.depth()), (SUBMENU_OPEN_DELAY, Some(3), 1));
+        assert_eq!(hover.settle(&mut nav, &m, wait, px(50.)), None);
+        assert_eq!(nav.opened(), &[3]);
+        assert_eq!(hover.enter(&mut nav, &[3]), None, "nothing new");
+
+        // Straight onto another item: lit at once, and as long until View's closes.
+        let first = hover.enter(&mut nav, &[4]).unwrap();
+        assert_eq!((nav.current(0), nav.opened()), (Some(4), &[3][..]));
+        let early = first.after();
+        let second = hover.settle(&mut nav, &m, first, px(50.)).expect("one look is no pause");
+        assert_eq!(early + second.after(), SUBMENU_OPEN_DELAY);
+        assert_eq!(hover.settle(&mut nav, &m, second, px(51.)), None);
+        assert_eq!(nav.depth(), 1);
+    }
+
+    #[test]
+    fn a_submenu_stays_while_the_pointer_travels_and_a_wait_from_before_does_nothing() {
+        let m = menu();
+        let (mut nav, mut hover) = (MenuNav::new(), MenuHover::default());
+        nav.open(&m, &[3]);
+        // Sideways over Quit, either way (a submenu may open to the left).
+        let mut wait = hover.enter(&mut nav, &[4]).unwrap();
+        for x in [100., 110., 120., 115.] {
+            wait = hover.settle(&mut nav, &m, wait, px(x)).expect("still moving");
+            assert_eq!(nav.opened(), &[3]);
+        }
+        // It arrives: Quit's wait is over.
+        assert!(hover.enter(&mut nav, &[3, 2]).is_some());
+        assert_eq!(hover.settle(&mut nav, &m, wait, px(115.)), None);
+        assert_eq!((nav.opened(), nav.current(1)), (&[3][..], Some(2)));
+
+        // Nor does one from before the menu was opened anew.
+        let wait = hover.enter(&mut nav, &[3, 3]).unwrap();
+        hover.cancel();
+        assert_eq!(hover.settle(&mut nav, &m, wait, px(0.)), None);
+        assert_eq!(nav.opened(), &[3]);
     }
 
     #[test]
