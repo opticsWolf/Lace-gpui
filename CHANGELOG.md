@@ -6,6 +6,16 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.10] - 2026-12-29
+
+### Fixed
+
+- Markdown that starts with a malformed `---` block no longer freezes the app.
+  The YAML parser loops forever on an unclosed quote, and panics on an
+  undeclared tag. `scan_frontmatter` now leaves such a block out, so
+  `MarkdownView`, export, outline, lint and chunks show it as ordinary text.
+  A quoted text over several lines counts as unsafe too.
+
 ## [0.5.9] - 2026-12-26
 
 ### Added

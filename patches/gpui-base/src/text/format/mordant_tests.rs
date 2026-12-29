@@ -1974,3 +1974,11 @@ fn bare_cr_and_mixed_frontmatter_follow_lf_parser_rules() {
     assert_eq!(node.source_range(), Some(0..crlf.find("\r\n\r\n# Body").unwrap()));
     assert!(matches!(crlf_doc.blocks[1], BlockNode::Heading { level: 1, .. }));
 }
+
+#[test]
+fn frontmatter_the_yaml_parser_hangs_on_stays_text() {
+    let bad = format!("---{0}title: {1}unclosed{0}---{0}{0}# Body{0}", char::from(10u8), '"');
+    assert!(scan_frontmatter(&bad).block.is_none());
+    let document = parse_doc(&bad, &MordantOptions::default());
+    validate_document(&bad, 0, &document);
+}

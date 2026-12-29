@@ -697,3 +697,30 @@ fn public_render_signature_is_lace_owned() {
     ) -> Result<String, lace_markdown::ExportError> = render_html;
     assert!(render("# Hi\n", &palette_a(), &HtmlExportOptions::default()).is_ok());
 }
+
+/// Blocks that made `yaml-peg` 1.0.9 loop forever or panic.
+const UNSAFE: [&str; 10] = [
+    "---\ntitle: \"unclosed\n---\n\nBody",
+    "---\nt: >\"\n---\n\nBody",
+    "---\n>'\n---\n\nBody",
+    "---\nt: >-'\\\n---\n\nBody",
+    "---\nk: v\n\n-\t\"\n  k: v\n\"\n---\n\nBody",
+    "---\nt: \"\\\\\"\n---\n\nBody",
+    "---\npath: \"C:\\\\\"\n---\n\nBody",
+    "---\nt: !foo!bar\n---\n\nBody",
+    "---\ntitle: \"line1\nline2\"\n---\n\nBody",
+    "---\r\ntitle: 'unclosed\r\n---\r\n\r\nBody",
+];
+
+#[test]
+fn every_unsafe_frontmatter_is_exported_as_text() {
+    for doc in UNSAFE {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(render_default(doc)));
+        let html = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|e| panic!("no answer for {doc:?}: {e}"));
+        assert!(html.contains("Body"), "{doc:?}: {html}");
+        assert!(!html.contains("Error parsing YAML"), "{doc:?}: {html}");
+    }
+}

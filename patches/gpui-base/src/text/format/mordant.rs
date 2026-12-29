@@ -303,6 +303,134 @@ fn scan_frontmatter_lines(source: &str) -> Vec<Line> {
     lines
 }
 
+// Lace: the same guard as `lace_markdown::scan_frontmatter`; keep them alike.
+/// Guard against endless loops and panics in `yaml-peg 1.0.9`:
+/// - `string_quoted` has no EOF check on malformed quoted scalars (and misparses
+///   `\\"` as `\` followed by an escaped `\"`, swallowing the closing quote);
+/// - `tag` indexes `p.tag[&tag]` directly for `!name!...` handles and panics
+///   when the handle is undefined.
+///
+/// Strict per-line rule:
+/// - a block containing `\0` is rejected;
+/// - any line containing a `!handle!` tag is rejected;
+/// - a line with no `"` and no `'` is allowed;
+/// - after a plain `key:` or `- ` prefix, a single complete `"..."`
+///   (allowing only `\"` escapes, rejecting `\\` and other backslashes) or
+///   `'...'` (respecting `''`) running to the end of the line is allowed;
+/// - otherwise, the line must contain no `"` and every `'` must sit strictly
+///   between two letters (e.g. `title: It's here`).
+///
+/// Anything else falls back to ordinary Markdown: a parser that hangs takes
+/// the window with it, and no timeout can stop it.
+fn has_unsafe_yaml_line(yaml: &str) -> bool {
+    if yaml.contains('\0') {
+        return true;
+    }
+    for line in yaml.split(['\n', '\r']) {
+        if has_tag_handle(line) {
+            return true;
+        }
+        if !line.contains(['"', '\'']) {
+            continue;
+        }
+        if is_single_quoted_value_line(line) {
+            continue;
+        }
+        if line.contains('"') {
+            return true;
+        }
+        let chars: Vec<char> = line.chars().collect();
+        for (i, &ch) in chars.iter().enumerate() {
+            if ch == '\'' {
+                let between_letters = i > 0
+                    && i + 1 < chars.len()
+                    && chars[i - 1].is_alphabetic()
+                    && chars[i + 1].is_alphabetic();
+                if !between_letters {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// True when `line` contains a YAML named tag handle (`!<alnum-or-hyphen>+!`),
+/// which panics inside `yaml-peg 1.0.9` when not declared in `%TAG`.
+fn has_tag_handle(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'!' && bytes.get(i + 1).is_some_and(u8::is_ascii_alphanumeric) {
+            let mut j = i + 2;
+            while bytes.get(j).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-') {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'!') {
+                return true;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// True when `key` is a simple unquoted YAML mapping key (no block-scalar,
+/// flow, tag, anchor, quote, or whitespace characters).
+fn is_plain_yaml_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_alphanumeric() || first == '_') {
+        return false;
+    }
+    chars.all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+}
+
+/// True when `line` is `<plain key: | - > <"..." | '...'>` with nothing after
+/// the closing quote except whitespace.
+fn is_single_quoted_value_line(line: &str) -> bool {
+    let trimmed = line.trim_end_matches([' ', '\t']);
+    let value = if let Some((prefix, rest)) = trimmed.split_once(':') {
+        if !is_plain_yaml_key(prefix.trim_matches([' ', '\t'])) {
+            return false;
+        }
+        rest.trim_start_matches([' ', '\t'])
+    } else if let Some(rest) = trimmed.trim_start_matches([' ', '\t']).strip_prefix("- ") {
+        rest.trim_start_matches([' ', '\t'])
+    } else {
+        return false;
+    };
+    let chars: Vec<char> = value.chars().collect();
+    let Some(&quote @ ('"' | '\'')) = chars.first() else {
+        return false;
+    };
+    let mut i = 1;
+    while i < chars.len() {
+        if quote == '"' && chars[i] == '\\' {
+            // `yaml-peg 1.0.9` misparses `\\"` as `\` + escaped `\"`, which
+            // swallows the closing quote and loops at EOF; only allow `\"`.
+            if chars.get(i + 1) != Some(&'"') {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        if quote == '\'' && chars[i] == '\'' && chars.get(i + 1) == Some(&'\'') {
+            i += 2;
+            continue;
+        }
+        if chars[i] == quote {
+            return i + 1 == chars.len();
+        }
+        i += 1;
+    }
+    false
+}
+
 fn scan_frontmatter(source: &str) -> FrontmatterScan {
     let lines = scan_frontmatter_lines(source);
     let first = lines.first().copied().unwrap_or(Line {
@@ -364,6 +492,9 @@ fn scan_frontmatter(source: &str) -> FrontmatterScan {
         Some(close_line) if close_line.index > content_line.index => {
             let range = 0..close_line.content_end;
             let yaml = first.end..close_line.start;
+            if has_unsafe_yaml_line(&source[yaml.clone()]) {
+                return FrontmatterScan::default();
+            }
             FrontmatterScan {
                 block: Some(FrontmatterCandidate { range, yaml }),
                 open: false,

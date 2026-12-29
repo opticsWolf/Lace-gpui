@@ -514,7 +514,7 @@ impl MarkdownView {
     pub fn create_state(&self, cx: &mut App) -> gpui_kit::Entity<TextViewState> {
         let source = self.source.clone();
         let backend = self.backend.clone();
-        let options = self.options.clone();
+        let options = self.parser_options();
         let state = cx.new(move |cx| {
             TextViewState::markdown_with_backend(source.as_ref(), backend, options, cx)
         });
@@ -631,6 +631,18 @@ impl MarkdownView {
         resolve_image_with(&self.media_policy, self.image_override.as_ref(), uri)
     }
 
+    /// The parser options for this view's source: frontmatter is off for a
+    /// leading `---` block that is not closed, safe YAML, because the YAML
+    /// parser loops forever on some malformed ones and would freeze the window.
+    fn parser_options(&self) -> MordantOptions {
+        let mut options = self.options.clone();
+        let scan = lace_markdown::scan_frontmatter(&self.source);
+        if self.source.starts_with("---") && !scan.is_closed() && !scan.open {
+            options.frontmatter = false;
+        }
+        options
+    }
+
     /// Keyed-state identity for this view: the view ID, backend and every
     /// `MordantOptions` parser field. Changing any parser setting reinitializes
     /// the state; changing only source, extensions or media policy keeps it.
@@ -640,7 +652,7 @@ impl MarkdownView {
             MarkdownBackend::Mordant => "mordant",
             _ => "other",
         };
-        let options = &self.options;
+        let options = self.parser_options();
         let config = format!(
             "markdown-view-state:{backend}:gfm={}:frontmatter={}:footnotes={}:math={}:raw_html={}:emoji={}:definition_lists={}:fenced_divs={}:link_attributes={}:auto_heading_ids={}:linkify={}",
             options.gfm,
@@ -671,7 +683,7 @@ impl RenderOnce for MarkdownView {
         let key = self.keyed_state_id();
         let source = self.source.clone();
         let backend = self.backend.clone();
-        let options = self.options.clone();
+        let options = self.parser_options();
         let state = window.use_keyed_state(key, cx, move |_, cx| {
             TextViewState::markdown_with_backend(source.as_ref(), backend, options, cx)
         });

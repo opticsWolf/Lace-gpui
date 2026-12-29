@@ -103,3 +103,7 @@ gpui-base 1.0.0 (crates.io) with one change in `src/scrollbar.rs` paint: the
 track is an 8 px pill inset evenly inside its lane, and the thumb is mapped
 onto the track so its end gaps match its side gaps, matching lace-widgets'
 `Scrollbar`. Hit testing is unchanged. Drop it if gpui-base gains a track inset.
+
+`src/text/format/mordant.rs` leaves a leading `---` block as ordinary Markdown
+when it holds what `yaml-peg` 1.0.9 loops forever or panics on (an unclosed
+quote, for one). Drop it once that parser returns for every input.
