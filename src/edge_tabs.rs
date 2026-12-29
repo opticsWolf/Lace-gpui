@@ -35,7 +35,7 @@ use gpui_kit::gpui::{
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 
-use crate::dock_icons::DockIcon;
+use crate::dock_icons::{tab_icon, tab_label, DockIcon};
 use crate::engine::TabIndicator;
 use crate::typography::TEXT_SIZE;
 
@@ -346,7 +346,10 @@ pub(crate) fn panel_title(
 ) -> AnyElement {
     match PanelHandle::of(panel) {
         Some(handle) => match handle.tab_name(cx) {
-            Some(name) => name.into_any_element(),
+            Some(name) => match tab_icon(panel.panel_id(cx), cx) {
+                Some(icon) => tab_label(Some(icon), name).into_any_element(),
+                None => name.into_any_element(),
+            },
             None => handle.title(window, cx),
         },
         None => SharedString::from(panel.panel_name(cx)).into_any_element(),
@@ -816,12 +819,16 @@ impl EdgeTabBar {
                 && group.is_panel_closable(panel.panel_id(cx), cx);
             let with_close = close && selected;
 
-            // The cramped minimum follows the label text: the tab name, or
-            // else the panel name, which a title element is taken to show
-            // after a Lace tab icon.
+            // The cramped minimum follows the label text: the tab name, after
+            // the panel's icon if it has one, or else the panel name, which a
+            // title element is taken to show after a Lace tab icon.
             let handle = PanelHandle::of(&panel);
             let tab_name = handle.as_ref().and_then(|handle| handle.tab_name(cx));
-            let icon = if handle.is_some() && tab_name.is_none() { TAB_ICON_ROOM } else { px(0.) };
+            let has_icon = match tab_name {
+                Some(_) => tab_icon(panel.panel_id(cx), cx).is_some(),
+                None => handle.is_some(),
+            };
+            let icon = if has_icon { TAB_ICON_ROOM } else { px(0.) };
             let label = tab_name.unwrap_or_else(|| SharedString::from(panel.panel_name(cx).to_string()));
             let title_min = title_minimum(&label, icon, factor, window);
             // The tab keeps its padding, outline and close box whole; only

@@ -4,8 +4,15 @@
 //! gpui renders an SVG as a mask in the element's text colour, so each icon
 //! takes the colour of the button it sits in, as Lace's tinted icons do.
 
+use std::collections::HashMap;
+
+use gpui_kit::base::dock::PanelId;
+use gpui_kit::component::dock::BasePanel;
 use gpui_kit::component::Icon;
-use gpui_kit::gpui::{div, prelude::FluentBuilder as _, px, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::gpui::{
+    div, prelude::FluentBuilder as _, px, App, Entity, Global, IntoElement, ParentElement as _,
+    Styled as _,
+};
 
 /// One of Lace's dock icons (`lace/resources/lace_icons`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,9 +114,10 @@ impl From<DockIcon> for Icon {
 
 /// A tab label with Lace's leading icon: `icon` at 16px, 6px before the text.
 ///
-/// gpui-kit panels have no icon of their own, so a panel that wants one
-/// returns this from its `Panel::title`. The text may shrink, so a cramped
-/// tab elides it after the icon.
+/// gpui-kit panels have no icon of their own. A panel with a `tab_name` gets
+/// one with [`set_tab_icon`]; one without returns this from its
+/// `Panel::title`. The text may shrink, so a cramped tab elides it after the
+/// icon.
 pub fn tab_label(icon: Option<Icon>, label: impl IntoElement) -> impl IntoElement {
     div()
         .flex()
@@ -118,6 +126,42 @@ pub fn tab_label(icon: Option<Icon>, label: impl IntoElement) -> impl IntoElemen
         .gap(px(6.))
         .when_some(icon, |this, icon| this.child(icon.size(px(16.)).flex_none()))
         .child(div().flex_shrink(1.).min_w_0().overflow_hidden().child(label))
+}
+
+/// The icons panels carry on their tabs, by panel.
+#[derive(Default)]
+struct TabIcons(HashMap<PanelId, Icon>);
+
+impl Global for TabIcons {}
+
+/// Put `icon` before the name of `panel` wherever Lace shows it: on its dock
+/// tab, on its sidebar tab, over its slide-out and on the pane being dragged.
+/// `None` takes it off. It can change at any time, and goes with the panel.
+///
+/// It stands beside the panel's `tab_name`. A panel without one draws its
+/// whole label itself, in `Panel::title` ([`tab_label`]).
+pub fn set_tab_icon<P: BasePanel>(panel: &Entity<P>, icon: Option<Icon>, cx: &mut App) {
+    let id = PanelId::from(panel.entity_id());
+    let icons = &mut cx.default_global::<TabIcons>().0;
+    let new = match icon {
+        Some(icon) => icons.insert(id, icon).is_none(),
+        None => {
+            icons.remove(&id);
+            false
+        }
+    };
+    if new {
+        cx.observe_release(panel, move |_, cx| {
+            cx.default_global::<TabIcons>().0.remove(&id);
+        })
+        .detach();
+    }
+    cx.notify(panel.entity_id());
+}
+
+/// The icon [`set_tab_icon`] gave `panel`.
+pub fn tab_icon(panel: PanelId, cx: &App) -> Option<Icon> {
+    cx.try_global::<TabIcons>()?.0.get(&panel).cloned()
 }
 
 #[cfg(test)]

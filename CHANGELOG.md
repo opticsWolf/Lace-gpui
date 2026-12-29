@@ -6,6 +6,13 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `dock_icons::set_tab_icon`: an icon before a panel's name, on its dock tab,
+  its sidebar tab, the title over its slide-out and the pane being dragged. It
+  can change while the panel is open. Until now a panel with a `tab_name` had
+  a plain dock tab, and its sidebar icon was fixed when it was made pinnable.
+
 ## [0.5.10] - 2026-12-29
 
 ### Fixed

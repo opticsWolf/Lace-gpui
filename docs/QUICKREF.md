@@ -547,6 +547,7 @@ from drop targets or `load_bands`.
 | `placeholder::missing_panel_view(title, detail, cx)` | The equivalent body for a rail or floating missing entry |
 | `dock_icons::DockIcon::*.icon()` | Lace's embedded tabler dock icons; `DockIcon::svg()` / `.stem()` are also public |
 | `dock_icons::tab_label(icon, label)` | A tab label with an icon |
+| `dock_icons::set_tab_icon(&panel, Some(icon), cx)` | An icon before the `tab_name` of a panel, on dock tabs, sidebar tabs and slide-outs; `None` takes it off. `tab_icon(panel_id, cx)` reads it |
 | `icons::register(IconSet::from_static("app", ICONS), cx)` | The named icon provider. `icons::lookup("undo", cx)` takes a bare stem (first registered set that has it; `lace-dock` is always last) or `"set/stem"`. `IconSet::from_dir` reads a folder. `icons::element(svg, size, color)` draws an SVG mask |
 
 ## Widgets

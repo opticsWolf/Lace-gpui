@@ -41,7 +41,7 @@ use crate::edge_bands::{self, BandEdge, DockBandsState, EdgeBand, BAND_HEIGHT};
 use crate::floating::FloatingPane;
 use crate::restore::DockSpot;
 
-use crate::dock_icons::DockIcon;
+use crate::dock_icons::{tab_icon, tab_label, DockIcon};
 use crate::edge_tabs::{chrome_button, PinTarget, TITLE_BUTTON, TITLE_BUTTON_GAP};
 use crate::typography::TEXT_SIZE;
 use crate::engine::SideTabFlat;
@@ -902,7 +902,8 @@ impl Sidebars {
         }
     }
 
-    /// Allow `panel` to be pinned, with `icon` on its sidebar tab.
+    /// Allow `panel` to be pinned, with `icon` on its sidebar tab. An icon
+    /// from [`crate::dock_icons::set_tab_icon`] goes before this one.
     pub fn pinnable<P: BasePanel>(&mut self, panel: &Entity<P>, icon: Option<Icon>) {
         let remove = crate::restore::remover(panel);
         self.pinnable
@@ -1470,7 +1471,7 @@ impl Sidebars {
         let active = self.open == Some(id);
         let text_color = if active { style.tab_text_active } else { style.tab_text };
         let name = panel_name(&pinned.view, cx);
-        let icon = self.pinnable.get(&id).and_then(|p| p.icon.clone());
+        let icon = tab_icon(id, cx).or_else(|| self.pinnable.get(&id).and_then(|p| p.icon.clone()));
         let thickness = rail_tab_thickness(style);
 
         let text = window.text_style();
@@ -1661,7 +1662,7 @@ impl Sidebars {
                     .font_weight(FontWeight::BOLD)
                     .text_size(TEXT_SIZE)
                     .text_color(style.title_text)
-                    .child(name),
+                    .child(tab_label(tab_icon(id, cx), name)),
             )
             .child(
                 chrome_button("lace-sidebar-unpin", DockIcon::Unpin, TITLE_BUTTON)
