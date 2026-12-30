@@ -6,6 +6,8 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.11] - 2026-12-30
+
 ### Added
 
 - `dock_icons::set_tab_icon`: an icon before a panel's name, on its dock tab,
