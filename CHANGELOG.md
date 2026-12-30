@@ -6,6 +6,14 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.12] - 2026-12-30
+
+### Fixed
+
+- Text fields, spin boxes and the like have a visible outline in Cream. It was
+  held to a contrast on the window only, and the nearest colour that had it was
+  almost the field's own white. Outlines now show on the field too.
+
 ## [0.5.11] - 2026-12-30
 
 ### Added
