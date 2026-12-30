@@ -68,7 +68,7 @@ pub fn button_face(style: &LaceStyle, s: State, kind: ButtonKind) -> Face {
         (fill, None, pal.button_text)
     } else {
         let fill = p::state_fill(s, base);
-        let line = p::legible(style, s, p::stroke(style, s, base), style.border_ratio(), None);
+        let line = p::outline(style, s, base);
         (Some(fill), Some(line), pal.button_text)
     };
     let ring = (s.has_focus() && style.focus_width > 0.0).then(|| p::focus_ring(style, s));
@@ -185,7 +185,7 @@ pub fn frame_line(style: &LaceStyle, s: State) -> Rgba {
 
 /// A 1 px separation line on `surface` (`_containers._line`).
 pub fn line_on(style: &LaceStyle, s: State, surface: Rgba) -> Rgba {
-    p::legible(style, s, p::stroke(style, s, surface), style.border_ratio(), None)
+    p::outline(style, s, surface)
 }
 
 // ---------------------------------------------------------------------------
@@ -213,7 +213,7 @@ pub fn field(style: &LaceStyle, s: State) -> Field {
     let line = if s.has_focus() {
         Some(p::legible(style, s, pal.accent, style.ui_ratio(), None))
     } else if style.field_outline {
-        Some(p::legible(style, s, p::stroke(style, s, base), style.border_ratio(), None))
+        Some(p::outline(style, s, base))
     } else {
         None
     };
@@ -600,6 +600,21 @@ mod tests {
                 let f = button_face(&st, s, ButtonKind::Default);
                 let r = contrast_ratio(f.text, f.fill.unwrap());
                 assert!(r >= 3.0 - 1e-6, "{}: default label {r:.2}", st.name);
+            }
+        }
+    }
+
+    /// Cream's field outline was all but the field's own white.
+    #[test]
+    fn field_outlines_show_on_the_window_and_on_the_field() {
+        for base in styles() {
+            for st in [base.clone(), base.modernized()] {
+                let f = field(&st, State::NORMAL);
+                let line = f.line.unwrap();
+                for (on, surface) in [("window", st.active.window), ("field", f.fill)] {
+                    let r = contrast_ratio(line, surface);
+                    assert!(r >= st.border_ratio() - 0.02, "{}: outline on the {on} {r:.2}", st.name);
+                }
             }
         }
     }

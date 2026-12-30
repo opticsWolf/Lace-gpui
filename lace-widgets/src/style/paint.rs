@@ -156,6 +156,7 @@ enum Op {
     Step,
     On,
     Ensure,
+    Outline,
 }
 
 type Key = (Op, Rgba, Rgba, Rgba, u64);
@@ -232,6 +233,32 @@ pub fn legible(style: &LaceStyle, s: State, c: Rgba, ratio: f64, surface: Option
     let ratio = if s.disabled { ratio.min(DISABLED_RATIO) } else { ratio };
     let bg = surface.unwrap_or(style.pal(s).window);
     ensure(c, bg, ratio)
+}
+
+/// The outline of a face filled with `fill`: its [`stroke`], lifted to the
+/// border floor on the window and visible on `fill` as well.
+///
+/// The nearest colour that clears the floor on the window can be the fill's
+/// own: on a window a little darker than a white field, that is almost white.
+/// The outline then goes the text's way until it clears the floor on both.
+pub fn outline(style: &LaceStyle, s: State, fill: Rgba) -> Rgba {
+    let ratio = style.border_ratio();
+    let line = legible(style, s, stroke(style, s, fill), ratio, None);
+    let ratio = if s.disabled { ratio.min(DISABLED_RATIO) } else { ratio };
+    let pal = style.pal(s);
+    let (text, window) = (pal.text, pal.window);
+    memo((Op::Outline, fill, line, window, ratio.to_bits()), || {
+        if color::contrast_ratio(line, fill) >= ratio {
+            return line;
+        }
+        (1..=100)
+            .map(|i| color::mix(fill, text, f64::from(i) / 100.0))
+            .find(|c| {
+                color::contrast_ratio(*c, fill) >= ratio
+                    && color::contrast_ratio(*c, window) >= ratio
+            })
+            .unwrap_or(line)
+    })
 }
 
 /// `fill` with the hover or pressed lightness step the state asks for. A
