@@ -130,6 +130,7 @@ pub struct CheckBox {
     value: CheckState,
     tristate: bool,
     disabled: bool,
+    wrap: bool,
     forced: Option<State>,
     on_change: Option<Toggle>,
 }
@@ -143,6 +144,7 @@ impl CheckBox {
             value: CheckState::Unchecked,
             tristate: false,
             disabled: false,
+            wrap: false,
             forced: None,
             on_change: None,
         }
@@ -163,6 +165,13 @@ impl CheckBox {
     /// The full check state.
     pub fn value(mut self, value: CheckState) -> Self {
         self.value = value;
+        self
+    }
+
+    /// Break a label that is wider than the room there is into lines, and
+    /// grow taller for them, instead of running out of it.
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
         self
     }
 
@@ -204,19 +213,27 @@ impl RenderOnce for CheckBox {
         let style = cx.lace().clone();
         let text = style.pal(s).window_text;
         let ring = s.has_focus().then(|| crate::style::paint::focus_ring(&style, s));
+        let height = px(style.control_height - 4.0 * style.font_scale);
+        let wrap = self.wrap;
         let el = div()
             .id(self.id.clone())
             .flex()
-            .flex_none()
             .items_center()
             .gap(px(LABEL_GAP * style.font_scale))
-            .h(px(style.control_height - 4.0 * style.font_scale))
+            .map(|d| if wrap { d.min_w_0().min_h(height) } else { d.flex_none().h(height) })
             .px(px(2. * style.font_scale))
             .rounded(px(style.control_radius))
             .text_size(px(style.font_size))
             .text_color(hsla(text))
             .child(check_indicator(&style, s, INDICATOR * style.font_scale))
-            .when_some(self.label, |d, l| d.child(l))
+            .when_some(self.label, |d, l| {
+                if wrap {
+                    let line = px(style.font_size * WRAPPED_LINE);
+                    d.child(div().min_w_0().whitespace_normal().line_height(line).child(l))
+                } else {
+                    d.child(l)
+                }
+            })
             .when_some(ring, |d, r| d.border(px(1.)).border_color(hsla(r)));
         let el = ix.bind(el, s.disabled);
         match self.on_change {
@@ -238,6 +255,9 @@ impl RenderOnce for CheckBox {
 }
 
 type RadioSelect = dyn Fn(&mut Window, &mut App);
+
+/// Line height of a wrapped label, times its text size.
+const WRAPPED_LINE: f32 = 1.35;
 
 /// A `QRadioButton`.
 #[derive(IntoElement)]

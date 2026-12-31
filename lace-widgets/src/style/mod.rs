@@ -456,7 +456,7 @@ pub fn sync_kit_scrollbar(cx: &mut App) {
 }
 
 /// The smallest and largest central font scale.
-pub const FONT_SCALE_RANGE: (f32, f32) = (0.75, 2.0);
+pub const FONT_SCALE_RANGE: (f32, f32) = (0.75, 1.5);
 
 /// The central font scale every widget is drawn at (Qt's application font
 /// grown or shrunk): Lace's styles and the kit's rem both follow it.

@@ -45,7 +45,7 @@ use gpui_kit::gpui::{
 use crate::edge_tabs::{chrome_button, panel_title, TabEdgeStyle, TITLE_BUTTON, TITLE_BUTTON_GAP};
 use crate::engine::TabIndicator;
 use crate::sidebar::{PanelResolver, RestoreReport, Sidebars};
-use crate::typography::TEXT_SIZE;
+use crate::typography::{scaled, TEXT_SIZE};
 
 /// The drop overlay colours of the installed theme: Lace's `OVERLAY`
 /// category. [`crate::skin`] installs it with every theme.
@@ -724,7 +724,7 @@ impl FloatingLayer {
             .h(strip)
             .pl(px(10.))
             .pr(px(6.))
-            .gap(TITLE_BUTTON_GAP)
+            .gap(scaled(TITLE_BUTTON_GAP, cx))
             .bg(bar)
             .child(
                 div()
@@ -740,7 +740,7 @@ impl FloatingLayer {
                 chrome_button(
                     "lace-floating-forget",
                     crate::dock_icons::DockIcon::Close,
-                    TITLE_BUTTON,
+                    scaled(TITLE_BUTTON, cx),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.forget_missing(&key.clone(), cx);
@@ -806,7 +806,7 @@ impl Render for FloatingLayer {
                     .h(strip)
                     .pl(px(10.))
                     .pr(px(6.))
-                    .gap(TITLE_BUTTON_GAP)
+                    .gap(scaled(TITLE_BUTTON_GAP, cx))
                     .bg(bar)
                     .child(
                         div()
@@ -822,7 +822,7 @@ impl Render for FloatingLayer {
                         chrome_button(
                             "lace-floating-dock",
                             crate::dock_icons::DockIcon::Dock,
-                            TITLE_BUTTON,
+                            scaled(TITLE_BUTTON, cx),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.dock(&key.clone(), window, cx);

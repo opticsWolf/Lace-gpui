@@ -11,13 +11,14 @@
 
 use std::rc::Rc;
 
-use gpui_kit::gpui::{App, IntoElement as _};
+use gpui_kit::gpui::{rems, svg as svg_element, App, IntoElement as _, Styled as _};
 
 pub use lace_gpui::icons::*;
 
 use crate::controls::Icon;
 
-/// The size widgets draw an icon at, px (Qt's 16 px small icon).
+/// The size widgets draw an icon at, px (Qt's 16 px small icon) at font
+/// scale 1.
 pub const SIZE: f32 = 16.0;
 
 /// The registered icon `name` (see [`Icons::lookup`]) as a widget icon,
@@ -26,7 +27,13 @@ pub fn named(name: &str, cx: &App) -> Option<Icon> {
     lookup(name, cx).map(|svg| icon(svg, SIZE))
 }
 
-/// `svg` as a widget icon, `size` px.
+/// `svg` as a widget icon, `size` px at font scale 1. It grows with the text
+/// beside it, as the central font scale and [`with_font_scale`] set it.
+///
+/// [`with_font_scale`]: crate::with_font_scale
 pub fn icon(svg: Svg, size: f32) -> Icon {
-    Rc::new(move |color| element(&svg, size, color).into_any_element())
+    let side = rems(size / 16.0);
+    Rc::new(move |color| {
+        svg_element().data(&svg).flex_none().size(side).text_color(color).into_any_element()
+    })
 }

@@ -30,7 +30,7 @@ use gpui_kit::base::Placement;
 use gpui_kit::component::Icon;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::gpui::{
-    canvas, div, font, prelude::FluentBuilder as _, px, svg, AnyElement, App, AppContext as _,
+    canvas, div, font, prelude::FluentBuilder as _, px, rems, svg, AnyElement, App, AppContext as _,
     Bounds, Context, Entity, FocusHandle, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement,
     KeyDownEvent, linear_color_stop, linear_gradient, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
     Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
@@ -43,7 +43,7 @@ use crate::restore::DockSpot;
 
 use crate::dock_icons::{tab_icon, tab_label, DockIcon};
 use crate::edge_tabs::{chrome_button, PinTarget, TITLE_BUTTON, TITLE_BUTTON_GAP};
-use crate::typography::TEXT_SIZE;
+use crate::typography::{scaled, TEXT_SIZE};
 use crate::engine::SideTabFlat;
 use crate::geometry::GeometryDockSkin;
 
@@ -395,8 +395,14 @@ struct PillOutline {
 
 impl SidebarStyle {
     /// The style the running app installed, or the default.
+    /// Its rails and title bar are as large as the app's font size asks.
     pub fn current(cx: &App) -> Self {
-        cx.try_global::<Self>().copied().unwrap_or_default()
+        let style = cx.try_global::<Self>().copied().unwrap_or_default();
+        Self {
+            rail: scaled(style.rail, cx),
+            title_height: scaled(style.title_height, cx),
+            ..style
+        }
     }
 
     /// The outline of a pill rail tab: the rail's tab-line width and colours,
@@ -1495,7 +1501,7 @@ impl Sidebars {
             .width
             .ceil();
 
-        let icon_el = icon.map(|icon| icon.size(px(16.)).flex_none().text_color(text_color));
+        let icon_el = icon.map(|icon| icon.size(rems(1.)).flex_none().text_color(text_color));
         let label: AnyElement = if edge.vertical() {
             let length = width + px(2.);
             svg()
@@ -1651,7 +1657,7 @@ impl Sidebars {
             .h(style.title_height)
             .pl(px(10.))
             .pr(px(6.))
-            .gap(TITLE_BUTTON_GAP)
+            .gap(scaled(TITLE_BUTTON_GAP, cx))
             .child(
                 div()
                     .flex_1()
@@ -1665,7 +1671,7 @@ impl Sidebars {
                     .child(tab_label(tab_icon(id, cx), name)),
             )
             .child(
-                chrome_button("lace-sidebar-unpin", DockIcon::Unpin, TITLE_BUTTON)
+                chrome_button("lace-sidebar-unpin", DockIcon::Unpin, scaled(TITLE_BUTTON, cx))
                     .tooltip("Unpin from Sidebar")
                     .on_click(cx.listener(move |this, _, window, cx| this.unpin(id, window, cx))),
             )
@@ -1673,7 +1679,7 @@ impl Sidebars {
                 chrome_button(
                     "lace-sidebar-maximize",
                     if maximized { DockIcon::Restore } else { DockIcon::Maximize },
-                    TITLE_BUTTON,
+                    scaled(TITLE_BUTTON, cx),
                 )
                 .tooltip(if maximized { "Restore" } else { "Maximize" })
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1683,7 +1689,7 @@ impl Sidebars {
             )
             .when(closable, |this| {
                 this.child(
-                    chrome_button("lace-sidebar-close", DockIcon::Close, TITLE_BUTTON)
+                    chrome_button("lace-sidebar-close", DockIcon::Close, scaled(TITLE_BUTTON, cx))
                         .tooltip("Close")
                         .on_click(cx.listener(move |this, _, _, cx| this.close_pinned(id, cx))),
                 )
@@ -1862,7 +1868,7 @@ impl Sidebars {
             .h(style.title_height)
             .pl(px(10.))
             .pr(px(6.))
-            .gap(TITLE_BUTTON_GAP)
+            .gap(scaled(TITLE_BUTTON_GAP, cx))
             .child(
                 div()
                     .flex_1()
@@ -1876,7 +1882,7 @@ impl Sidebars {
                     .child(key.clone()),
             )
             .child(
-                chrome_button("lace-sidebar-missing-close", DockIcon::Close, TITLE_BUTTON)
+                chrome_button("lace-sidebar-missing-close", DockIcon::Close, scaled(TITLE_BUTTON, cx))
                     .tooltip("Forget This Entry")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.forget_missing(&key.clone(), cx);

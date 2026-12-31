@@ -10,7 +10,7 @@ use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::BasePanel;
 use gpui_kit::component::Icon;
 use gpui_kit::gpui::{
-    div, prelude::FluentBuilder as _, px, App, Entity, Global, IntoElement, ParentElement as _,
+    div, prelude::FluentBuilder as _, rems, App, Entity, Global, IntoElement, ParentElement as _,
     Styled as _,
 };
 
@@ -112,7 +112,8 @@ impl From<DockIcon> for Icon {
     }
 }
 
-/// A tab label with Lace's leading icon: `icon` at 16px, 6px before the text.
+/// A tab label with Lace's leading icon: `icon` at 16px, 6px before the text,
+/// both growing with the app's font size.
 ///
 /// gpui-kit panels have no icon of their own. A panel with a `tab_name` gets
 /// one with [`set_tab_icon`]; one without returns this from its
@@ -123,8 +124,8 @@ pub fn tab_label(icon: Option<Icon>, label: impl IntoElement) -> impl IntoElemen
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.))
-        .when_some(icon, |this, icon| this.child(icon.size(px(16.)).flex_none()))
+        .gap(rems(6. / 16.))
+        .when_some(icon, |this, icon| this.child(icon.size(rems(1.)).flex_none()))
         .child(div().flex_shrink(1.).min_w_0().overflow_hidden().child(label))
 }
 

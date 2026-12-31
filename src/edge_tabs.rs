@@ -37,7 +37,7 @@ use gpui_kit::gpui::{
 
 use crate::dock_icons::{tab_icon, tab_label, DockIcon};
 use crate::engine::TabIndicator;
-use crate::typography::TEXT_SIZE;
+use crate::typography::{font_scale, scaled, TEXT_SIZE};
 
 /// The tab-strip edge geometry of the installed theme.
 ///
@@ -133,8 +133,10 @@ impl Global for TabEdgeStyle {}
 
 impl TabEdgeStyle {
     /// The style the running app installed, or the stock look.
+    /// Its strip is as high as the app's font size asks.
     pub fn current(cx: &App) -> Self {
-        cx.try_global::<Self>().copied().unwrap_or_default()
+        let style = cx.try_global::<Self>().copied().unwrap_or_default();
+        Self { height: scaled(style.height, cx), ..style }
     }
 
     /// Install `style` for every dock in the app.
@@ -271,9 +273,11 @@ const PILL_HOVER_SHADOW: f32 = 0.45;
 pub(crate) fn pill_corner(requested: Pixels, height: Pixels) -> Pixels {
     requested.max(px(0.)).min((height / 2.).max(px(0.)))
 }
-/// The ‹ › pair's share of the strip: its 4px lead, two title buttons and
-/// the 2px between them.
-const TAB_ARROWS_WIDTH: Pixels = px(4. + 22. + 2. + 22.);
+/// The ‹ › pair's share of the strip at font scale `scale`: its 4px lead, two
+/// title buttons and the 2px between them.
+fn arrows_width(scale: f32) -> Pixels {
+    px(4. + 2.) + TITLE_BUTTON * (2. * scale)
+}
 /// How much room the tabs must have to spare before the arrows go again.
 const ARROW_HOLD: Pixels = px(8.);
 /// A title may shrink to this multiple of its elided stub (two characters
@@ -407,12 +411,21 @@ impl TabOverflow {
     /// arrows take their own width from the row, so once up they stay only
     /// while the tabs would still overflow without them: they go as soon as
     /// the tabs fit again, not once they fit beside the arrows.
-    pub fn from_excess(tabs: usize, excess: Pixels, was_shown: bool, back: bool, forward: bool) -> Self {
+    ///
+    /// `scale` is the app's font scale, which the arrows are drawn at.
+    pub fn from_excess(
+        tabs: usize,
+        excess: Pixels,
+        was_shown: bool,
+        back: bool,
+        forward: bool,
+        scale: f32,
+    ) -> Self {
         let slack = px(0.5);
         // Once up, they hold until the tabs fit with `ARROW_HOLD` to
         // spare: a resize that ends right at the threshold would otherwise
         // bring them up and take them down on alternate frames.
-        let room = if was_shown { TAB_ARROWS_WIDTH - ARROW_HOLD } else { px(0.) };
+        let room = if was_shown { arrows_width(scale) - ARROW_HOLD } else { px(0.) };
         let shown = tabs > 1 && excess > room + slack;
         Self {
             shown,
@@ -427,7 +440,7 @@ impl TabOverflow {
     /// while the row is scrolled at all, forward until the last tab sits
     /// where the forward arrow puts it. That end is the last tab, not the
     /// scroll extent.
-    fn of(scroll: &ScrollHandle, tabs: usize, was_shown: bool) -> Self {
+    fn of(scroll: &ScrollHandle, tabs: usize, was_shown: bool, scale: f32) -> Self {
         let slack = px(0.5);
         let offset = scroll.offset().x;
         let end = tabs
@@ -440,6 +453,7 @@ impl TabOverflow {
             was_shown,
             offset < -slack,
             end.is_some_and(|end| offset > end + slack),
+            scale,
         )
     }
 }
@@ -599,21 +613,22 @@ impl EdgeTabBar {
             && active_id.is_some_and(|id| group.is_panel_closable(id, cx));
         let buttons = handle.and_then(|handle| handle.toolbar_buttons(window, cx));
         let panel = handle.map(|handle| handle.panel());
+        let button_size = scaled(TITLE_BUTTON, cx);
 
         div()
             .flex()
             .items_center()
-            .gap(TITLE_BUTTON_GAP)
+            .gap(scaled(TITLE_BUTTON_GAP, cx))
             .occlude()
             .when_some(buttons, |this, buttons| {
                 this.children(
                     buttons
                         .into_iter()
-                        .map(|button| button.with_size(TITLE_BUTTON).ghost().tab_stop(false)),
+                        .map(|button| button.with_size(button_size).ghost().tab_stop(false)),
                 )
             })
             .child(
-                chrome_button("lace-dock-menu", DockIcon::TabsMenu, TITLE_BUTTON)
+                chrome_button("lace-dock-menu", DockIcon::TabsMenu, button_size)
                     .dropdown_menu(move |menu, window, cx| {
                         menu.when_some(panel.clone(), |menu, panel| {
                             panel.dropdown_menu(menu, window, cx)
@@ -636,7 +651,7 @@ impl EdgeTabBar {
                     .filter(|(id, pin)| !zoomed && pin.can_pin(*id, cx)),
                 |this, (id, pin)| {
                     this.child(
-                        chrome_button("lace-dock-pin", DockIcon::Pin, TITLE_BUTTON)
+                        chrome_button("lace-dock-pin", DockIcon::Pin, button_size)
                             .tooltip("Pin to Sidebar")
                             .on_click(move |event, window, cx| {
                                 pin.pin(id, event.position(), window, cx)
@@ -651,7 +666,7 @@ impl EdgeTabBar {
                     (DockIcon::Maximize, "Maximize")
                 };
                 this.child(
-                    chrome_button("lace-dock-maximize", icon, TITLE_BUTTON)
+                    chrome_button("lace-dock-maximize", icon, button_size)
                         .tooltip(tooltip)
                         .on_click({
                             let group = group.clone();
@@ -661,7 +676,7 @@ impl EdgeTabBar {
             })
             .when_some(active_id.filter(|_| close_active), |this, id| {
                 this.child(
-                    chrome_button("lace-dock-close", DockIcon::Close, TITLE_BUTTON)
+                    chrome_button("lace-dock-close", DockIcon::Close, button_size)
                         .tooltip("Close")
                         .on_click({
                             let group = group.clone();
@@ -741,7 +756,7 @@ impl EdgeTabBar {
         // margin, so the pills stay centred) to leave the pill's modern
         // shadow room without clipping it at the row's content mask.
         let bar_height = edges.bar_height();
-        let pill_height = (edges.height - PILL_HEIGHT_TRIM).max(px(0.));
+        let pill_height = (edges.height - scaled(PILL_HEIGHT_TRIM, cx)).max(px(0.));
         let pill_line = edges.pill_line_width();
         let pill_radius = pill_corner(edges.pill_radius.unwrap_or(edges.radius), pill_height);
         let controls_h = bar_height - rule;
@@ -777,9 +792,10 @@ impl EdgeTabBar {
             && bottom.is_none()
             && (!outlined || edges.below_title)
             && corner > edges.radius;
+        let scale = font_scale(cx);
         let first_visible = visible.first().copied();
         let tab_n = visible.len();
-        let overflow = TabOverflow::of(&self.scroll, tab_n, self.overflow.get().shown);
+        let overflow = TabOverflow::of(&self.scroll, tab_n, self.overflow.get().shown, font_scale(cx));
         // Lace tabs elide before the row scrolls: each may shrink to its
         // cramped minimum, a lone one down to its stub.
         let factor = if tab_n > 1 { CRAMPED_FACTOR } else { 1. };
@@ -794,10 +810,12 @@ impl EdgeTabBar {
         } else {
             px(0.)
         };
-        let lead = TAB_LEAD - border;
-        let close_box_pad = (px(24.) - TAB_CLOSE_BUTTON) / 2.;
-        let tail = TAB_TAIL - border;
-        let tab_gap = TAB_BEFORE_CLOSE + close_box_pad;
+        let lead = scaled(TAB_LEAD, cx) - border;
+        let close_button = scaled(TAB_CLOSE_BUTTON, cx);
+        let close_box_pad = scaled(px(24.) - TAB_CLOSE_BUTTON, cx) / 2.;
+        let tail = scaled(TAB_TAIL, cx) - border;
+        let before_close = scaled(TAB_BEFORE_CLOSE, cx);
+        let tab_gap = before_close + close_box_pad;
         self.overflow.set(overflow);
 
         let mut tabs: Vec<AnyElement> = Vec::with_capacity(visible.len() + 1);
@@ -828,7 +846,7 @@ impl EdgeTabBar {
                 Some(_) => tab_icon(panel.panel_id(cx), cx).is_some(),
                 None => handle.is_some(),
             };
-            let icon = if has_icon { TAB_ICON_ROOM } else { px(0.) };
+            let icon = if has_icon { scaled(TAB_ICON_ROOM, cx) } else { px(0.) };
             let label = tab_name.unwrap_or_else(|| SharedString::from(panel.panel_name(cx).to_string()));
             let title_min = title_minimum(&label, icon, factor, window);
             // The tab keeps its padding, outline and close box whole; only
@@ -836,13 +854,13 @@ impl EdgeTabBar {
             let pad_right = if with_close {
                 tail + close_box_pad
             } else {
-                TAB_BEFORE_CLOSE + tail
+                before_close + tail
             };
             let tab_min = lead
                 + pad_right
                 + border * 2.
                 + title_min
-                + if with_close { tab_gap + TAB_CLOSE_BUTTON } else { px(0.) };
+                + if with_close { tab_gap + close_button } else { px(0.) };
 
             let tab = div()
                 .id(("lace-edge-tab", ix))
@@ -956,7 +974,7 @@ impl EdgeTabBar {
                     let group = group.clone();
                     let id = panel.panel_id(cx);
                     this.child(
-                        chrome_button(("lace-close-tab", ix), DockIcon::CloseTab, TAB_CLOSE_BUTTON)
+                        chrome_button(("lace-close-tab", ix), DockIcon::CloseTab, close_button)
                             .flex_none()
                             .ml(tab_gap)
                             .on_click(move |_, window, cx| {
@@ -1072,10 +1090,11 @@ impl EdgeTabBar {
 
         // Lace's ‹ › tab scroll arrows, after the tabs and before the
         // title-bar buttons.
+        let button_size = scaled(TITLE_BUTTON, cx);
         let arrows = overflow.shown.then(|| {
             let arrow = |id: &'static str, icon: DockIcon, tip: &'static str, enabled: bool, back: bool| {
                 let scroll = self.scroll.clone();
-                chrome_button(id, icon, TITLE_BUTTON)
+                chrome_button(id, icon, button_size)
                     .disabled(!enabled)
                     .tooltip(tip)
                     .on_click(move |_, window, _| {
@@ -1109,7 +1128,7 @@ impl EdgeTabBar {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(TITLE_BUTTON_GAP)
+                .gap(scaled(TITLE_BUTTON_GAP, cx))
                 .pl_2()
                 .pr(px(6.))
                 .h(controls_h)
@@ -1233,7 +1252,7 @@ impl EdgeTabBar {
                 let scroll = self.scroll.clone();
                 canvas(
                     move |_, window, _| {
-                        if TabOverflow::of(&scroll, tab_n, overflow.shown) != overflow {
+                        if TabOverflow::of(&scroll, tab_n, overflow.shown, scale) != overflow {
                             window.on_next_frame(|window, _| window.refresh());
                         }
                     },
@@ -1327,25 +1346,25 @@ mod tests {
     #[test]
     fn arrows_follow_lace_overflow_rules() {
         // Tabs that fit: no arrows.
-        assert!(!TabOverflow::from_excess(3, px(0.), false, false, false).shown);
+        assert!(!TabOverflow::from_excess(3, px(0.), false, false, false, 1.).shown);
         // A lone tab never scrolls, however narrow the strip.
-        assert!(!TabOverflow::from_excess(1, px(80.), false, false, true).shown);
+        assert!(!TabOverflow::from_excess(1, px(80.), false, false, true, 1.).shown);
         // The first pixel of overflow brings the arrows up.
-        assert!(TabOverflow::from_excess(3, px(1.), false, false, true).shown);
+        assert!(TabOverflow::from_excess(3, px(1.), false, false, true, 1.).shown);
         // At the start only the right arrow works, at the end only the left.
-        let start = TabOverflow::from_excess(3, px(80.), false, false, true);
+        let start = TabOverflow::from_excess(3, px(80.), false, false, true, 1.);
         assert_eq!((start.shown, start.left, start.right), (true, false, true));
-        let end = TabOverflow::from_excess(3, px(80.), true, true, false);
+        let end = TabOverflow::from_excess(3, px(80.), true, true, false, 1.);
         assert_eq!((end.left, end.right), (true, false));
-        let middle = TabOverflow::from_excess(3, px(80.), true, true, true);
+        let middle = TabOverflow::from_excess(3, px(80.), true, true, true, 1.);
         assert_eq!((middle.left, middle.right), (true, true));
         // Once up, the arrows go once the tabs would fit without them with
         // `ARROW_HOLD` to spare, not only once they fit beside them.
-        let fits_without = super::TAB_ARROWS_WIDTH - super::ARROW_HOLD - px(1.);
-        assert!(!TabOverflow::from_excess(3, fits_without, true, true, false).shown);
-        assert!(TabOverflow::from_excess(3, fits_without, false, true, false).shown);
+        let fits_without = super::arrows_width(1.) - super::ARROW_HOLD - px(1.);
+        assert!(!TabOverflow::from_excess(3, fits_without, true, true, false, 1.).shown);
+        assert!(TabOverflow::from_excess(3, fits_without, false, true, false, 1.).shown);
         // Just inside the hold they stay up.
-        let held = super::TAB_ARROWS_WIDTH - px(1.);
-        assert!(TabOverflow::from_excess(3, held, true, true, false).shown);
+        let held = super::arrows_width(1.) - px(1.);
+        assert!(TabOverflow::from_excess(3, held, true, true, false, 1.).shown);
     }
 }

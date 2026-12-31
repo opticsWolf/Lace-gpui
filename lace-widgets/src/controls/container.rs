@@ -620,7 +620,8 @@ pub fn popup_panel(style: &LaceStyle) -> Div {
         .text_size(px(style.font_size))
 }
 
-/// Width of a menu item's leading column (icon, check mark or dot), px.
+/// Width of a menu item's leading column (icon, check mark or dot), px. This
+/// and the sizes below are those at font scale 1, and grow with the text.
 pub const MENU_LEAD: f32 = 22.0;
 /// Width of the column before it that holds the check mark in a menu whose
 /// checkable items have icons, px.
@@ -754,16 +755,17 @@ impl MenuItem {
     /// next whole pixel and one more: a fraction too few, and the widest
     /// item of a menu would elide.
     pub fn needed_width(&self, window: &mut Window, style: &LaceStyle) -> f32 {
+        let k = style.font_scale;
         let mut text = |t: &str| super::button::measure_text(t, window, style).ceil() + 1.0;
         let label = text(&self.label);
         let shortcut = self
             .shortcut
             .as_ref()
             .filter(|s| !s.is_empty())
-            .map_or(0.0, |s| MENU_SHORTCUT_GAP + text(s));
+            .map_or(0.0, |s| MENU_SHORTCUT_GAP * k + text(s));
         let arrow = if self.submenu { MENU_ARROW } else { 0.0 };
         let mark = if self.mark_column { MENU_MARK } else { 0.0 };
-        2.0 * MENU_INSET + mark + MENU_LEAD + label + shortcut + arrow + MENU_TAIL
+        2.0 * MENU_INSET + (mark + MENU_LEAD + arrow + MENU_TAIL) * k + label + shortcut
     }
 
     /// Show a submenu chevron.
@@ -803,17 +805,18 @@ impl RenderOnce for MenuItem {
         let (fill, text) = rules::menu_item(&style, s);
         let check = hsla(if fill.is_some() { text } else { rules::menu_check(&style, s) });
         let text_c = hsla(text);
-        let lead = div().w(px(MENU_LEAD)).h_full().flex_none().flex().items_center().justify_center();
+        let k = style.font_scale;
+        let lead = div().w(px(MENU_LEAD * k)).h_full().flex_none().flex().items_center().justify_center();
         let radio = self.radio;
         let marked = |column: Div| match (s.checked, radio) {
             (true, false) => {
-                column.child(glyph::painter(move |b, window, _| glyph::paint_check(window, glyph::centered(b, 10.0), check)))
+                column.child(glyph::painter(move |b, window, _| glyph::paint_check(window, glyph::centered(b, 10.0 * k), check)))
             }
-            (true, true) => column.child(div().size(px(6.)).rounded_full().bg(check)),
+            (true, true) => column.child(div().size(px(6. * k)).rounded_full().bg(check)),
             (false, _) => column,
         };
         let mark = self.mark_column.then(|| {
-            marked(div().w(px(MENU_MARK)).h_full().flex_none().flex().items_center().justify_end())
+            marked(div().w(px(MENU_MARK * k)).h_full().flex_none().flex().items_center().justify_end())
         });
         let lead = match self.icon {
             Some(icon) => lead.child(icon(text_c)),
@@ -824,7 +827,7 @@ impl RenderOnce for MenuItem {
             .id(self.id.clone())
             .h(px(style.control_height))
             .mx(px(MENU_INSET))
-            .pr(px(MENU_TAIL))
+            .pr(px(MENU_TAIL * k))
             .flex()
             .items_center()
             .rounded(px(style.control_radius))
@@ -838,22 +841,22 @@ impl RenderOnce for MenuItem {
             // rather than spilling past the panel; the hint gives way
             // first, down to half the row.
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(self.label))
-            .when_some(self.shortcut.filter(|k| !k.is_empty()), |d, k| {
+            .when_some(self.shortcut.filter(|keys| !keys.is_empty()), |d, keys| {
                 d.child(
                     div()
-                        .pl(px(MENU_SHORTCUT_GAP))
+                        .pl(px(MENU_SHORTCUT_GAP * k))
                         .min_w_0()
                         .max_w(gpui_kit::gpui::relative(0.5))
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .opacity(0.7)
-                        .child(k),
+                        .child(keys),
                 )
             })
             .when(self.submenu, |d| {
-                d.child(glyph::glyph_box(MENU_ARROW, MENU_ARROW, move |b, window, _| {
-                    glyph::paint_chevron(window, b, Dir::Right, text_c, 7.0)
+                d.child(glyph::glyph_box(MENU_ARROW * k, MENU_ARROW * k, move |b, window, _| {
+                    glyph::paint_chevron(window, b, Dir::Right, text_c, 7.0 * k)
                 }))
             });
         let el = match self.tooltip {
