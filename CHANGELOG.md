@@ -4,7 +4,20 @@ All notable changes to lace-gpui are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.5.13] - 2026-12-31
+
+### Changed
+
+- Icons, tab bars and menus follow the font size. The icon on a dock tab and on
+  a sidebar tab, a title bar's buttons, the tab bar's height, the sidebar's
+  rails, and a menu's icons, check marks and arrows grow and shrink with the
+  text beside them. At the default font size nothing changes.
+- `FONT_SCALE_RANGE` ends at 1.5 (150 %) instead of 2.0.
+
+### Added
+
+- `CheckBox::wrap`: a label wider than its room breaks into lines instead of
+  running out of it.
 
 ## [0.5.12] - 2026-12-30
 
