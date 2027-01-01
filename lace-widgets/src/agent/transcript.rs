@@ -1871,7 +1871,7 @@ impl TranscriptView {
         });
         let hovered = self
             .branch_hover
-            .and_then(|(id, lane)| (id == entry.id).then_some(lane));
+            .map(|(_, lane)| lane);
         let gutter = branches::gutter(entry.id, branch_row, hovered, &style, on_hover, on_click);
         div()
             .w_full()
@@ -3214,8 +3214,8 @@ mod tests {
         let shared = branches::row(&lines, &model, 1).unwrap();
         assert_eq!(shared.lanes[1].piece, branches::LanePiece::Fork);
         assert!(shared.dot);
-        assert_eq!(shared.lanes[1].tone, 0);
-        assert_eq!(shared.lanes[2].tone, 1);
+        assert_eq!(shared.lanes[1].tone, 1);
+        assert_eq!(shared.lanes[2].tone, 2);
         let after = branches::row(&lines, &model, 2).unwrap();
         assert_eq!(after.lanes[1].piece, branches::LanePiece::Line);
         assert!(!after.dot);

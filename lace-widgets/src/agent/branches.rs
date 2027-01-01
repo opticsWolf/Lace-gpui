@@ -16,8 +16,8 @@ use gpui_kit::gpui::{
 
 use super::transcript::{EntryId, TranscriptModel};
 use crate::glyph;
-use crate::style::tones::{self, Tone};
-use crate::style::{hsla, paint, LaceStyle, State};
+use crate::style::{hsla, paint, LaceStyle};
+use lace_gpui::color::{self, Rgba};
 
 /// A branch of the conversation, for the lines on the left.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +56,7 @@ pub(super) struct LaneRow {
     pub branch: BranchLine,
     /// Whether this is the shown branch (always the first lane).
     pub current: bool,
-    /// The branch's place among the other branches, for its colour.
+    /// The branch's place in the host's list, for its colour.
     pub tone: usize,
     /// The line piece this row draws.
     pub piece: LanePiece,
@@ -128,7 +128,7 @@ pub(super) fn row(
             LaneRow {
                 branch: branch.clone(),
                 current,
-                tone: i.saturating_sub(if i > current_ix { 1 } else { 0 }),
+                tone: i,
                 piece,
             }
         })
@@ -140,17 +140,21 @@ pub(super) fn row(
     Some(BranchRow { lanes, hidden, dot })
 }
 
-/// Other branches take these tones in their order in the host's list. The
-/// shown branch always uses the accent instead.
-const BRANCH_TONES: [Tone; 5] = [
-    Tone::Info,
-    Tone::Success,
-    Tone::Warning,
-    Tone::Danger,
-    Tone::Neutral,
-];
+/// How far the other branches' hues are from the accent's, degrees, by their
+/// order in the host's list: no line looks like the shown one, which has the
+/// accent, and no two of the [`MAX_LANES`] visible ones look alike.
+const BRANCH_HUES: [f64; MAX_LANES] = [150.0, 250.0, 90.0, 200.0, 310.0, 50.0];
+
+/// The colour of the other branch at place `tone`.
+fn branch_color(style: &LaceStyle, tone: usize) -> Rgba {
+    let p = &style.active;
+    let (_, _, hue) = color::to_oklch(p.accent);
+    let light = if color::is_dark(p.window) { 0.72 } else { 0.58 };
+    let hue = (hue + BRANCH_HUES[tone % BRANCH_HUES.len()]).rem_euclid(360.0);
+    paint::ensure(color::from_oklch(light, 0.14, hue), p.window, 3.0)
+}
 /// Height of the curve that leaves the shown line, px.
-const FORK_HEIGHT: f32 = 8.0;
+const FORK_HEIGHT: f32 = 14.0;
 /// Radius of the dot at a fork, px.
 const DOT_RADIUS: f32 = 3.0;
 
@@ -177,12 +181,7 @@ pub(super) fn gutter(
             if lane.current {
                 hsla(p.accent)
             } else {
-                let tone = BRANCH_TONES[lane.tone % BRANCH_TONES.len()];
-                hsla(paint::ensure(
-                    tones::tone_color(style, State::NORMAL, tone),
-                    p.window,
-                    3.0,
-                ))
+                hsla(branch_color(style, lane.tone))
             }
         })
         .collect();
@@ -272,8 +271,8 @@ fn paint_row(
                 path.move_to(point(px(x(0)), px(start)));
                 path.cubic_bezier_to(
                     point(px(x(ix)), px(y1)),
-                    point(px(x(0)), px(y1)),
-                    point(px(x(ix)), px(start)),
+                    point(px(x(0)), px((start + y1) / 2.0)),
+                    point(px(x(ix)), px((start + y1) / 2.0)),
                 );
                 if let Ok(path) = path.build() {
                     window.paint_path(path, color);
@@ -290,5 +289,25 @@ fn paint_row(
             })
             .collect();
         glyph::paint_polygon(window, &pts, colors[0]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_line_has_its_own_colour_in_every_theme() {
+        for spec in lace_gpui::themes::ALL.iter() {
+            let (name, style) = (spec.name, LaceStyle::new(spec, &lace_gpui::build(spec)));
+            let mut seen = vec![style.active.accent];
+            for tone in 0..MAX_LANES {
+                let c = branch_color(&style, tone);
+                for other in &seen {
+                    assert!(color::delta_e(c, *other) > 0.06, "{name} {tone}: {c:?} {other:?}");
+                }
+                seen.push(c);
+            }
+        }
     }
 }
