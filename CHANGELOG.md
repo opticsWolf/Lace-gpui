@@ -15,6 +15,8 @@ All notable changes to lace-gpui are recorded here. The format follows
 ### Fixed
 
 - `TranscriptView` leaves its background to the panel that hosts it.
+- `ComboBox`: a long list shows 12 rows and scrolls, and opens above the combo
+  when there is more room there. It used to run out of the window.
 
 ## [0.5.15] - 2027-01-01
 

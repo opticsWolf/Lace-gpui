@@ -11,8 +11,8 @@ use gpui_kit::base::{Decrement, Increment};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::Sizable;
 use gpui_kit::gpui::{
-    anchored, canvas, deferred, div, prelude::FluentBuilder, px, AnyElement, App, AppContext as _,
-    Context, Focusable, Subscription,
+    anchored, canvas, deferred, div, point, prelude::FluentBuilder, px, AnyElement, App, AppContext as _,
+    Anchor, Context, Focusable, ScrollHandle, Subscription,
     ElementId, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, ScrollEvent,
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
@@ -20,6 +20,7 @@ use gpui_kit::gpui::{
 use super::button::apply_face;
 use super::interaction::{child_id, Interaction};
 use super::margin::Margin;
+use super::menu::scroll_bar;
 use crate::glyph::{self, Dir};
 use crate::style::rules::{self, ButtonKind};
 use crate::style::{hsla, paint, ActiveStyle, LaceStyle, State};
@@ -220,11 +221,26 @@ impl RenderOnce for TextEdit {
 // Combo box
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct ComboUi {
     open: bool,
     width: f32,
+    /// Where the combo was last drawn, top and bottom, window px.
+    edges: (f32, f32),
     hovered_row: Option<usize>,
+    scroll: ScrollHandle,
+}
+
+/// Rows a combo's popup shows before it scrolls.
+const POPUP_ROWS: f32 = 12.0;
+/// What a popup keeps free to the window's edges, px.
+const POPUP_MARGIN: f32 = 8.0;
+
+/// Whether a popup `wanted` px high opens above the combo, and the height
+/// it gets: below while it fits there, else on the side with more room.
+fn popup_side(wanted: f32, above: f32, below: f32) -> (bool, f32) {
+    let up = below < wanted && above > below;
+    (up, wanted.min(if up { above } else { below }))
 }
 
 type Select = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -386,7 +402,8 @@ impl ComboBox {
             canvas(
                 move |bounds, _, cx| {
                     let w = f32::from(bounds.size.width);
-                    measure.update(cx, |u, _| u.width = w);
+                    let edges = (f32::from(bounds.top()), f32::from(bounds.bottom()));
+                    measure.update(cx, |u, _| (u.width, u.edges) = (w, edges));
                 },
                 |_, _, _, _| {},
             )
@@ -396,6 +413,7 @@ impl ComboBox {
 
         let body = body.when(self.fill.is_some(), |d| d.size_full());
         let toggle = ui.clone();
+        let current = self.selected;
         let body = ix.bind(body, s.disabled);
         let body = if s.disabled {
             body
@@ -403,6 +421,9 @@ impl ComboBox {
             body.on_click(move |_, _, cx| {
                 toggle.update(cx, |u, cx| {
                     u.open = !u.open;
+                    if let Some(i) = current.filter(|_| u.open) {
+                        u.scroll.scroll_to_item(i);
+                    }
                     cx.notify();
                 })
             })
@@ -412,6 +433,18 @@ impl ComboBox {
             let (fill, line) = rules::popup(&style, State::NORMAL);
             let width = ui.read(cx).width.max(80.0 * k);
             let hovered_row = ui.read(cx).hovered_row;
+            let scroll = ui.read(cx).scroll.clone();
+            let (top, bottom) = ui.read(cx).edges;
+            let (gap, pad) = (2.0 * k, 3.0 * k);
+            let frame = 2.0 * pad + 2.0;
+            let row_h = h - 2.0 * k;
+            let window_h = f32::from(window.viewport_size().height);
+            let (up, height) = popup_side(
+                (self.items.len() as f32).min(POPUP_ROWS) * row_h + frame,
+                top - gap - POPUP_MARGIN,
+                window_h - bottom - gap - POPUP_MARGIN,
+            );
+            let list_h = (height - frame).max(row_h);
             let close = ui.clone();
             let rows = self.items.iter().enumerate().map(|(i, item)| {
                 let row_state = State {
@@ -430,7 +463,8 @@ impl ComboBox {
                         std::sync::Arc::new(self.id.clone()),
                         SharedString::from(format!("row{i}")),
                     ))
-                    .h(px(h - 2.0 * k))
+                    .h(px(row_h))
+                    .flex_none()
                     .mx(px(3. * k))
                     .px(px(6. * k))
                     .flex()
@@ -464,13 +498,28 @@ impl ComboBox {
                         })
                     })
             });
-            deferred(
-                anchored().snap_to_window_with_margin(px(8.)).child(
+            let list = div()
+                .id(child_id(&self.id, "list"))
+                .flex()
+                .flex_col()
+                .max_h(px(list_h))
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .children(rows);
+            // The combo centres what it holds, so the popup hangs from a point at
+            // its top left corner (inside its border).
+            let drop = if up { -gap - 1.0 } else { h + gap - 1.0 };
+            let popup = deferred(
+                anchored()
+                    .anchor(if up { Anchor::BottomLeft } else { Anchor::TopLeft })
+                    .offset(point(px(-1.0), px(drop)))
+                    .snap_to_window_with_margin(px(POPUP_MARGIN))
+                    .child(
                     div()
+                        .debug_selector(|| "combo-popup".into())
                         .occlude()
-                        .mt(px(h + 2.0 * k))
                         .min_w(px(width))
-                        .py(px(3. * k))
+                        .py(px(pad))
                         .flex()
                         .flex_col()
                         .bg(hsla(fill))
@@ -479,7 +528,9 @@ impl ComboBox {
                         .rounded(px(style.popup_radius()))
                         .shadow(super::container::popup_shadow(&style))
                         .text_size(px(style.font_size))
-                        .children(rows)
+                        .child(div().relative().child(list).child(scroll_bar(child_id(&self.id, "bar"), &scroll)))
+                        // Its wheel is not for what lies under it.
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .on_mouse_down_out(move |_, _, cx| {
                             close.update(cx, |u, cx| {
                                 u.open = false;
@@ -488,8 +539,8 @@ impl ComboBox {
                         }),
                 ),
             )
-            .with_priority(1)
-            .into_any_element()
+            .with_priority(1);
+            div().absolute().top_0().left_0().size_0().child(popup).into_any_element()
         });
 
         body.when_some(popup, |d, p| d.child(p))
@@ -938,7 +989,67 @@ pub fn field_focus(style: &LaceStyle, s: State) -> gpui_kit::gpui::Hsla {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_number, SpinSpec};
+    use gpui_kit::gpui::{
+        div, px, Bounds, Context, InteractiveElement, IntoElement, Modifiers, ParentElement, Pixels, Render, Styled, Window,
+    };
+    use gpui_kit::{TestAppContext, VisualTestContext};
+
+    use super::{parse_number, popup_side, ComboBox, SpinSpec};
+
+    #[test]
+    fn a_popup_opens_on_the_side_it_fits() {
+        assert_eq!(popup_side(100.0, 300.0, 200.0), (false, 100.0), "below while it fits");
+        assert_eq!(popup_side(300.0, 400.0, 50.0), (true, 300.0), "else above");
+        assert_eq!(popup_side(300.0, 200.0, 50.0), (true, 200.0), "cut to the room there is");
+        assert_eq!(popup_side(300.0, 50.0, 200.0), (false, 200.0));
+    }
+
+    /// A combo of `items` at the bottom (or the top) of the window.
+    struct Long {
+        at_bottom: bool,
+        items: usize,
+    }
+
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let combo = ComboBox::new("long", (0..self.items).map(|i| format!("Model {i}"))).selected(Some(self.items - 1));
+            let combo = div().w(px(160.)).debug_selector(|| "combo".into()).child(combo);
+            let side = div().size_full().flex().flex_col();
+            if self.at_bottom { side.justify_end() } else { side }.child(combo)
+        }
+    }
+
+    fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Option<Bounds<Pixels>> {
+        cx.debug_bounds(selector)
+    }
+
+    #[gpui_kit::test]
+    fn a_long_list_stays_in_the_window_and_scrolls(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            assert!(crate::style::install_preset("dracula", cx));
+        });
+        for (at_bottom, items) in [(true, 40), (false, 40), (true, 3), (false, 3)] {
+            let (_, cx) = cx.add_window_view(|_, _| Long { at_bottom, items });
+            let draw = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.run_until_parked();
+            };
+            draw(cx);
+            let combo = bounds(cx, "combo").unwrap();
+            cx.simulate_click(combo.center(), Modifiers::default());
+            draw(cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            draw(cx);
+            let popup = bounds(cx, "combo-popup").expect("open");
+            let height = cx.update(|window, _| window.viewport_size().height);
+            assert!(popup.top() >= px(0.) && popup.bottom() <= height, "{popup:?} in {height:?}");
+            let gap = if at_bottom { combo.top() - popup.bottom() } else { popup.top() - combo.bottom() };
+            assert!(gap >= px(1.) && gap <= px(3.), "next to the combo: {popup:?} {combo:?}");
+            assert_eq!(popup.left(), combo.left());
+            assert_eq!(bounds(cx, "menu-scrollbar").is_some(), items > 12, "only for more rows than it shows");
+        }
+    }
 
     fn spec(min: f64, max: f64, decimals: usize) -> SpinSpec {
         SpinSpec { value: 0.0, min, max, decimals, on_change: None }

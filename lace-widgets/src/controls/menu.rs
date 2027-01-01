@@ -785,7 +785,7 @@ const MENU_BAR: f32 = 8.0;
 
 /// The thin scrollbar at the right edge of a menu's list, `scroll`: there
 /// while the list is longer than the menu.
-fn scroll_bar(id: ElementId, scroll: &ScrollHandle) -> AnyElement {
+pub(super) fn scroll_bar(id: ElementId, scroll: &ScrollHandle) -> AnyElement {
     let (offset, max, page) = (scroll.offset(), scroll.max_offset().y, scroll.bounds().size.height);
     // The list is measured as it is laid out, after this: once it has another
     // length than the bar was made for, draw again.
