@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui_kit::gpui::{
     AppContext as _, ClipboardItem, Context, Entity, Focusable as _, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, ListOffset,
-    Modifiers, ParentElement, Render, ScrollDelta, ScrollEvent,
+    InteractiveElement as _, IntoElement, ListOffset, Modifiers, MouseButton, ParentElement, Render,
+    ScrollDelta, ScrollEvent,
     Styled, Window, div, point, px,
 };
 use gpui_kit::{TestAppContext, VisualTestContext};
@@ -27,6 +27,7 @@ fn init(cx: &mut TestAppContext) {
 
 fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
 }
 
@@ -51,6 +52,310 @@ where
 // ---------------------------------------------------------------------------
 // Transcript
 // ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn transcript_message_actions_emit_for_their_entry_without_resizing_the_bubble(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let (view, cx) =
+        cx.add_window_view(|_, cx| TranscriptView::new("transcript", cx).markdown(false));
+    let events = record::<_, TranscriptEvent>(&view, cx);
+    let (user, assistant, streaming, system, status, tool) = view.update(cx, |t, cx| {
+        t.set_actions(
+            MessageActions { copy: true, reply: true, fork: true, rewind: true },
+            cx,
+        );
+        let user = t.push_message(Role::User, "question", cx);
+        let assistant = t.push_message(Role::Assistant, "answer", cx);
+        let streaming = t.push_message(Role::Assistant, "", cx);
+        let system = t.push_message(Role::System, "notice", cx);
+        let status = t.push_status(StatusKind::Info, "notice", cx);
+        let tool = t.push_tool_call("grep", "pattern", cx);
+        (user, assistant, streaming, system, status, tool)
+    });
+    draw(cx);
+
+    let bubble = |cx: &mut VisualTestContext, id: EntryId| {
+        cx.debug_bounds(sel(format!("transcript-message-{}", id.0)))
+            .expect("message bubble")
+    };
+    let before = bubble(cx, user).size;
+    let over = bubble(cx, user).center();
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    draw(cx);
+    assert_eq!(bubble(cx, user).size, before, "the overlay takes no room");
+    let xs: Vec<f32> = ["copy", "reply", "fork", "rewind"]
+        .into_iter()
+        .map(|action| {
+            f32::from(
+                cx.debug_bounds(sel(format!("transcript-action-{}-{action}", user.0)))
+                    .unwrap_or_else(|| panic!("{action} button"))
+                    .origin
+                    .x,
+            )
+        })
+        .collect();
+    assert!(xs.windows(2).all(|pair| pair[0] < pair[1]), "button order: {xs:?}");
+    let reply = cx
+        .debug_bounds(sel(format!("transcript-action-{}-reply", user.0)))
+        .unwrap();
+    cx.simulate_click(reply.center(), Modifiers::default());
+    draw(cx);
+
+    let over = bubble(cx, assistant).center();
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    draw(cx);
+    let fork = cx
+        .debug_bounds(sel(format!("transcript-action-{}-fork", assistant.0)))
+        .unwrap();
+    cx.simulate_click(fork.center(), Modifiers::default());
+    draw(cx);
+    assert_eq!(
+        events.borrow().as_slice(),
+        [
+            TranscriptEvent::Message { entry: user, action: MessageAction::Reply },
+            TranscriptEvent::Message { entry: assistant, action: MessageAction::Fork },
+        ]
+    );
+
+    let over = bubble(cx, streaming).center();
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    draw(cx);
+    assert!(
+        cx.debug_bounds(sel(format!("transcript-action-{}-copy", streaming.0)))
+            .is_some(),
+        "Copy remains while streaming"
+    );
+    for action in ["reply", "fork", "rewind"] {
+        assert!(
+            cx.debug_bounds(sel(format!("transcript-action-{}-{action}", streaming.0)))
+                .is_none(),
+            "{action} is hidden while streaming"
+        );
+    }
+    for id in [system, status, tool] {
+        assert!(cx.debug_bounds(sel(format!("transcript-action-{}-copy", id.0))).is_none());
+    }
+}
+
+#[gpui_kit::test]
+fn transcript_message_actions_are_keyboard_reachable(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) =
+        cx.add_window_view(|_, cx| TranscriptView::new("transcript", cx).markdown(false));
+    let events = record::<_, TranscriptEvent>(&view, cx);
+    let message = view.update(cx, |t, cx| {
+        t.set_actions(
+            MessageActions { copy: true, reply: true, fork: true, rewind: true },
+            cx,
+        );
+        t.push_message(Role::User, "question", cx)
+    });
+    draw(cx);
+    let root = cx.update(|window, cx| {
+        let focus = view.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        focus
+    });
+    // The host's gpui-base Root turns Tab into these two focus moves.
+    cx.update(|window, cx| window.focus_next(cx));
+    draw(cx);
+    cx.update(|window, cx| window.focus_next(cx));
+    draw(cx);
+    let focused = cx.update(|window, cx| window.focused(cx));
+    assert!(
+        focused.as_ref().is_some_and(|focus| focus != &root),
+        "Tab leaves the transcript root: {focused:?}"
+    );
+    let reply = cx
+        .debug_bounds(sel(format!("transcript-action-{}-reply", message.0)))
+        .expect("Tab reaches Reply and focus reveals it");
+    assert!(f32::from(reply.size.width) > 0.0 && f32::from(reply.size.height) > 0.0);
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert_eq!(
+        events.borrow().as_slice(),
+        [TranscriptEvent::Message { entry: message, action: MessageAction::Reply }]
+    );
+}
+
+#[gpui_kit::test]
+fn transcript_copy_puts_the_source_text_on_the_clipboard(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) =
+        cx.add_window_view(|_, cx| TranscriptView::new("transcript", cx).markdown(false));
+    let events = record::<_, TranscriptEvent>(&view, cx);
+    let source = "**bold** and `code`\nsecond line";
+    let message = view.update(cx, |t, cx| t.push_message(Role::User, source, cx));
+    draw(cx);
+    let bubble = cx
+        .debug_bounds(sel(format!("transcript-message-{}", message.0)))
+        .unwrap();
+    cx.simulate_mouse_move(bubble.center(), None, Modifiers::default());
+    draw(cx);
+    let copy = cx
+        .debug_bounds(sel(format!("transcript-action-{}-copy", message.0)))
+        .unwrap();
+    cx.simulate_click(copy.center(), Modifiers::default());
+    draw(cx);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some(source)
+    );
+    assert_eq!(
+        events.borrow().as_slice(),
+        [TranscriptEvent::Message { entry: message, action: MessageAction::Copy }]
+    );
+}
+
+#[gpui_kit::test]
+fn transcript_branch_gutters_draw_click_and_clear(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) =
+        cx.add_window_view(|_, cx| TranscriptView::new("transcript", cx).markdown(false));
+    let events = record::<_, TranscriptEvent>(&view, cx);
+    let entries = view.update(cx, |t, cx| {
+        (0..3)
+            .map(|i| t.push_message(Role::Assistant, format!("message {i}"), cx))
+            .collect::<Vec<_>>()
+    });
+    let branches = |n: usize| {
+        (0..n)
+            .map(|i| BranchLine {
+                id: format!("b{i}").into(),
+                label: format!("Branch {i}").into(),
+                current: i == 0,
+                shared: (i == 1).then_some(entries[1]),
+            })
+            .collect::<Vec<_>>()
+    };
+    view.update(cx, |t, cx| t.set_branches(branches(1), cx));
+    draw(cx);
+    assert!(cx.debug_bounds(sel(format!("transcript-branch-{}-0", entries[0].0))).is_none());
+
+    view.update(cx, |t, cx| t.set_branches(branches(2), cx));
+    draw(cx);
+    let shared = entries[1];
+    let current = cx
+        .debug_bounds(sel(format!("transcript-branch-{}-0", shared.0)))
+        .unwrap();
+    let other = cx
+        .debug_bounds(sel(format!("transcript-branch-{}-1", shared.0)))
+        .unwrap();
+    assert!(f32::from(other.size.width) >= 8.0);
+    assert!(f32::from(other.size.height) > 0.0);
+    cx.simulate_click(current.center(), Modifiers::default());
+    draw(cx);
+    assert!(events.borrow().is_empty(), "the shown line does not emit");
+    cx.simulate_click(other.center(), Modifiers::default());
+    draw(cx);
+    assert_eq!(events.borrow().as_slice(), [TranscriptEvent::BranchClicked("b1".into())]);
+
+    view.update(cx, |t, cx| t.set_branches(branches(8), cx));
+    draw(cx);
+    for lane in 0..6 {
+        assert!(
+            cx.debug_bounds(sel(format!("transcript-branch-{}-{lane}", shared.0)))
+                .is_some(),
+            "lane {lane}"
+        );
+    }
+    assert!(cx.debug_bounds(sel(format!("transcript-branch-{}-6", shared.0))).is_none());
+    view.update(cx, |t, cx| t.clear(cx));
+    draw(cx);
+    view.read_with(cx, |t, _| assert!(t.branches().is_empty()));
+    assert!(cx.debug_bounds(sel(format!("transcript-branch-{}-0", shared.0))).is_none());
+}
+
+#[gpui_kit::test]
+fn transcript_long_content_has_a_scrollbar_lane_and_tail_follow_recovers(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    cx.update(|cx| {
+        let mut style = cx.global::<crate::style::LaceStyle>().clone();
+        style.scrollbar_width = 8.0;
+        style.scrollbar_rest = 4.0;
+        crate::style::install(style, cx);
+    });
+    let (view, cx) =
+        cx.add_window_view(|_, cx| TranscriptView::new("transcript", cx).markdown(false));
+    let first = view.update(cx, |t, cx| t.push_message(Role::User, "short", cx));
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert!(cx.debug_bounds("transcript-scrollbar").is_none(), "short content fits");
+
+    let last = view.update(cx, |t, cx| {
+        let mut last = first;
+        for i in 0..80 {
+            last = t.push_message(Role::User, format!("message {i}\n{}", "line\n".repeat(20)), cx);
+        }
+        last
+    });
+    for _ in 0..3 {
+        draw(cx);
+    }
+    let metrics = view.read_with(cx, |t, _| {
+        let list = t.list_state();
+        (
+            list.item_count(),
+            list.max_offset_for_scrollbar(),
+            list.viewport_bounds(),
+        )
+    });
+    let bar = cx
+        .debug_bounds("transcript-scrollbar")
+        .unwrap_or_else(|| panic!("a scrollbar: {metrics:?}"));
+    assert_eq!(f32::from(bar.size.width), 8.0, "the thin Lace lane");
+    assert!(f32::from(bar.size.height) > 0.0);
+    let bubble = cx
+        .debug_bounds(sel(format!("transcript-message-{}", last.0)))
+        .unwrap();
+    assert!(bubble.right() <= bar.origin.x, "the bar has its own lane");
+
+    let grab = point(bar.center().x, bar.origin.y + bar.size.height - px(30.));
+    let away = point(grab.x, grab.y - px(100.));
+    cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    cx.simulate_mouse_move(away, Some(MouseButton::Left), Modifiers::default());
+    draw(cx);
+    cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    view.read_with(cx, |t, _| assert!(!t.list_state().is_following_tail()));
+
+    cx.simulate_mouse_down(away, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    cx.simulate_mouse_move(grab, Some(MouseButton::Left), Modifiers::default());
+    draw(cx);
+    cx.simulate_mouse_up(grab, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    view.read_with(cx, |t, _| {
+        assert!(t.list_state().is_following_tail(), "dragging back to the end follows again");
+    });
+    view.update(cx, |t, cx| {
+        t.prepend_history(
+            vec![EntryKind::Message {
+                role: Role::Assistant,
+                text: "older\n".repeat(20),
+            }],
+            cx,
+        );
+        t.push_message(Role::Assistant, "new tail", cx);
+    });
+    for _ in 0..3 {
+        draw(cx);
+    }
+    view.read_with(cx, |t, _| assert!(t.list_state().is_following_tail()));
+    assert!(cx.debug_bounds("transcript-scrollbar").is_some());
+
+    view.update(cx, |t, cx| t.clear(cx));
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert!(cx.debug_bounds("transcript-scrollbar").is_none(), "the lane goes away");
+}
 
 #[gpui_kit::test]
 fn a_picture_is_fetched_once_it_is_drawn_and_keeps_its_room(cx: &mut TestAppContext) {

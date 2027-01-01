@@ -4,6 +4,18 @@ All notable changes to lace-gpui are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- `TranscriptView`: a draggable scrollbar in its own lane, hover actions on
+  messages (`MessageActions`, `TranscriptEvent::Message`), and fork lines
+  (`BranchLine`, `set_branches`, `TranscriptEvent::BranchClicked`).
+
+### Fixed
+
+- `TranscriptView` leaves its background to the panel that hosts it.
+
 ## [0.5.15] - 2027-01-01
 
 ### Fixed

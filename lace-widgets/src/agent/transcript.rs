@@ -40,23 +40,37 @@
 //!
 //! An entry may carry the time it happened ([`TranscriptView::set_time`]):
 //! shown as the time of day, with the date before it on any other day.
+//!
+//! Message rows offer the actions selected by [`TranscriptView::set_actions`]:
+//! Copy writes the source text and shows a short check, while the other
+//! actions emit [`TranscriptEvent::Message`]. Several branches can share the
+//! beginning of a conversation: [`TranscriptView::set_branches`] draws their
+//! lines in a left gutter and emits [`TranscriptEvent::BranchClicked`]. Long
+//! transcripts have a draggable scrollbar in a lane beside the rows. The view
+//! leaves its background to the panel that hosts it.
 
 use std::fmt;
 use std::rc::Rc;
 
+use gpui_kit::component::scroll::{Scrollbar as KitScrollbar, ScrollbarMode};
 use gpui_kit::component::theme::ActiveTheme as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::gpui::{
-    AnyElement, App, Context, ElementId, EventEmitter, FocusHandle, Focusable, FollowMode, FontWeight,
-    InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render,
-    Role as AccessRole, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, list,
-    prelude::FluentBuilder, px, relative, uniform_list,
+    AnyElement, App, ClipboardItem, Context, ElementId, EventEmitter, FocusHandle, Focusable,
+    FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement,
+    Render, Role as AccessRole, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
+    list, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
+use lace_gpui::color::Rgba;
+
+use super::branches::{self, BranchLine};
 use super::picture::{Picture, Pictures};
-use crate::controls::{Link, Tag};
+use crate::controls::{Link, Interaction, Tag, apply_face, child_id};
 use crate::glyph::{self, Dir};
 use crate::icons::{self, Svg};
 use crate::style::paint;
+use crate::style::rules::{self, ButtonKind};
 use crate::style::tones::Tone;
 use crate::style::{ActiveStyle, LaceStyle, hsla};
 
@@ -227,6 +241,81 @@ impl Role {
             Role::Assistant => &include_bytes!("../icons/robot-user.svg")[..],
             Role::System => &include_bytes!("../icons/info-circle.svg")[..],
         })
+    }
+}
+
+/// A button of a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageAction {
+    /// Copy the message's source text.
+    Copy,
+    /// Reply to the message.
+    Reply,
+    /// Fork the conversation from the message.
+    Fork,
+    /// Rewind the conversation to the message.
+    Rewind,
+}
+
+impl MessageAction {
+    fn name(self) -> &'static str {
+        match self {
+            MessageAction::Copy => "copy",
+            MessageAction::Reply => "reply",
+            MessageAction::Fork => "fork",
+            MessageAction::Rewind => "rewind",
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            MessageAction::Copy => "Copy",
+            MessageAction::Reply => "Reply",
+            MessageAction::Fork => "Fork from here",
+            MessageAction::Rewind => "Rewind to here",
+        }
+    }
+
+    fn icon(self, copied: bool) -> Svg {
+        let bytes: &'static [u8] = match self {
+            MessageAction::Copy if copied => include_bytes!("../icons/check.svg"),
+            MessageAction::Copy => include_bytes!("../icons/copy.svg"),
+            MessageAction::Reply => include_bytes!("../icons/arrow-back-up.svg"),
+            MessageAction::Fork => include_bytes!("../icons/git-fork.svg"),
+            MessageAction::Rewind => include_bytes!("../icons/history.svg"),
+        };
+        Svg::from(bytes)
+    }
+}
+
+/// Which buttons a message offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageActions {
+    /// Copy the source text.
+    pub copy: bool,
+    /// Reply to the message.
+    pub reply: bool,
+    /// Fork from the message.
+    pub fork: bool,
+    /// Rewind to the message.
+    pub rewind: bool,
+}
+
+impl Default for MessageActions {
+    // Copy only.
+    fn default() -> Self {
+        Self { copy: true, reply: false, fork: false, rewind: false }
+    }
+}
+
+impl MessageActions {
+    fn allows(self, action: MessageAction, streaming: bool) -> bool {
+        match action {
+            MessageAction::Copy => self.copy,
+            MessageAction::Reply => self.reply && !streaming,
+            MessageAction::Fork => self.fork && !streaming,
+            MessageAction::Rewind => self.rewind && !streaming,
+        }
     }
 }
 
@@ -996,6 +1085,15 @@ pub enum TranscriptEvent {
     /// [`TranscriptView::prepend_history`]. Asked once; `set_older` arms it
     /// again.
     OlderWanted,
+    /// A button of a message was pressed.
+    Message {
+        /// The message.
+        entry: EntryId,
+        /// The action pressed.
+        action: MessageAction,
+    },
+    /// A branch's line was clicked.
+    BranchClicked(SharedString),
     /// A citation chip was clicked.
     CitationClicked {
         /// The citations entry.
@@ -1006,6 +1104,7 @@ pub enum TranscriptEvent {
 }
 
 type FetchHook = Rc<dyn Fn(&ChunkRequest, &mut App)>;
+type ActionSpec = (MessageAction, ElementId, FocusHandle);
 
 /// Overdraw above and below the viewport, px.
 const OVERDRAW: f32 = 400.0;
@@ -1020,6 +1119,12 @@ const EXPANDED_MAX_H: f32 = 360.0;
 const AUTOLOAD_LINES: usize = 64;
 /// Entries from the first at which the ones before it are asked for.
 const OLDER_AHEAD: usize = 4;
+/// Side of a message action button at font scale 1, px.
+const ACTION_BUTTON: f32 = 16.0;
+/// Space between message action buttons at font scale 1, px.
+const ACTION_GAP: f32 = 2.0;
+/// How long Copy shows a check mark, ms.
+const COPY_FEEDBACK_MS: u64 = 1500;
 
 /// The append-only transcript view. See the module docs.
 pub struct TranscriptView {
@@ -1029,6 +1134,11 @@ pub struct TranscriptView {
     list: ListState,
     focus: FocusHandle,
     markdown: bool,
+    actions: MessageActions,
+    branches: Vec<BranchLine>,
+    hovered_message: Option<EntryId>,
+    branch_hover: Option<(EntryId, usize)>,
+    copied: Option<(EntryId, std::time::Instant)>,
     /// There are older entries nobody was asked for yet.
     older: bool,
     on_fetch: Option<FetchHook>,
@@ -1056,6 +1166,11 @@ impl TranscriptView {
             list,
             focus: cx.focus_handle(),
             markdown: cfg!(feature = "markdown"),
+            actions: MessageActions::default(),
+            branches: Vec::new(),
+            hovered_message: None,
+            branch_hover: None,
+            copied: None,
             older: false,
             on_fetch: None,
             #[cfg(feature = "markdown")]
@@ -1087,6 +1202,29 @@ impl TranscriptView {
     /// The list state (scroll position, follow mode).
     pub fn list_state(&self) -> &ListState {
         &self.list
+    }
+
+    /// Set which buttons the messages offer.
+    pub fn set_actions(&mut self, actions: MessageActions, cx: &mut Context<Self>) {
+        if self.actions != actions {
+            self.actions = actions;
+            cx.notify();
+        }
+    }
+
+    /// Set the branch lines shown at the left of the entries.
+    pub fn set_branches(&mut self, branches: Vec<BranchLine>, cx: &mut Context<Self>) {
+        if self.branches != branches {
+            self.branches = branches;
+            self.branch_hover = None;
+            self.list.remeasure_items(0..self.model.len());
+            cx.notify();
+        }
+    }
+
+    /// The branch lines, in the order the host gave them.
+    pub fn branches(&self) -> &[BranchLine] {
+        &self.branches
     }
 
     /// Whether message bodies render as Markdown.
@@ -1209,6 +1347,11 @@ impl TranscriptView {
             self.older = more;
             cx.notify();
         }
+    }
+
+    /// Whether the entries are taller than their viewport.
+    fn has_overflow(list: &ListState) -> bool {
+        f32::from(list.max_offset_for_scrollbar().y) > 0.5
     }
 
     /// Whether the first entries are on screen or nearly so.
@@ -1510,6 +1653,10 @@ impl TranscriptView {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.model.clear();
         self.pictures.clear();
+        self.branches.clear();
+        self.hovered_message = None;
+        self.branch_hover = None;
+        self.copied = None;
         #[cfg(feature = "markdown")]
         self.rendered.clear();
         self.list.reset(0);
@@ -1538,10 +1685,137 @@ impl TranscriptView {
     #[cfg(not(feature = "markdown"))]
     fn sync_markdown(&mut self, _: EntryId, _: &str, _: &mut Context<Self>) {}
 
+    /// The actions a message offers, with stable ids and focus handles.
+    fn action_specs(
+        &self,
+        entry: &Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<ActionSpec> {
+        if matches!(entry.kind, EntryKind::Message { role: Role::System, .. }) {
+            return Vec::new();
+        }
+        [
+            MessageAction::Copy,
+            MessageAction::Reply,
+            MessageAction::Fork,
+            MessageAction::Rewind,
+        ]
+        .into_iter()
+        .filter(|action| self.actions.allows(*action, entry.streaming))
+        .map(|action| {
+            let base = entry_element_id("transcript-message-action", entry.id);
+            let id = child_id(&base, action.name());
+            let focus = window.use_keyed_state(child_id(&id, "focus"), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            });
+            let focus = focus.read(cx).clone();
+            (action, id, focus)
+        })
+        .collect()
+    }
+
+    /// Do a message action and tell the host.
+    fn message_action(
+        &mut self,
+        entry: EntryId,
+        action: MessageAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(found) = self.model.entry(entry) else {
+            return;
+        };
+        let EntryKind::Message { role, text } = &found.kind else {
+            return;
+        };
+        if *role == Role::System || !self.actions.allows(action, found.streaming) {
+            return;
+        }
+        let source = text.clone();
+        if action == MessageAction::Copy {
+            cx.write_to_clipboard(ClipboardItem::new_string(source));
+            let now = std::time::Instant::now();
+            self.copied = Some((entry, now));
+            let view = cx.entity().downgrade();
+            window
+                .spawn(cx, async move |cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(COPY_FEEDBACK_MS))
+                        .await;
+                    cx.update(|_, cx| {
+                        let _ = view.update(cx, |t, cx| {
+                            if t.copied == Some((entry, now)) {
+                                t.copied = None;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .ok();
+                })
+                .detach();
+        }
+        cx.emit(TranscriptEvent::Message { entry, action });
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn action_button(
+        entry: EntryId,
+        action: MessageAction,
+        id: ElementId,
+        focus: FocusHandle,
+        show: bool,
+        copied: bool,
+        style: &LaceStyle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ix = Interaction::new(id.clone(), window, cx).with_focus(focus.clone());
+        let face = rules::button_face(style, ix.state(window, cx), ButtonKind::Flat);
+        let visible = show || focus.is_focused(window);
+        let side = if visible { ACTION_BUTTON * style.font_scale } else { 0.0 };
+        let selector = format!("transcript-action-{}-{}", entry.0, action.name());
+        let tooltip = action.tooltip();
+        let view = cx.entity().downgrade();
+        let activate = Rc::new(move |window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |t, cx| t.message_action(entry, action, window, cx));
+        });
+        let click = activate.clone();
+        let button = div()
+            .id(id)
+            .debug_selector(move || selector)
+            .role(AccessRole::Button)
+            .aria_label(tooltip)
+            .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+            .w(px(side))
+            .h(px(side))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(if visible { 1.0 } else { 0.0 })
+            .child(icons::icon(action.icon(copied), 12.0)(hsla(face.text)));
+        let button = apply_face(button, &face, style, style.control_radius);
+        let button = ix.bind(button, false);
+        button
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                click(window, cx);
+            })
+            .on_key_down(move |ev, window, cx| {
+                if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    activate(window, cx);
+                }
+            })
+            .into_any_element()
+    }
+
     fn render_entry(
         &mut self,
         ix: usize,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(entry) = self.model.get(ix).cloned() else {
@@ -1549,12 +1823,12 @@ impl TranscriptView {
         };
         let style = cx.lace().clone();
         let mono = cx.theme().mono_font_family.clone();
-        let row = div().w_full().px(px(10.)).py(px(4.));
+        let branch_row = branches::row(&self.branches, &self.model, ix);
         let folded = matches!(entry.kind, EntryKind::ToolCall { folded: true, .. });
         let pictures = if folded { None } else { self.render_pictures(&entry, &style, cx) };
         let body: AnyElement = match &entry.kind {
             EntryKind::Message { role, text } => {
-                self.render_message(&entry, *role, text, pictures, &style, &mono, cx)
+                self.render_message(&entry, *role, text, pictures, &style, &mono, window, cx)
             }
             EntryKind::ToolCall {
                 name,
@@ -1577,7 +1851,35 @@ impl TranscriptView {
             EntryKind::Citations(items) => self.render_citations(entry.id, items, &style, cx),
             EntryKind::Status { kind, label } => render_status(entry.id, *kind, label, &style),
         };
-        row.child(body).into_any_element()
+        let Some(branch_row) = branch_row else {
+            return div().w_full().px(px(10.)).py(px(4.)).child(body).into_any_element();
+        };
+        let view = cx.entity().downgrade();
+        let hover_view = view.clone();
+        let on_hover: branches::HoverHook = Rc::new(move |lane, over, cx| {
+            let _ = hover_view.update(cx, |t, cx| {
+                if over {
+                    t.branch_hover = Some((entry.id, lane));
+                } else if t.branch_hover == Some((entry.id, lane)) {
+                    t.branch_hover = None;
+                }
+                cx.notify();
+            });
+        });
+        let on_click: branches::ClickHook = Rc::new(move |id, cx| {
+            let _ = view.update(cx, |_, cx| cx.emit(TranscriptEvent::BranchClicked(id)));
+        });
+        let hovered = self
+            .branch_hover
+            .and_then(|(id, lane)| (id == entry.id).then_some(lane));
+        let gutter = branches::gutter(entry.id, branch_row, hovered, &style, on_hover, on_click);
+        div()
+            .w_full()
+            .px(px(10.))
+            .flex()
+            .child(gutter)
+            .child(div().flex_1().min_w_0().py(px(4.)).child(body))
+            .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1589,9 +1891,9 @@ impl TranscriptView {
         pictures: Option<AnyElement>,
         style: &LaceStyle,
         mono: &SharedString,
-        cx: &mut App,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = &style.active;
         #[cfg(feature = "markdown")]
         let body = match self.rendered.get(&entry.id).filter(|_| self.markdown) {
             Some(md) => md.render(cx),
@@ -1607,24 +1909,25 @@ impl TranscriptView {
         } else {
             role.label().to_string()
         };
-        // Yours: tinted with the accent, on the right. The agent's: a neutral
-        // bubble on the left. Notices have an outline only.
-        let (fill, edge, mark) = match role {
-            Role::User => (
-                paint::mix(p.window, p.accent, 0.14),
-                paint::mix(p.window, p.accent, 0.45),
-                p.accent,
-            ),
-            Role::Assistant => (
-                paint::mix(p.window, p.text, 0.05),
-                paint::mix(p.window, p.text, 0.16),
-                p.text,
-            ),
-            Role::System => (p.window, paint::mix(p.window, p.text, 0.18), p.placeholder),
+        let (fill, edge, mark, ink) = message_colors(role, style);
+        let entry_id = entry.id;
+        let specs = self.action_specs(entry, window, cx);
+        let actions_focused = specs.iter().any(|(_, _, focus)| focus.is_focused(window));
+        let show_actions = self.hovered_message == Some(entry_id) || actions_focused;
+        let scale = style.font_scale;
+        let actions_width = if specs.is_empty() {
+            0.0
+        } else {
+            (specs.len() as f32 * ACTION_BUTTON + (specs.len() - 1) as f32 * ACTION_GAP + 6.0)
+                * scale
         };
-        let mark = paint::ensure(mark, fill, 3.0);
+        let copied = self.copied.is_some_and(|(id, at)| {
+            id == entry_id && at.elapsed().as_millis() < u128::from(COPY_FEEDBACK_MS)
+        });
+        let view = cx.entity().downgrade();
         let bubble = div()
-            .id(entry_element_id("transcript-message", entry.id))
+            .id(entry_element_id("transcript-message", entry_id))
+            .debug_selector(move || format!("transcript-message-{}", entry_id.0))
             .role(AccessRole::Article)
             .aria_label(SharedString::from(format!("{} message", role.label())))
             .w_full()
@@ -1637,29 +1940,84 @@ impl TranscriptView {
             .border_1()
             .border_color(hsla(edge))
             .bg(hsla(fill))
+            .when(role != Role::System, |d| {
+                d.on_hover(move |over, _, cx| {
+                    let _ = view.update(cx, |t, cx| {
+                        if *over {
+                            t.hovered_message = Some(entry_id);
+                        } else if t.hovered_message == Some(entry_id) {
+                            t.hovered_message = None;
+                        }
+                        cx.notify();
+                    });
+                })
+            })
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
                     .text_size(px(style.small_font_size))
-                    .child(icons::icon(role.icon(), ICON)(hsla(mark)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .mr(px(6.))
+                            .child(icons::icon(role.icon(), ICON)(hsla(mark))),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(hsla(p.text))
+                            .text_color(hsla(ink))
+                            .when(show_actions && !specs.is_empty(), |d| {
+                                d.pr(px(actions_width))
+                            })
                             .child(label),
                     )
-                    .children(entry.at.map(|at| time_label(at, style))),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .min_h(px(style.small_font_size * 1.5))
+                            .children(entry.at.map(|at| {
+                                div().ml(px(6.)).child(time_label(at, style)).into_any_element()
+                            }))
+                            .children((!specs.is_empty()).then(|| {
+                                div()
+                                    .absolute()
+                                    .right_full()
+                                    .top_0()
+                                    .bottom_0()
+                                    .my_auto()
+                                    .mr(px(6.0 * scale))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(ACTION_GAP * scale))
+                                    .children(specs.iter().map(|(action, id, focus)| {
+                                        Self::action_button(
+                                            entry_id,
+                                            *action,
+                                            id.clone(),
+                                            focus.clone(),
+                                            show_actions,
+                                            copied,
+                                            style,
+                                            window,
+                                            cx,
+                                        )
+                                    }))
+                                    .into_any_element()
+                            })),
+                    ),
             )
             .when(!text.is_empty() || pictures.is_none(), |d| {
                 d.child(
                     div()
                         .text_size(px(style.font_size))
-                        .text_color(hsla(p.text))
+                        .text_color(hsla(ink))
                         .child(body),
                 )
             })
@@ -1910,6 +2268,56 @@ impl TranscriptView {
     }
 }
 
+/// Fill, outline, author mark and body ink for a message.
+type MessageColors = (Rgba, Rgba, Rgba, Rgba);
+
+fn message_colors(role: Role, style: &LaceStyle) -> MessageColors {
+    let p = &style.active;
+    // Yours: tinted with the accent, on the right. The agent's: a neutral
+    // bubble on the left. Notices have an outline only.
+    let (fill, edge, mark) = match role {
+        Role::User => (
+            paint::mix(p.window, p.accent, 0.14),
+            paint::mix(p.window, p.accent, 0.45),
+            p.accent,
+        ),
+        Role::Assistant => (
+            paint::mix(p.window, p.text, 0.05),
+            paint::mix(p.window, p.text, 0.16),
+            p.text,
+        ),
+        Role::System => (p.window, paint::mix(p.window, p.text, 0.18), p.placeholder),
+    };
+    let fill = readable_fill(fill, p.window, p.text, style.text_ratio());
+    let edge = paint::ensure(edge, p.window, style.border_ratio());
+    let mark = paint::ensure(mark, fill, 3.0);
+    let ink = paint::ensure(p.text, fill, style.text_ratio());
+    (fill, edge, mark, ink)
+}
+
+/// Keep as much of a bubble's tint as its body ink can read on. A theme
+/// guarantees its text on the host surface; a strong tint can make the same
+/// floor impossible, so only that case moves the fill back toward the surface.
+fn readable_fill(fill: Rgba, window: Rgba, ink: Rgba, ratio: f64) -> Rgba {
+    let reads = |candidate| {
+        let ink = paint::ensure(ink, candidate, ratio);
+        lace_gpui::color::contrast_ratio(ink, candidate) >= ratio
+    };
+    if reads(fill) {
+        return fill;
+    }
+    let (mut passing, mut failing) = (0.0, 1.0);
+    for _ in 0..8 {
+        let mid = (passing + failing) * 0.5;
+        if reads(paint::mix(window, fill, mid)) {
+            passing = mid;
+        } else {
+            failing = mid;
+        }
+    }
+    paint::mix(window, fill, passing)
+}
+
 /// Stable, allocation-free element ID for an [`EntryId`] (`i64 -> u64` is
 /// bijective, so negative scrollback IDs never collide with positive ones).
 fn entry_element_id(prefix: &'static str, id: EntryId) -> ElementId {
@@ -2018,7 +2426,7 @@ fn plain_body(text: &str, style: &LaceStyle, mono: &SharedString) -> AnyElement 
 }
 
 impl Render for TranscriptView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.pictures.begin();
         let style = cx.lace().clone();
         // After the list, so it sees where this frame put the entries.
@@ -2042,6 +2450,55 @@ impl Render for TranscriptView {
             .absolute()
             .size_0()
         });
+        let overflow = Self::has_overflow(&self.list);
+        let measured = {
+            let list = self.list.clone();
+            let owner = window.current_view();
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    if Self::has_overflow(&list) != overflow {
+                        window.on_next_frame(move |_, cx| cx.notify(owner));
+                    }
+                },
+            )
+            .absolute()
+            .size_0()
+        };
+        let scrollbar = overflow.then(|| {
+            // The kit's theme is 14 px; this instance stays inside Lace's lane.
+            let extent = style.scrollbar_width.max(2.0);
+            let active = extent.min(6.0);
+            let rest = style.scrollbar_rest.max(1.0).min(active);
+            div()
+                .relative()
+                .w(px(extent))
+                .h_full()
+                .flex_none()
+                .overflow_hidden()
+                .debug_selector(|| "transcript-scrollbar".into())
+                .child(
+                    KitScrollbar::vertical(&self.list)
+                        .id(crate::controls::child_id(&self.id, "scrollbar"))
+                        .mode(ScrollbarMode::Always)
+                        .viewport_from_layout()
+                        .styles(move |styles| {
+                            let thumb = |style: gpui_kit::base::ScrollbarThumbStyle, width: f32| {
+                                style
+                                    .width(px(width))
+                                    .inset(px((extent - width) * 0.5))
+                                    .min_length(px(crate::controls::chrome::HANDLE_MIN))
+                            };
+                            styles
+                                .track(|style| style.width(px(extent)))
+                                .track_hover(|style| style.width(px(extent)))
+                                .track_active(|style| style.width(px(extent)))
+                                .thumb(|style| thumb(style, rest))
+                                .thumb_hover(|style| thumb(style, active))
+                                .thumb_active(|style| thumb(style, active))
+                        }),
+                )
+        });
         div()
             .id(self.id.clone())
             .track_focus(&self.focus)
@@ -2050,15 +2507,23 @@ impl Render for TranscriptView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(hsla(style.active.window))
             .text_size(px(style.font_size))
             .child(
-                list(
-                    self.list.clone(),
-                    cx.processor(|this, ix, window, cx| this.render_entry(ix, window, cx)),
-                )
-                .flex_1()
-                .size_full(),
+                div()
+                    .flex()
+                    .flex_1()
+                    .size_full()
+                    .child(
+                        list(
+                            self.list.clone(),
+                            cx.processor(|this, ix, window, cx| this.render_entry(ix, window, cx)),
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .size_full(),
+                    )
+                    .children(scrollbar)
+                    .child(measured),
             )
             .children(older)
     }
@@ -2641,5 +3106,152 @@ mod tests {
                 body: ""
             }]
         );
+    }
+
+    #[test]
+    fn message_actions_default_to_copy_and_streaming_keeps_only_copy() {
+        assert_eq!(
+            MessageActions::default(),
+            MessageActions { copy: true, reply: false, fork: false, rewind: false }
+        );
+        let all = MessageActions { copy: true, reply: true, fork: true, rewind: true };
+        for action in [
+            MessageAction::Copy,
+            MessageAction::Reply,
+            MessageAction::Fork,
+            MessageAction::Rewind,
+        ] {
+            assert!(all.allows(action, false), "{action:?} on a finished message");
+        }
+        assert!(all.allows(MessageAction::Copy, true));
+        for action in [MessageAction::Reply, MessageAction::Fork, MessageAction::Rewind] {
+            assert!(!all.allows(action, true), "{action:?} while streaming");
+        }
+        assert!(!MessageActions { copy: false, reply: false, fork: false, rewind: false }
+            .allows(MessageAction::Copy, false));
+    }
+
+    #[test]
+    fn message_colors_read_on_canvas_and_panel_in_every_preset() {
+        for spec in lace_gpui::themes::ALL.iter() {
+            let tokens = lace_gpui::build(spec);
+            for panel in [false, true] {
+                let mut style = LaceStyle::new(spec, &tokens);
+                style.active = crate::style::Palette::active(&tokens, panel);
+                let host = if panel { "panel" } else { "canvas" };
+                for role in [Role::User, Role::Assistant, Role::System] {
+                    let (fill, edge, _, ink) = message_colors(role, &style);
+                    for (color, background, wanted, name) in [
+                        (ink, fill, style.text_ratio(), "body ink"),
+                        (edge, style.active.window, style.border_ratio(), "bubble edge"),
+                    ] {
+                        let ratio = lace_gpui::color::contrast_ratio(color, background);
+                        assert!(
+                            ratio >= wanted - 0.01,
+                            "{} {host} {role:?} {name}: {ratio:.2} < {wanted:.2}",
+                            style.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn branch(id: &str, current: bool, shared: Option<EntryId>) -> BranchLine {
+        BranchLine {
+            id: id.into(),
+            label: format!("Branch {id}").into(),
+            current,
+            shared,
+        }
+    }
+
+    fn branch_model(len: usize) -> TranscriptModel {
+        let mut model = TranscriptModel::new();
+        for i in 0..len {
+            model.push(
+                EntryKind::Status {
+                    kind: StatusKind::Info,
+                    label: i.to_string().into(),
+                },
+                false,
+            );
+        }
+        model
+    }
+
+    #[test]
+    fn branch_rows_need_two_branches_and_one_shown_branch() {
+        let model = branch_model(2);
+        assert!(branches::row(&[], &model, 0).is_none());
+        assert!(branches::row(&[branch("main", true, None)], &model, 0).is_none());
+        assert!(branches::row(
+            &[branch("a", false, None), branch("b", false, None)],
+            &model,
+            0,
+        )
+        .is_none());
+        assert!(branches::row(&[branch("main", true, None), branch("b", false, None)], &model, 9)
+            .is_none());
+    }
+
+    #[test]
+    fn branch_rows_fork_at_the_shared_entry_and_join_after_prepend() {
+        let mut model = branch_model(3);
+        let lines = vec![
+            branch("main", true, None),
+            branch("topic", false, Some(EntryId(1))),
+            branch("old", false, None),
+        ];
+        let first = branches::row(&lines, &model, 0).unwrap();
+        assert_eq!(first.lanes.len(), 3);
+        assert!(first.lanes[0].current);
+        assert_eq!(first.lanes[0].piece, branches::LanePiece::Line);
+        assert_eq!(first.lanes[1].piece, branches::LanePiece::None);
+        assert_eq!(first.lanes[2].piece, branches::LanePiece::Line);
+        assert!(!first.dot);
+
+        let shared = branches::row(&lines, &model, 1).unwrap();
+        assert_eq!(shared.lanes[1].piece, branches::LanePiece::Fork);
+        assert!(shared.dot);
+        assert_eq!(shared.lanes[1].tone, 0);
+        assert_eq!(shared.lanes[2].tone, 1);
+        let after = branches::row(&lines, &model, 2).unwrap();
+        assert_eq!(after.lanes[1].piece, branches::LanePiece::Line);
+        assert!(!after.dot);
+
+        let _ = model.prepend(vec![
+            EntryKind::Status { kind: StatusKind::Info, label: "older".into() },
+            EntryKind::Status { kind: StatusKind::Info, label: "oldest".into() },
+        ]);
+        let moved = branches::row(&lines, &model, 3).unwrap();
+        assert_eq!(moved.lanes[1].piece, branches::LanePiece::Fork);
+        assert!(moved.dot);
+    }
+
+    #[test]
+    fn branch_rows_put_the_shown_lane_first_and_cap_the_gutter() {
+        let model = branch_model(2);
+        let lines = vec![
+            branch("topic", false, Some(EntryId(99))),
+            branch("main", true, None),
+        ];
+        let row = branches::row(&lines, &model, 0).unwrap();
+        assert_eq!(row.lanes[0].branch.id.as_ref(), "main");
+        assert_eq!(row.lanes[1].branch.id.as_ref(), "topic");
+        assert_eq!(
+            row.lanes[1].piece,
+            branches::LanePiece::Line,
+            "a shared entry outside the loaded model starts at the top"
+        );
+
+        let lines: Vec<BranchLine> = (0..8)
+            .map(|i| branch(&format!("b{i}"), i == 0, None))
+            .collect();
+        let row = branches::row(&lines, &model, 0).unwrap();
+        assert_eq!(row.lanes.len(), branches::MAX_LANES);
+        assert_eq!(row.hidden, 2);
+        assert_eq!(row.tooltip(5).as_ref(), "Branch b5 · and 2 more");
+        assert!(row.tooltip(99).is_empty());
     }
 }
