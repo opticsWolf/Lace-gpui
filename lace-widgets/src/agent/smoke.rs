@@ -4,9 +4,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::gpui::{
-    ClipboardItem, Context, Entity, Focusable as _, Image, ImageFormat, IntoElement, ListOffset,
-    Modifiers, ParentElement, Render,
-    Styled, Window, div, px,
+    AppContext as _, ClipboardItem, Context, Entity, Focusable as _, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, ListOffset,
+    Modifiers, ParentElement, Render, ScrollDelta, ScrollEvent,
+    Styled, Window, div, point, px,
 };
 use gpui_kit::{TestAppContext, VisualTestContext};
 
@@ -234,6 +235,76 @@ fn transcript_renders_every_entry_kind_and_streams_byte_exact(cx: &mut TestAppCo
     view.update(cx, |t, cx| t.clear(cx));
     draw(cx);
     view.read_with(cx, |t, _| assert_eq!(t.list_state().item_count(), 0));
+}
+
+#[gpui_kit::test]
+fn transcript_asks_for_older_entries_near_its_first(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) =
+        cx.add_window_view(|_, cx| TranscriptView::new("transcript", cx).markdown(false));
+    let log = record::<_, TranscriptEvent>(&view, cx);
+    let page = |name: &str| -> Vec<EntryKind> {
+        (0..50)
+            .map(|i| EntryKind::Message {
+                role: Role::Assistant,
+                text: format!("{name} {i}"),
+            })
+            .collect()
+    };
+    let asked = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            draw(cx);
+        }
+        std::mem::take(&mut *log.borrow_mut()).len()
+    };
+    view.update(cx, |t, cx| {
+        t.prepend_history(page("new"), cx);
+        t.set_older(true, cx);
+    });
+    assert_eq!(asked(cx), 0, "it is read from its end");
+
+    let wheel = |cx: &mut VisualTestContext, y: f32| {
+        let position = cx.update(|window, _| window.viewport_size());
+        cx.simulate_event(ScrollEvent {
+            position: point(position.width / 2., position.height / 2.),
+            delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+            ..Default::default()
+        });
+    };
+    wheel(cx, 200.);
+    assert_eq!(asked(cx), 0, "still far from the first entry");
+    for _ in 0..40 {
+        wheel(cx, 400.);
+        draw(cx);
+    }
+    assert_eq!(asked(cx), 1, "asked once, however long the page takes");
+
+    // The page comes: what was read stays where it is.
+    let top = |cx: &mut VisualTestContext| view.read_with(cx, |t, _| t.list_state().logical_scroll_top());
+    let before = top(cx);
+    view.update(cx, |t, cx| {
+        t.prepend_history(page("old"), cx);
+        t.set_older(true, cx);
+    });
+    assert_eq!(asked(cx), 0, "one page is enough for now");
+    let after = top(cx);
+    assert_eq!(after.item_ix, before.item_ix + 50);
+    assert_eq!(after.offset_in_item, before.offset_in_item);
+
+    // Another conversation is read from its end again, and a short one asks
+    // at once: there is nothing to scroll.
+    view.update(cx, |t, cx| {
+        t.clear(cx);
+        t.prepend_history(page("other"), cx);
+        t.set_older(true, cx);
+    });
+    assert_eq!(asked(cx), 0);
+    view.update(cx, |t, cx| {
+        t.clear(cx);
+        t.prepend_history(page("short").split_off(48), cx);
+        t.set_older(true, cx);
+    });
+    assert_eq!(asked(cx), 1);
 }
 
 #[gpui_kit::test]
@@ -711,6 +782,47 @@ fn composer_submits_on_enter_walks_history_and_removes_chips(cx: &mut TestAppCon
     assert!(
         matches!(events.borrow().last(), Some(ComposerEvent::AttachmentRemoved(a)) if a.id.as_ref() == "f1")
     );
+}
+
+/// A composer in a panel of a given height.
+struct ComposerPane {
+    composer: Entity<PromptComposer>,
+    height: f32,
+}
+
+impl Render for ComposerPane {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(400.))
+            .h(px(self.height))
+            .flex()
+            .flex_col()
+            .child(self.composer.clone())
+            .child(div().debug_selector(|| "under".into()).h(px(20.)).flex_none())
+    }
+}
+
+#[gpui_kit::test]
+fn a_filling_composer_gives_its_text_box_the_height_that_is_left(cx: &mut TestAppContext) {
+    init(cx);
+    let (pane, cx) = cx.add_window_view(|window, cx| ComposerPane {
+        composer: cx.new(|cx| PromptComposer::new("composer", window, cx).fill()),
+        height: 400.,
+    });
+    draw(cx);
+    let box_height =
+        |cx: &mut VisualTestContext| f32::from(cx.debug_bounds("composer-text").unwrap().size.height);
+    let tall = box_height(cx);
+    assert!(tall > 300., "{tall}");
+    let under = cx.debug_bounds("under").unwrap();
+    assert_eq!(under.bottom(), px(400.), "what stands below it stays at the bottom");
+    pane.update(cx, |p, cx| {
+        p.height = 40.;
+        cx.notify();
+    });
+    draw(cx);
+    let short = box_height(cx);
+    assert!((40. ..100.).contains(&short), "two rows remain: {short}");
 }
 
 #[gpui_kit::test]

@@ -1,0 +1,27 @@
+diff --git a/src/elements/div.rs b/src/elements/div.rs
+index 9afea64..10163cf 100644
+--- a/src/elements/div.rs
++++ b/src/elements/div.rs
+@@ -3027,7 +3027,22 @@ impl Interactivity {
+                     .and_then(|state| state.hover_state.as_ref())
+                     .cloned()
+             });
++            let laid_out = hover_state.as_ref().map(|state| state.borrow().element);
+             crate::fast::pointer::note_painted_hover(&hover_state, false, &hitbox.id, window);
++            let painted = hover_state.as_ref().map(|state| state.borrow().element);
++            // Children take the text color while they are laid out, from the
++            // hover state of the frame before. When the element moved from
++            // under a still pointer (or to it), they have the wrong one.
++            if laid_out != painted
++                && self.hover_style.as_ref().is_some_and(|style| style.text.color.is_some())
++            {
++                let view = window.current_view();
++                let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
++                window.on_next_frame(move |window, cx| {
++                    crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
++                    cx.notify(view);
++                });
++            }
+             let current_view = window.current_view();
+             let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
+ 

@@ -48,7 +48,7 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::gpui::{
     AnyElement, App, Context, ElementId, EventEmitter, FocusHandle, Focusable, FollowMode, FontWeight,
     InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render,
-    Role as AccessRole, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
+    Role as AccessRole, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, list,
     prelude::FluentBuilder, px, relative, uniform_list,
 };
 
@@ -991,6 +991,11 @@ pub enum TranscriptEvent {
         /// Its bytes, as they came.
         bytes: std::sync::Arc<Vec<u8>>,
     },
+    /// The oldest entries shown are in reach, and [`TranscriptView::set_older`]
+    /// said there are more: put them above with
+    /// [`TranscriptView::prepend_history`]. Asked once; `set_older` arms it
+    /// again.
+    OlderWanted,
     /// A citation chip was clicked.
     CitationClicked {
         /// The citations entry.
@@ -1013,6 +1018,8 @@ const ICON: f32 = 14.0;
 const EXPANDED_MAX_H: f32 = 360.0;
 /// Lines from an expanded output's end at which the next chunk loads.
 const AUTOLOAD_LINES: usize = 64;
+/// Entries from the first at which the ones before it are asked for.
+const OLDER_AHEAD: usize = 4;
 
 /// The append-only transcript view. See the module docs.
 pub struct TranscriptView {
@@ -1022,6 +1029,8 @@ pub struct TranscriptView {
     list: ListState,
     focus: FocusHandle,
     markdown: bool,
+    /// There are older entries nobody was asked for yet.
+    older: bool,
     on_fetch: Option<FetchHook>,
     #[cfg(feature = "markdown")]
     pub(super) rendered: std::collections::HashMap<EntryId, lace_markdown_gpui::ChatMarkdown>,
@@ -1047,6 +1056,7 @@ impl TranscriptView {
             list,
             focus: cx.focus_handle(),
             markdown: cfg!(feature = "markdown"),
+            older: false,
             on_fetch: None,
             #[cfg(feature = "markdown")]
             rendered: Default::default(),
@@ -1189,6 +1199,24 @@ impl TranscriptView {
         self.list.splice(0..0, ids.len());
         cx.notify();
         ids
+    }
+
+    /// Whether there are entries older than the first. While there are, the
+    /// view emits [`TranscriptEvent::OlderWanted`] as soon as the first ones
+    /// come near, or when the entries do not fill the view.
+    pub fn set_older(&mut self, more: bool, cx: &mut Context<Self>) {
+        if self.older != more {
+            self.older = more;
+            cx.notify();
+        }
+    }
+
+    /// Whether the first entries are on screen or nearly so.
+    fn near_first(list: &ListState) -> bool {
+        let Some(last) = list.item_count().checked_sub(1) else {
+            return true;
+        };
+        list.item_is_above_viewport(last.min(OLDER_AHEAD)) == Some(false)
     }
 
     /// Append a streamed delta to a message (or a tool call's arguments),
@@ -1485,6 +1513,9 @@ impl TranscriptView {
         #[cfg(feature = "markdown")]
         self.rendered.clear();
         self.list.reset(0);
+        // What comes next is read from its end, wherever this was left.
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.older = false;
         cx.notify();
     }
 
@@ -1990,6 +2021,27 @@ impl Render for TranscriptView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.pictures.begin();
         let style = cx.lace().clone();
+        // After the list, so it sees where this frame put the entries.
+        let older = self.older.then(|| {
+            let (list, view) = (self.list.clone(), cx.entity().downgrade());
+            canvas(
+                move |_, window, cx| {
+                    if Self::near_first(&list) {
+                        window.defer(cx, move |_, cx| {
+                            let _ = view.update(cx, |t, cx| {
+                                if std::mem::take(&mut t.older) {
+                                    cx.emit(TranscriptEvent::OlderWanted);
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0()
+        });
         div()
             .id(self.id.clone())
             .track_focus(&self.focus)
@@ -2008,6 +2060,7 @@ impl Render for TranscriptView {
                 .flex_1()
                 .size_full(),
             )
+            .children(older)
     }
 }
 

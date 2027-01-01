@@ -97,6 +97,15 @@ and the `gpui-fast` `[patch.crates-io]` entry once upstream fixes these.
 The change against the published crate, ready to send upstream, is in
 `patches/gpui-fast-scene-perf.diff` (no upstream pull request opened).
 
+A second change, in `src/elements/div.rs`: children take the text colour while
+they are laid out, from the hover state of the frame before. A button that
+moves from under a still pointer when it is pressed (the one that folds a dock)
+was drawn without its hover background but with its icon still in the hover
+colour, until something else redrew the window. When the hover state an element
+is painted with differs from the one it was laid out with, and its hover style
+has a text colour, one more frame is drawn. The change is in
+`patches/gpui-fast-hover-color.diff` (no upstream pull request opened).
+
 ## gpui-base
 
 gpui-base 1.0.0 (crates.io) with one change in `src/scrollbar.rs` paint: the

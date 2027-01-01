@@ -4,6 +4,27 @@ All notable changes to lace-gpui are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.15] - 2027-01-01
+
+### Fixed
+
+- The button that folds a dock away goes back to its normal colour once it has
+  moved from under the pointer. Its icon kept the hover colour until the next
+  thing happened in the window. This holds for every button that moves as it is
+  pressed.
+- `ScrollArea`: its bar follows at once when the area or what it holds changes
+  size, not only with the next redraw.
+- `TranscriptView::clear`: the next conversation is shown from its end, also
+  after scrolling up in the one before.
+
+### Added
+
+- `PromptComposer::fill`: the prompt takes the height its panel has left, and
+  the text box grows with it.
+- `ScrollArea::lane_on_overflow`: room for the bar only while there is one.
+- `TranscriptView::set_older` and `TranscriptEvent::OlderWanted`: the agent
+  transcript asks for older entries by itself when its first ones come near.
+
 ## [0.5.14] - 2027-01-01
 
 ### Fixed

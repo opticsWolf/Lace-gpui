@@ -6,8 +6,8 @@
 //! the handle's offset each frame and write it back when dragged.
 
 use gpui_kit::gpui::{
-    div, point, prelude::FluentBuilder, px, AnyElement, App, Div, ElementId, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, ScrollHandle, StatefulInteractiveElement, StyleRefinement,
+    canvas, div, point, prelude::FluentBuilder, px, AnyElement, App, Div, ElementId, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, ScrollHandle, StatefulInteractiveElement, StyleRefinement,
     Styled, Window,
 };
 
@@ -86,12 +86,13 @@ pub struct ScrollArea {
     vertical: bool,
     horizontal: bool,
     visibility: ScrollbarVisibility,
+    lane_on_overflow: bool,
 }
 
 impl ScrollArea {
     /// A vertically scrolling area.
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), content: div(), vertical: true, horizontal: false, visibility: ScrollbarVisibility::Always }
+        Self { id: id.into(), content: div(), vertical: true, horizontal: false, visibility: ScrollbarVisibility::Always, lane_on_overflow: false }
     }
 
     /// Wrap an already styled `Div`.
@@ -108,6 +109,13 @@ impl ScrollArea {
     /// Scroll horizontally (off by default).
     pub fn horizontal(mut self, on: bool) -> Self {
         self.horizontal = on;
+        self
+    }
+
+    /// Keep room for the vertical bar only while the content does not fit,
+    /// so content that fits has the full width.
+    pub fn lane_on_overflow(mut self) -> Self {
+        self.lane_on_overflow = true;
         self
     }
 
@@ -187,7 +195,9 @@ impl RenderOnce for ScrollArea {
         // Keep the content clear of the vertical bar's lane (whether or not
         // it is showing right now, so nothing reflows when it appears).
         // Bars that come and go (hover / scrolling) overlay the content.
-        let reserve = vertical && self.visibility == ScrollbarVisibility::Always;
+        let reserve = vertical
+            && self.visibility == ScrollbarVisibility::Always
+            && (!self.lane_on_overflow || f32::from(max.y) > 0.5);
         let mut content = self
             .content
             .when(reserve, |d| d.pr(px(extent)))
@@ -263,6 +273,24 @@ impl RenderOnce for ScrollArea {
                 )
         });
 
+        // The bars are made from what the frame before measured. When this
+        // one measures something else, the next one shows it.
+        let owner = window.current_view();
+        let measured = canvas(
+            move |_, window, _| {
+                let differs = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() > 0.5;
+                let (now, size) = (handle.max_offset(), handle.bounds().size);
+                if differs(now.x, max.x)
+                    || differs(now.y, max.y)
+                    || differs(size.width, view.width)
+                    || differs(size.height, view.height)
+                {
+                    window.on_next_frame(move |_, cx| cx.notify(owner));
+                }
+            },
+            |_, _, _, _| {},
+        );
+
         let hover_state = ui.clone();
         div()
             .id(self.id.clone())
@@ -276,7 +304,122 @@ impl RenderOnce for ScrollArea {
                 })
             })
             .child(content)
+            .child(measured.absolute().size_0())
             .children(vbar)
             .children(hbar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use gpui_kit::gpui::{Context, Entity, Hsla, Modifiers, Render, black, white};
+    use gpui_kit::{TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            assert!(crate::style::install_preset("dracula", cx));
+        });
+    }
+
+    /// Draw as the screen does: a frame now, and the ones it asks for.
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    }
+
+    struct Pane {
+        height: f32,
+    }
+
+    impl Render for Pane {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(200.)).h(px(self.height)).child(
+                ScrollArea::new("area").lane_on_overflow().flex().flex_col().child(
+                    div().debug_selector(|| "inner".into()).w_full().h(px(100.)).flex_none(),
+                ),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_bar_takes_room_only_while_the_content_does_not_fit(cx: &mut TestAppContext) {
+        init(cx);
+        let (pane, cx): (Entity<Pane>, _) = cx.add_window_view(|_, _| Pane { height: 150. });
+        draw(cx);
+        let width = |cx: &mut VisualTestContext| f32::from(cx.debug_bounds("inner").unwrap().size.width);
+        assert_eq!(width(cx), 200.);
+        for (height, full) in [(50., false), (150., true)] {
+            pane.update(cx, |p, cx| {
+                p.height = height;
+                cx.notify();
+            });
+            draw(cx);
+            assert_eq!(width(cx) == 200., full, "at {height}: {}", width(cx));
+        }
+    }
+
+    /// What an icon is: a child that takes its colour from around it.
+    #[derive(IntoElement)]
+    struct Ink(Rc<RefCell<Hsla>>);
+
+    impl RenderOnce for Ink {
+        fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+            *self.0.borrow_mut() = window.text_style().color;
+            div().size(px(10.))
+        }
+    }
+
+    struct Mover {
+        down: Rc<Cell<bool>>,
+        ink: Rc<RefCell<Hsla>>,
+    }
+
+    impl Render for Mover {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let down = self.down.clone();
+            let owner = cx.entity_id();
+            div().size_full().child(
+                div()
+                    .id("mover")
+                    .absolute()
+                    .left_0()
+                    .top(px(if down.get() { 100. } else { 0. }))
+                    .size(px(20.))
+                    .text_color(black())
+                    .hover(|d| d.text_color(white()))
+                    .on_click(move |_, _, cx| {
+                        down.set(true);
+                        cx.notify(owner);
+                    })
+                    .child(Ink(self.ink.clone())),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_button_that_moves_away_when_pressed_leaves_its_hover_colour(cx: &mut TestAppContext) {
+        init(cx);
+        let ink = Rc::new(RefCell::new(Hsla::default()));
+        let (_view, cx) =
+            cx.add_window_view(|_, _| Mover { down: Rc::default(), ink: ink.clone() });
+        cx.simulate_mouse_move(point(px(300.), px(300.)), None, Modifiers::default());
+        draw(cx);
+        assert_eq!(*ink.borrow(), black());
+        let at = point(px(10.), px(10.));
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        draw(cx);
+        assert_eq!(*ink.borrow(), white(), "under the pointer");
+        cx.simulate_click(at, Modifiers::default());
+        draw(cx);
+        assert_eq!(*ink.borrow(), black(), "the pointer never moved");
     }
 }

@@ -364,6 +364,7 @@ pub struct PromptComposer {
     model: ComposerModel,
     rows: usize,
     files: bool,
+    fill: bool,
     _subscription: Subscription,
 }
 
@@ -402,6 +403,7 @@ impl PromptComposer {
             model: ComposerModel::new(),
             rows: 4,
             files: false,
+            fill: false,
             _subscription,
         }
     }
@@ -479,6 +481,14 @@ impl PromptComposer {
     /// Height of the text area in lines.
     pub fn rows(mut self, rows: usize) -> Self {
         self.rows = rows.max(1);
+        self
+    }
+
+    /// Take the height that is left in a flex column, the text box growing
+    /// with it, on the background of what it stands in. It needs the height
+    /// of two rows at least; where there is less, the host scrolls.
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
         self
     }
 
@@ -638,7 +648,8 @@ impl Render for PromptComposer {
         let allow_mid_run = self.model.allow_submit_while_running();
         let can_send = self.model.can_submit(&self.text(cx));
         let line_h = style.font_size * 1.5;
-        let text_h = line_h * self.rows as f32 + 12.0;
+        let rows = if self.fill { self.rows.min(2) } else { self.rows };
+        let text_h = line_h * rows as f32 + 12.0;
 
         let chips = self.model.attachments().iter().enumerate().map(|(i, a)| {
             let id = a.id.clone();
@@ -785,7 +796,8 @@ impl Render for PromptComposer {
             .flex_col()
             .gap(px(6.))
             .p(px(6.))
-            .bg(hsla(p.window))
+            .when(self.fill, |d| d.flex_grow_1().flex_shrink_0())
+            .when(!self.fill, |d| d.bg(hsla(p.window)))
             .when(self.files, |d| {
                 let over = hsla(paint::mix(p.window, p.accent, 0.18));
                 d.drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(over)).on_drop(cx.listener(
@@ -803,7 +815,14 @@ impl Render for PromptComposer {
                 // and IME dismissal are never hijacked.
                 div()
                     .w_full()
-                    .h(px(text_h))
+                    .debug_selector(|| "composer-text".into())
+                    .map(|d| {
+                        if self.fill {
+                            d.flex_1().min_h(px(text_h))
+                        } else {
+                            d.h(px(text_h))
+                        }
+                    })
                     .capture_action(cx.listener(|this, action: &Enter, window, cx| {
                         if this.editor_accepts_composer_keys(window, cx)
                             && is_submit(this.model.submit_key, action.secondary, action.shift)
