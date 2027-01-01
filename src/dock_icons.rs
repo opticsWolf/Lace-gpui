@@ -41,11 +41,23 @@ pub enum DockIcon {
     TabList,
     ChevronLeft,
     ChevronRight,
+    /// Fold the left dock away.
+    LeftCollapse,
+    /// Bring the left dock back.
+    LeftExpand,
+    /// Fold the right dock away.
+    RightCollapse,
+    /// Bring the right dock back.
+    RightExpand,
+    /// Fold the bottom dock away.
+    BottomCollapse,
+    /// Bring the bottom dock back.
+    BottomExpand,
 }
 
 impl DockIcon {
     /// Every dock icon.
-    pub const ALL: [DockIcon; 13] = [
+    pub const ALL: [DockIcon; 19] = [
         Self::CloseTab,
         Self::Close,
         Self::TabsMenu,
@@ -59,6 +71,12 @@ impl DockIcon {
         Self::TabList,
         Self::ChevronLeft,
         Self::ChevronRight,
+        Self::LeftCollapse,
+        Self::LeftExpand,
+        Self::RightCollapse,
+        Self::RightExpand,
+        Self::BottomCollapse,
+        Self::BottomExpand,
     ];
 
     /// Its stem: the file name in `lace/resources/lace_icons`, and its name
@@ -78,6 +96,12 @@ impl DockIcon {
             Self::TabList => "tab_list",
             Self::ChevronLeft => "chevron_left",
             Self::ChevronRight => "chevron_right",
+            Self::LeftCollapse => "left_collapse",
+            Self::LeftExpand => "left_expand",
+            Self::RightCollapse => "right_collapse",
+            Self::RightExpand => "right_expand",
+            Self::BottomCollapse => "bottom_collapse",
+            Self::BottomExpand => "bottom_expand",
         }
     }
 
@@ -97,6 +121,12 @@ impl DockIcon {
             Self::TabList => include_bytes!("icons/tab_list.svg"),
             Self::ChevronLeft => include_bytes!("icons/chevron_left.svg"),
             Self::ChevronRight => include_bytes!("icons/chevron_right.svg"),
+            Self::LeftCollapse => include_bytes!("icons/left_collapse.svg"),
+            Self::LeftExpand => include_bytes!("icons/left_expand.svg"),
+            Self::RightCollapse => include_bytes!("icons/right_collapse.svg"),
+            Self::RightExpand => include_bytes!("icons/right_expand.svg"),
+            Self::BottomCollapse => include_bytes!("icons/bottom_collapse.svg"),
+            Self::BottomExpand => include_bytes!("icons/bottom_expand.svg"),
         }
     }
 

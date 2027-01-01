@@ -815,6 +815,7 @@ impl RenderOnce for MenuItem {
             (true, true) => column.child(div().size(px(6. * k)).rounded_full().bg(check)),
             (false, _) => column,
         };
+        let hint_selector = self.selector.as_ref().map(|sel| format!("{sel}-hint"));
         let mark = self.mark_column.then(|| {
             marked(div().w(px(MENU_MARK * k)).h_full().flex_none().flex().items_center().justify_end())
         });
@@ -838,19 +839,19 @@ impl RenderOnce for MenuItem {
             .children(mark)
             .child(lead)
             // A label or hint too long for a fixed-width menu elides
-            // rather than spilling past the panel; the hint gives way
-            // first, down to half the row.
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(self.label))
+            // rather than spilling past the panel: both give way, each by
+            // its length. With room for both, neither does.
+            .child(div().flex_auto().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(self.label))
             .when_some(self.shortcut.filter(|keys| !keys.is_empty()), |d, keys| {
                 d.child(
                     div()
                         .pl(px(MENU_SHORTCUT_GAP * k))
                         .min_w_0()
-                        .max_w(gpui_kit::gpui::relative(0.5))
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .opacity(0.7)
+                        .when_some(hint_selector, |d, sel| d.debug_selector(move || sel))
                         .child(keys),
                 )
             })

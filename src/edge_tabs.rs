@@ -27,7 +27,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanelView, ClosePanel, PanelHandle, ToggleZoom};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, IconName, Sizable as _};
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::gpui::{
     canvas, div, point, prelude::FluentBuilder as _, px, transparent_black, AnyElement, App,
     AppContext as _, Anchor, Bounds, Global, Hsla, InteractiveElement as _, IntoElement,
@@ -562,12 +562,12 @@ impl EdgeTabBar {
         }
         let open = area.is_dock_open(placement);
         let icon = match (placement, open) {
-            (DockPlacement::Left, true) => IconName::PanelLeft,
-            (DockPlacement::Left, false) => IconName::PanelLeftOpen,
-            (DockPlacement::Right, true) => IconName::PanelRight,
-            (DockPlacement::Right, false) => IconName::PanelRightOpen,
-            (DockPlacement::Bottom, true) => IconName::PanelBottom,
-            (DockPlacement::Bottom, false) => IconName::PanelBottomOpen,
+            (DockPlacement::Left, true) => DockIcon::LeftCollapse.icon(),
+            (DockPlacement::Left, false) => DockIcon::LeftExpand.icon(),
+            (DockPlacement::Right, true) => DockIcon::RightCollapse.icon(),
+            (DockPlacement::Right, false) => DockIcon::RightExpand.icon(),
+            (DockPlacement::Bottom, true) => DockIcon::BottomCollapse.icon(),
+            (DockPlacement::Bottom, false) => DockIcon::BottomExpand.icon(),
             (DockPlacement::Center, _) => return None,
         };
         let weak = opts.area.clone();

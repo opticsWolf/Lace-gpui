@@ -24,6 +24,8 @@ lace-markdown-gpui = { path = "../crates/lace-markdown-gpui", optional = true, d
 # The file dialog: the folders of the person, and dates in their time zone.
 dirs = "6"
 jiff = "1"
+# The type and dimensions of a picture, from its first bytes.
+imagesize = { version = "0.15", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 # The file dialog shows Explorer's icons.
 [target.'cfg(windows)'.dependencies]

@@ -162,7 +162,22 @@ impl DiagramCacheKey {
 pub(crate) struct RenderedDiagram {
     pub(crate) outcome: DiagramOutcome,
     pub(crate) image: Option<Arc<Image>>,
+    /// The drawing's own size, for a box that fits it at any width.
+    size: Option<(f32, f32)>,
     bytes: usize,
+}
+
+/// The size an SVG's `viewBox` states.
+fn view_size(svg: &str) -> Option<(f32, f32)> {
+    let tag = &svg[svg.find("<svg")?..];
+    let tag = &tag[..tag.find('>')?];
+    let value = tag.split_once("viewBox=\"")?.1.split('"').next()?;
+    let mut sides = value
+        .split([' ', ','])
+        .filter(|part| !part.is_empty())
+        .skip(2)
+        .map(|part| part.parse::<f32>().ok().filter(|side| side.is_finite() && *side > 0.));
+    Some((sides.next()??, sides.next()??))
 }
 
 impl RenderedDiagram {
@@ -177,6 +192,7 @@ impl RenderedDiagram {
             ))),
             Err(_) => None,
         };
+        let size = outcome.as_ref().ok().and_then(|svg| view_size(svg));
         let outcome_bytes = match &outcome {
             Ok(svg) => svg.len(),
             Err(message) => message.len(),
@@ -188,6 +204,7 @@ impl RenderedDiagram {
         Self {
             outcome,
             image,
+            size,
             bytes: outcome_bytes.saturating_add(image_bytes),
         }
     }
@@ -1080,6 +1097,25 @@ pub fn render_mermaid_code_block(
 
     let body: AnyElement = if show_diagram {
         let image = image.expect("checked above");
+        let size = snapshot.rendered.as_deref().and_then(|rendered| rendered.size);
+        // A picture that is only narrowed keeps its height, and stands in an
+        // empty box. One that knows its proportions shrinks whole.
+        let drawing = match size {
+            Some((width, height)) => {
+                let scale = (720. / width).min(480. / height).min(1.);
+                div()
+                    .w_full()
+                    .max_w(px(width * scale))
+                    .aspect_ratio(width / height)
+                    .child(img(image).size_full().object_fit(ObjectFit::Contain))
+                    .into_any_element()
+            }
+            None => img(image)
+                .max_w(px(720.))
+                .max_h(px(480.))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+        };
         div()
             .id(ElementId::Name(
                 format!("lace-mermaid-diagram-image-{block_id:016x}").into(),
@@ -1094,12 +1130,7 @@ pub fn render_mermaid_code_block(
             .overflow_hidden()
             .px(px(12.))
             .py(px(12.))
-            .child(
-                img(image)
-                    .max_w(px(720.))
-                    .max_h(px(480.))
-                    .object_fit(ObjectFit::Contain),
-            )
+            .child(drawing)
             .into_any_element()
     } else {
         default_element
@@ -1273,6 +1304,15 @@ mod tests {
     use gpui_base::text::Span;
     use lace_markdown::theme::palette::{Color, RoleStyle};
     use lace_markdown::mermaid;
+
+    #[test]
+    fn a_drawing_knows_its_proportions() {
+        assert_eq!(view_size("<svg viewBox=\"0 0 640 160.5\" x=\"1\"><g/></svg>"), Some((640., 160.5)));
+        assert_eq!(view_size("<svg width=\"10\"><g viewBox=\"0 0 1 1\"/></svg>"), None);
+        assert_eq!(view_size("<svg viewBox=\"0 0 0 5\">"), None);
+        let svg = mermaid::render_svg("flowchart LR\nA-->B", &SyntaxPalette::default());
+        assert!(svg.ok().and_then(|svg| view_size(&svg)).is_some_and(|(w, h)| w > h));
+    }
 
     #[test]
     fn mermaid_language_is_case_insensitive() {

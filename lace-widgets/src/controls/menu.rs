@@ -1268,6 +1268,33 @@ mod tooltip_tests {
         });
     }
 
+    /// A short label beside a long shortcut.
+    struct Keys;
+
+    impl Render for Keys {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let entries = vec![
+                MenuEntry::action(MenuAction::new("New").shortcut("Ctrl+N")),
+                MenuEntry::action(MenuAction::new("Go").shortcut("Ctrl+Shift+Alt+S").selector("keys")),
+            ];
+            div().size_full().flex().items_start().child(Menu::new("keys-menu", entries, MenuNav::new()))
+        }
+    }
+
+    /// A shortcut longer than its label is not cut while the row has room.
+    #[gpui_kit::test]
+    fn a_long_shortcut_beside_a_short_label_keeps_its_room(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        let (_, cx) = cx.add_window_view(|_, _| Keys);
+        draw(cx);
+        let hint = cx.debug_bounds("keys-hint").expect("the shortcut is drawn");
+        let text = cx.update(|window, cx| {
+            let style = cx.lace().clone();
+            crate::controls::button::measure_text("Ctrl+Shift+Alt+S", window, &style)
+        });
+        assert!(f32::from(hint.size.width) >= text + 16.0, "{hint:?} for {text} and the gap");
+    }
+
     /// Twenty items in a menu `height` px high.
     struct Long {
         height: f32,

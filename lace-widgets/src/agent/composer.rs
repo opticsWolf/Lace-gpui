@@ -24,17 +24,22 @@
 //! the last walk the command history; Escape stops an active run.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::component::input::{
-    Enter, Escape, InputEvent, MoveDown, MoveUp, Position, TextareaState,
+    Enter, Escape, InputEvent, MoveDown, MoveUp, Paste, Position, TextareaState,
 };
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::gpui::{
-    App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    App, AppContext as _, ClipboardEntry, Context, ElementId, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, Image, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
+    Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img,
+    prelude::FluentBuilder, px,
 };
 
-use crate::controls::{ComboBox, PushButton, TextEdit, child_id};
+use crate::controls::{ComboBox, PushButton, TextEdit, ToolButton, child_id};
+use crate::icons::{self, Svg};
 use crate::style::paint;
 use crate::style::tones::Tone;
 use crate::style::{ActiveStyle, hsla};
@@ -73,6 +78,8 @@ pub struct Attachment {
     pub label: SharedString,
     /// A second line for its tooltip / accessible label (size, path).
     pub detail: Option<SharedString>,
+    /// A picture, shown small on the chip.
+    pub thumbnail: Option<Arc<Image>>,
 }
 
 impl Attachment {
@@ -82,12 +89,19 @@ impl Attachment {
             id: id.into(),
             label: label.into(),
             detail: None,
+            thumbnail: None,
         }
     }
 
     /// Add a detail line.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// Show `image` small on the chip.
+    pub fn thumbnail(mut self, image: Arc<Image>) -> Self {
+        self.thumbnail = Some(image);
         self
     }
 }
@@ -334,6 +348,13 @@ pub enum ComposerEvent {
     ModeChanged(usize),
     /// An attachment chip was removed.
     AttachmentRemoved(Attachment),
+    /// The attach button was pressed: let the person choose files
+    /// ([`PromptComposer::accept_files`]).
+    AttachRequested,
+    /// Files were dropped here or pasted.
+    FilesOffered(Vec<PathBuf>),
+    /// A picture was pasted.
+    PicturePasted(Arc<Image>),
 }
 
 /// The prompt composer. See the module docs.
@@ -342,6 +363,7 @@ pub struct PromptComposer {
     editor: Entity<TextareaState>,
     model: ComposerModel,
     rows: usize,
+    files: bool,
     _subscription: Subscription,
 }
 
@@ -379,6 +401,7 @@ impl PromptComposer {
             editor,
             model: ComposerModel::new(),
             rows: 4,
+            files: false,
             _subscription,
         }
     }
@@ -422,6 +445,35 @@ impl PromptComposer {
         self.model
             .set_modes(modes.into_iter().map(Into::into).collect());
         self
+    }
+
+    /// Take files: an attach button, and pasted or dropped files and pictures,
+    /// all handed to the host as [`ComposerEvent`]s. It adds the chips.
+    pub fn accept_files(mut self, accept: bool) -> Self {
+        self.files = accept;
+        self
+    }
+
+    /// Offer the host what the clipboard holds apart from text. Returns whether
+    /// there was anything.
+    fn paste_files(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(item) = cx.read_from_clipboard() else { return false };
+        if item.text().is_some_and(|text| !text.trim().is_empty()) {
+            return false;
+        }
+        let mut found = false;
+        for entry in item.into_entries() {
+            let event = match entry {
+                ClipboardEntry::Image(image) => ComposerEvent::PicturePasted(Arc::new(image)),
+                ClipboardEntry::ExternalPaths(paths) => {
+                    ComposerEvent::FilesOffered(paths.paths().to_vec())
+                }
+                ClipboardEntry::String(_) => continue,
+            };
+            found = true;
+            cx.emit(event);
+        }
+        found
     }
 
     /// Height of the text area in lines.
@@ -613,7 +665,10 @@ impl Render for PromptComposer {
                 .border_color(hsla(paint::mix(p.window, p.accent, 0.4)))
                 .text_size(px(style.small_font_size))
                 .text_color(hsla(p.text))
-                .child(a.label.clone())
+                .children(a.thumbnail.clone().map(|image| {
+                    img(image).size(px(16.)).flex_none().rounded(px(2.)).object_fit(ObjectFit::Cover)
+                }))
+                .child(div().max_w(px(220.)).truncate().child(a.label.clone()))
                 .child(
                     div()
                         .id(ElementId::NamedChild(
@@ -702,6 +757,23 @@ impl Render for PromptComposer {
                 .child(send_button())
         };
 
+        let attach = self.files.then(|| {
+            let this = cx.entity().downgrade();
+            let icon = icons::icon(Svg::from(&include_bytes!("../icons/paperclip.svg")[..]), 16.0);
+            div()
+                .id(child_id(&self.id, "attach-tip"))
+                .debug_selector(|| "composer-attach".into())
+                .tooltip(|window, cx| Tooltip::new("Attach a picture or a text file").build(window, cx))
+                .child(
+                    ToolButton::new(child_id(&self.id, "attach"), "Attach")
+                        .icon(icon(hsla(p.text)))
+                        .auto_raise()
+                        .on_click(move |_, cx| {
+                            let _ = this.update(cx, |_, cx| cx.emit(ComposerEvent::AttachRequested));
+                        }),
+                )
+        });
+
         let _ = window;
         div()
             .id(self.id.clone())
@@ -714,6 +786,14 @@ impl Render for PromptComposer {
             .gap(px(6.))
             .p(px(6.))
             .bg(hsla(p.window))
+            .when(self.files, |d| {
+                let over = hsla(paint::mix(p.window, p.accent, 0.18));
+                d.drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(over)).on_drop(cx.listener(
+                    |_, paths: &ExternalPaths, _, cx| {
+                        cx.emit(ComposerEvent::FilesOffered(paths.paths().to_vec()))
+                    },
+                ))
+            })
             .when(!self.model.attachments().is_empty(), |d| {
                 d.child(div().flex().flex_wrap().gap(px(4.)).children(chips))
             })
@@ -731,6 +811,14 @@ impl Render for PromptComposer {
                         {
                             cx.stop_propagation();
                             this.submit(window, cx);
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                        if this.files
+                            && this.editor_accepts_composer_keys(window, cx)
+                            && this.paste_files(cx)
+                        {
+                            cx.stop_propagation();
                         }
                     }))
                     .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -768,6 +856,7 @@ impl Render for PromptComposer {
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .children(attach)
                     .when_some(modes, |d, m| d.child(div().w(px(120.)).child(m)))
                     .child(
                         div()

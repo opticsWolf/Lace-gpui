@@ -4,7 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::gpui::{
-    Context, Entity, Focusable as _, IntoElement, ListOffset, Modifiers, ParentElement, Render,
+    ClipboardItem, Context, Entity, Focusable as _, Image, ImageFormat, IntoElement, ListOffset,
+    Modifiers, ParentElement, Render,
     Styled, Window, div, px,
 };
 use gpui_kit::{TestAppContext, VisualTestContext};
@@ -49,6 +50,96 @@ where
 // ---------------------------------------------------------------------------
 // Transcript
 // ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn a_picture_is_fetched_once_it_is_drawn_and_keeps_its_room(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) =
+        cx.add_window_view(|_, cx| TranscriptView::new("transcript", cx).markdown(false));
+    let log: Rc<RefCell<Vec<TranscriptEvent>>> = record(&view, cx);
+    let picture = |key: &str| Picture {
+        key: key.to_string().into(),
+        name: "plot.png".into(),
+        mime: "image/png".into(),
+        size: 70,
+        width: 400,
+        height: 200,
+    };
+    let (message, call) = view.update(cx, |t, cx| {
+        let message = t.push_message(Role::User, "", cx);
+        t.set_pictures(message, vec![picture("a"), picture("a")], cx).unwrap();
+        let call = t.push_tool_call("read_file", "{}", cx);
+        t.set_tool_output(call, ToolOutput::inline("plot.png"), ToolStatus::Ok, cx).unwrap();
+        t.set_pictures(call, vec![picture("b")], cx).unwrap();
+        let status = t.push_status(StatusKind::Done, "Done", cx);
+        assert!(t.set_pictures(status, vec![picture("c")], cx).is_err());
+        (message, call)
+    });
+    draw(cx);
+    draw(cx);
+    let asked = |log: &Rc<RefCell<Vec<TranscriptEvent>>>| {
+        let log = log.borrow();
+        let keys = log.iter().filter_map(|e| match e {
+            TranscriptEvent::FetchPicture(p) => Some(p.key.to_string()),
+            _ => None,
+        });
+        keys.collect::<Vec<_>>()
+    };
+    assert_eq!(asked(&log), ["a"], "once for both cards; a folded call shows none");
+    let bounds = |cx: &mut VisualTestContext, id: EntryId| {
+        cx.debug_bounds(sel(format!("transcript-picture-{}-0", id.0))).expect("a card")
+    };
+    let before = bounds(cx, message).size;
+    assert!((before.width / before.height - 2.0).abs() < 0.05, "{before:?}");
+    view.update(cx, |t, cx| t.supply_picture("a", picture::tests::DOT.to_vec(), cx));
+    draw(cx);
+    assert!(view.read_with(cx, |t, _| t.has_picture("a")));
+    assert_eq!(bounds(cx, message).size, before, "nothing moves as it arrives");
+
+    view.update(cx, |t, cx| t.set_folded(call, false, cx)).unwrap();
+    draw(cx);
+    assert_eq!(asked(&log), ["a", "b"]);
+    view.update(cx, |t, cx| t.supply_picture("b", b"no picture".to_vec(), cx));
+    draw(cx);
+    assert!(!view.read_with(cx, |t, _| t.has_picture("b")), "and says so in its place");
+    bounds(cx, call);
+}
+
+#[gpui_kit::test]
+fn a_composer_that_takes_files_hands_them_to_its_host(cx: &mut TestAppContext) {
+    init(cx);
+    let (composer, cx) = cx.add_window_view(|window, cx| {
+        PromptComposer::new("composer", window, cx).accept_files(true)
+    });
+    let log: Rc<RefCell<Vec<ComposerEvent>>> = record(&composer, cx);
+    draw(cx);
+    let attach = cx.debug_bounds("composer-attach").expect("the button");
+    cx.simulate_click(attach.center(), Modifiers::default());
+    let image = Image::from_bytes(
+        ImageFormat::Png,
+        picture::tests::DOT.to_vec(),
+    );
+    cx.update(|window, cx| {
+        composer.focus_handle(cx).focus(window, cx);
+        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+    });
+    draw(cx);
+    cx.dispatch_action(gpui_kit::component::input::Paste);
+    let image = std::sync::Arc::new(image);
+    assert_eq!(
+        *log.borrow(),
+        [ComposerEvent::AttachRequested, ComposerEvent::PicturePasted(image.clone())]
+    );
+    composer.update(cx, |c, cx| {
+        c.add_attachment(Attachment::new("a", "dot.png").thumbnail(image), cx);
+    });
+    draw(cx);
+    // Text is pasted as ever.
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("hi".into())));
+    cx.dispatch_action(gpui_kit::component::input::Paste);
+    assert_eq!(composer.read_with(cx, |c, cx| c.text(cx)), "hi");
+    assert_eq!(log.borrow().len(), 2);
+}
 
 #[gpui_kit::test]
 fn transcript_renders_every_entry_kind_and_streams_byte_exact(cx: &mut TestAppContext) {
@@ -143,6 +234,31 @@ fn transcript_renders_every_entry_kind_and_streams_byte_exact(cx: &mut TestAppCo
     view.update(cx, |t, cx| t.clear(cx));
     draw(cx);
     view.read_with(cx, |t, _| assert_eq!(t.list_state().item_count(), 0));
+}
+
+#[gpui_kit::test]
+fn transcript_folded_tool_calls_are_one_line_each(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|_, cx| TranscriptView::new("transcript", cx));
+    let calls: Vec<_> = (0..3)
+        .map(|i| {
+            view.update(cx, |t, cx| {
+                let call = t.push_tool_call("grep", "word ".repeat(400), cx);
+                t.set_time(call, Some(1_700_000_000), cx).unwrap();
+                let output = ToolOutput::inline("a line\n".repeat(if i == 0 { 50 } else { 1 }));
+                t.set_tool_output(call, output, ToolStatus::Ok, cx).unwrap();
+                call
+            })
+        })
+        .collect();
+    draw(cx);
+    let mut top = |ix: usize| {
+        let header = cx.debug_bounds(sel(format!("transcript-tool-{}", calls[ix].0))).unwrap();
+        (header.origin.y, header.size.width)
+    };
+    let (first, second, third) = (top(0), top(1), top(2));
+    assert_eq!(second.0 - first.0, third.0 - second.0, "a long output takes no room while folded");
+    assert_eq!(first.1, second.1, "long arguments do not widen the line");
 }
 
 #[gpui_kit::test]

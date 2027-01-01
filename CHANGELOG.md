@@ -4,6 +4,43 @@ All notable changes to lace-gpui are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.14] - 2027-01-01
+
+### Fixed
+
+- The button that folds a dock away has its icon in every app. It used
+  gpui-kit's own icons, which only an app that ships them could draw.
+- A menu shortcut longer than its label is no longer cut while the row has room.
+- Mermaid: a flowchart line that chains several labelled arrows
+  (`A -->|yes| B -->|no| C`) draws every arrow. Before, such a diagram came out
+  wrong.
+- A Mermaid drawing in a narrow place has no empty space above and below it.
+
+### Changed
+
+- The agent transcript tells its speakers apart: your messages are tinted with
+  the accent on the right, the agent's are neutral on the left, each with an
+  icon, and the panel behind them stays as it was.
+- A folded tool call is its header line alone in its frame, and arguments too
+  long for the line end in an ellipsis. A call that went well
+  has a check mark in place of the `ok` tag.
+
+### Added
+
+- `TranscriptView::set_time` and `TranscriptModel::set_time`: when a message or
+  a tool call happened. The transcript shows the time of day, with the date
+  before it on any other day.
+- Pictures in the transcript: an entry can name PNG, JPEG, GIF, WebP and SVG
+  pictures (`set_pictures`). Each is a card that asks the app for its bytes when
+  it is first drawn (`FetchPicture`, answered with `supply_picture` or
+  `fail_picture`), grows on a click, and has buttons to copy and save. An SVG
+  with scripts or outside links is not drawn.
+- The composer takes files: a paper clip, drag and drop, and pasting a picture
+  (`accept_files`; `AttachRequested`, `FilesOffered`, `PicturePasted`), with a
+  small preview on the attachment.
+- Six dock icons: `DockIcon::LeftCollapse`, `LeftExpand` and the same for
+  `Right` and `Bottom`.
+
 ## [0.5.13] - 2026-12-31
 
 ### Changed

@@ -34,20 +34,28 @@
 //! Markdown on `lace-markdown-gpui`'s `ChatMarkdown` with the `markdown`
 //! feature; without it (or with [`TranscriptView::markdown`] off) they
 //! fall back to plain text with fenced code blocks in a monospace box.
+//!
+//! An entry may show pictures ([`TranscriptView::set_pictures`]): cards below a
+//! message, or inside an expanded tool call (see [`super::picture`]).
+//!
+//! An entry may carry the time it happened ([`TranscriptView::set_time`]):
+//! shown as the time of day, with the date before it on any other day.
 
 use std::fmt;
 use std::rc::Rc;
 
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::gpui::{
-    AnyElement, App, Context, ElementId, EventEmitter, FocusHandle, Focusable, FollowMode,
+    AnyElement, App, Context, ElementId, EventEmitter, FocusHandle, Focusable, FollowMode, FontWeight,
     InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render,
     Role as AccessRole, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
-    prelude::FluentBuilder, px, uniform_list,
+    prelude::FluentBuilder, px, relative, uniform_list,
 };
 
+use super::picture::{Picture, Pictures};
 use crate::controls::{Link, Tag};
 use crate::glyph::{self, Dir};
+use crate::icons::{self, Svg};
 use crate::style::paint;
 use crate::style::tones::Tone;
 use crate::style::{ActiveStyle, LaceStyle, hsla};
@@ -211,6 +219,14 @@ impl Role {
             Role::Assistant => "Assistant",
             Role::System => "System",
         }
+    }
+
+    fn icon(self) -> Svg {
+        Svg::from(match self {
+            Role::User => &include_bytes!("../icons/user.svg")[..],
+            Role::Assistant => &include_bytes!("../icons/robot-user.svg")[..],
+            Role::System => &include_bytes!("../icons/info-circle.svg")[..],
+        })
     }
 }
 
@@ -538,7 +554,7 @@ pub enum EntryKind {
         args: String,
         /// Its output, once there is one.
         output: Option<ToolOutput>,
-        /// Folded: the preview only.
+        /// Folded: its header line only.
         folded: bool,
         /// Progress.
         status: ToolStatus,
@@ -563,6 +579,10 @@ pub struct Entry {
     pub kind: EntryKind,
     /// Still receiving deltas.
     pub streaming: bool,
+    /// When it happened, seconds since the Unix epoch, if known.
+    pub at: Option<i64>,
+    /// The pictures it shows, below its text.
+    pub pictures: Vec<Picture>,
 }
 
 /// Why a transcript update was refused.
@@ -679,6 +699,8 @@ impl TranscriptModel {
             id,
             kind,
             streaming,
+            at: None,
+            pictures: Vec::new(),
         });
         id
     }
@@ -693,6 +715,8 @@ impl TranscriptModel {
                 id: EntryId(start + i as i64),
                 kind,
                 streaming: false,
+                at: None,
+                pictures: Vec::new(),
             });
         }
         self.first = start;
@@ -714,6 +738,26 @@ impl TranscriptModel {
             }
             _ => Err(TranscriptError::WrongKind(id)),
         }
+    }
+
+    /// Set when an entry happened, seconds since the Unix epoch.
+    pub fn set_time(&mut self, id: EntryId, at: Option<i64>) -> Result<(), TranscriptError> {
+        self.entry_mut(id)?.at = at;
+        Ok(())
+    }
+
+    /// Set the pictures a message or a tool call shows.
+    pub fn set_pictures(
+        &mut self,
+        id: EntryId,
+        pictures: Vec<Picture>,
+    ) -> Result<(), TranscriptError> {
+        let entry = self.entry_mut(id)?;
+        if !matches!(entry.kind, EntryKind::Message { .. } | EntryKind::ToolCall { .. }) {
+            return Err(TranscriptError::WrongKind(id));
+        }
+        entry.pictures = pictures;
+        Ok(())
     }
 
     /// Mark an entry as no longer streaming.
@@ -936,6 +980,17 @@ pub enum TranscriptEvent {
         /// Its new fold.
         folded: bool,
     },
+    /// A picture is on screen: fetch its bytes and pass them to
+    /// [`TranscriptView::supply_picture`], or say why not with
+    /// [`TranscriptView::fail_picture`].
+    FetchPicture(Picture),
+    /// The person wants a picture as a file.
+    SavePicture {
+        /// The picture.
+        picture: Picture,
+        /// Its bytes, as they came.
+        bytes: std::sync::Arc<Vec<u8>>,
+    },
     /// A citation chip was clicked.
     CitationClicked {
         /// The citations entry.
@@ -949,8 +1004,11 @@ type FetchHook = Rc<dyn Fn(&ChunkRequest, &mut App)>;
 
 /// Overdraw above and below the viewport, px.
 const OVERDRAW: f32 = 400.0;
-/// Height a folded preview is clipped to, px.
-const FOLDED_PREVIEW_H: f32 = 120.0;
+/// How far a message stays clear of the other side's edge, px: yours of the
+/// left one, everybody else's of the right one.
+const SIDE_GAP: f32 = 28.0;
+/// A message's author icon and a finished tool call's check mark, px.
+const ICON: f32 = 14.0;
 /// Height an expanded output's own scroll area grows to, px.
 const EXPANDED_MAX_H: f32 = 360.0;
 /// Lines from an expanded output's end at which the next chunk loads.
@@ -959,7 +1017,8 @@ const AUTOLOAD_LINES: usize = 64;
 /// The append-only transcript view. See the module docs.
 pub struct TranscriptView {
     id: ElementId,
-    model: TranscriptModel,
+    pub(super) model: TranscriptModel,
+    pub(super) pictures: Pictures,
     list: ListState,
     focus: FocusHandle,
     markdown: bool,
@@ -984,6 +1043,7 @@ impl TranscriptView {
         Self {
             id: id.into(),
             model: TranscriptModel::new(),
+            pictures: Pictures::default(),
             list,
             focus: cx.focus_handle(),
             markdown: cfg!(feature = "markdown"),
@@ -1030,7 +1090,7 @@ impl TranscriptView {
         cx.notify();
     }
 
-    fn changed(&mut self, id: EntryId, cx: &mut Context<Self>) {
+    pub(super) fn changed(&mut self, id: EntryId, cx: &mut Context<Self>) {
         if let Some(ix) = self.model.index_of(id) {
             self.list.remeasure_items(ix..ix + 1);
         }
@@ -1179,6 +1239,19 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) -> Result<(), TranscriptError> {
         self.model.set_tool_output(id, Some(output), status)?;
+        self.changed(id, cx);
+        Ok(())
+    }
+
+    /// Set when an entry happened, seconds since the Unix epoch. Messages and
+    /// tool calls show it.
+    pub fn set_time(
+        &mut self,
+        id: EntryId,
+        at: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), TranscriptError> {
+        self.model.set_time(id, at)?;
         self.changed(id, cx);
         Ok(())
     }
@@ -1408,6 +1481,7 @@ impl TranscriptView {
     /// Remove every entry.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.model.clear();
+        self.pictures.clear();
         #[cfg(feature = "markdown")]
         self.rendered.clear();
         self.list.reset(0);
@@ -1445,9 +1519,11 @@ impl TranscriptView {
         let style = cx.lace().clone();
         let mono = cx.theme().mono_font_family.clone();
         let row = div().w_full().px(px(10.)).py(px(4.));
+        let folded = matches!(entry.kind, EntryKind::ToolCall { folded: true, .. });
+        let pictures = if folded { None } else { self.render_pictures(&entry, &style, cx) };
         let body: AnyElement = match &entry.kind {
             EntryKind::Message { role, text } => {
-                self.render_message(&entry, *role, text, &style, &mono, cx)
+                self.render_message(&entry, *role, text, pictures, &style, &mono, cx)
             }
             EntryKind::ToolCall {
                 name,
@@ -1456,7 +1532,8 @@ impl TranscriptView {
                 folded,
                 status,
             } => self.render_tool(
-                entry.id,
+                &entry,
+                pictures,
                 name,
                 args,
                 output.as_ref(),
@@ -1472,11 +1549,13 @@ impl TranscriptView {
         row.child(body).into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_message(
         &self,
         entry: &Entry,
         role: Role,
         text: &str,
+        pictures: Option<AnyElement>,
         style: &LaceStyle,
         mono: &SharedString,
         cx: &mut App,
@@ -1497,40 +1576,79 @@ impl TranscriptView {
         } else {
             role.label().to_string()
         };
-        div()
+        // Yours: tinted with the accent, on the right. The agent's: a neutral
+        // bubble on the left. Notices have an outline only.
+        let (fill, edge, mark) = match role {
+            Role::User => (
+                paint::mix(p.window, p.accent, 0.14),
+                paint::mix(p.window, p.accent, 0.45),
+                p.accent,
+            ),
+            Role::Assistant => (
+                paint::mix(p.window, p.text, 0.05),
+                paint::mix(p.window, p.text, 0.16),
+                p.text,
+            ),
+            Role::System => (p.window, paint::mix(p.window, p.text, 0.18), p.placeholder),
+        };
+        let mark = paint::ensure(mark, fill, 3.0);
+        let bubble = div()
             .id(entry_element_id("transcript-message", entry.id))
             .role(AccessRole::Article)
             .aria_label(SharedString::from(format!("{} message", role.label())))
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .p(px(8.))
+            .gap(px(4.))
+            .px(px(10.))
+            .py(px(8.))
             .rounded(px(style.frame_radius))
-            .when(role == Role::User, |d| d.bg(hsla(p.alternate_base)))
-            .when(role == Role::System, |d| {
-                d.border_1()
-                    .border_color(hsla(paint::mix(p.window, p.text, 0.18)))
-            })
+            .border_1()
+            .border_color(hsla(edge))
+            .bg(hsla(fill))
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
                     .text_size(px(style.small_font_size))
-                    .text_color(hsla(p.placeholder))
-                    .child(label),
+                    .child(icons::icon(role.icon(), ICON)(hsla(mark)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(p.text))
+                            .child(label),
+                    )
+                    .children(entry.at.map(|at| time_label(at, style))),
             )
-            .child(
-                div()
-                    .text_size(px(style.font_size))
-                    .text_color(hsla(p.text))
-                    .child(body),
-            )
+            .when(!text.is_empty() || pictures.is_none(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(style.font_size))
+                        .text_color(hsla(p.text))
+                        .child(body),
+                )
+            })
+            .children(pictures);
+        div()
+            .w_full()
+            .map(|d| match role {
+                Role::User => d.pl(px(SIDE_GAP)),
+                Role::Assistant => d.pr(px(SIDE_GAP)),
+                Role::System => d,
+            })
+            .child(bubble)
             .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
     fn render_tool(
         &self,
-        id: EntryId,
+        entry: &Entry,
+        pictures: Option<AnyElement>,
         name: &SharedString,
         args: &str,
         output: Option<&ToolOutput>,
@@ -1540,11 +1658,17 @@ impl TranscriptView {
         mono: &SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (id, at) = (entry.id, entry.at);
         let p = &style.active;
         let line = hsla(paint::mix(p.window, p.text, 0.18));
         let glyph_color = hsla(p.placeholder);
         let (status_label, tone) = status.tag();
-        let size = output.map(|o| format_bytes(o.size()));
+        // What came back: pictures by their number, text by its size.
+        let size = match entry.pictures.len() {
+            0 => output.map(|o| format_bytes(o.size())),
+            1 => Some("1 picture".to_string()),
+            n => Some(format!("{n} pictures")),
+        };
         let header = div()
             .id(entry_element_id("transcript-tool-header", id))
             .role(AccessRole::Button)
@@ -1576,6 +1700,9 @@ impl TranscriptView {
             )
             .child(
                 div()
+                    .flex_none()
+                    .max_w(relative(0.6))
+                    .truncate()
                     .font_family(mono.clone())
                     .text_color(hsla(p.text))
                     .child(name.clone()),
@@ -1584,8 +1711,7 @@ impl TranscriptView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .truncate()
                     .text_color(hsla(p.placeholder))
                     .child({
                         let first = first_line(args);
@@ -1599,12 +1725,21 @@ impl TranscriptView {
             .when_some(size, |d, s| {
                 d.child(
                     div()
+                        .flex_none()
                         .text_size(px(style.small_font_size))
                         .text_color(hsla(p.placeholder))
                         .child(s),
                 )
             })
-            .child(Tag::new(status_label).tone(tone))
+            // How it went: a check mark when all is well, words when it is not.
+            .child(match status {
+                ToolStatus::Ok => icons::icon(
+                    Svg::from(&include_bytes!("../icons/check.svg")[..]),
+                    ICON,
+                )(hsla(paint::ensure(style.status.success, p.window, 3.0))),
+                _ => Tag::new(status_label).tone(tone).into_any_element(),
+            })
+            .children(at.map(|at| time_label(at, style)))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(id, window, cx)));
 
         let mono_box_base = || {
@@ -1620,78 +1755,71 @@ impl TranscriptView {
         };
         let mono_box = |text: SharedString| mono_box_base().child(text);
 
-        let body: Option<AnyElement> = output.map(|o| {
-            if folded {
-                mono_box(o.preview().to_string().into())
-                    .max_h(px(FOLDED_PREVIEW_H))
-                    .overflow_hidden()
-                    .into_any_element()
-            } else {
-                let more = o.is_offloaded() && !o.is_complete();
-                let status = format!(
-                    "{} of {}{}",
-                    format_bytes(o.loaded_bytes().max(o.preview().len() as u64).min(o.size())),
-                    format_bytes(o.size()),
-                    if o.pending().is_some() {
-                        " · loading…"
-                    } else {
-                        ""
-                    }
-                );
-                // Only the visible lines are built: a 1 MiB output costs what
-                // a screenful does, and scrolling near its end loads more.
-                let lines = o.expanded_line_count();
-                let line_h = (style.small_font_size * 1.5).ceil();
-                let lines_h = (lines as f32 * line_h).min(EXPANDED_MAX_H);
-                let output_lines = uniform_list(
-                    entry_element_id("transcript-output", id),
-                    lines,
-                    cx.processor(move |this, range, window, cx| {
-                        this.render_output_lines(id, range, line_h, window, cx)
-                    }),
-                )
-                .w_full()
-                .h(px(lines_h));
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(mono_box_base().child(output_lines))
-                    .when(more, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .text_size(px(style.small_font_size))
-                                .text_color(hsla(p.placeholder))
-                                .child(status)
-                                .when(o.pending().is_none(), |d| {
-                                    let entity = cx.entity().downgrade();
-                                    d.child(
-                                        div()
-                                            .debug_selector(move || {
-                                                format!("transcript-load-more-{}", id.0)
-                                            })
-                                            .child(
-                                                Link::new(
-                                                    entry_element_id("transcript-load-more", id),
-                                                    "Load more",
-                                                )
-                                                .on_click(move |window, cx| {
-                                                    if let Some(e) = entity.upgrade() {
-                                                        e.update(cx, |t, cx| {
-                                                            t.load_more(id, window, cx)
-                                                        });
-                                                    }
-                                                }),
-                                            ),
-                                    )
-                                }),
-                        )
-                    })
-                    .into_any_element()
-            }
+        let body: Option<AnyElement> = output.filter(|_| !folded).map(|o| {
+            let more = o.is_offloaded() && !o.is_complete();
+            let status = format!(
+                "{} of {}{}",
+                format_bytes(o.loaded_bytes().max(o.preview().len() as u64).min(o.size())),
+                format_bytes(o.size()),
+                if o.pending().is_some() {
+                    " · loading…"
+                } else {
+                    ""
+                }
+            );
+            // Only the visible lines are built: a 1 MiB output costs what
+            // a screenful does, and scrolling near its end loads more.
+            let lines = o.expanded_line_count();
+            let line_h = (style.small_font_size * 1.5).ceil();
+            let lines_h = (lines as f32 * line_h).min(EXPANDED_MAX_H);
+            let output_lines = uniform_list(
+                entry_element_id("transcript-output", id),
+                lines,
+                cx.processor(move |this, range, window, cx| {
+                    this.render_output_lines(id, range, line_h, window, cx)
+                }),
+            )
+            .w_full()
+            .h(px(lines_h));
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(mono_box_base().child(output_lines))
+                .when(more, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(style.small_font_size))
+                            .text_color(hsla(p.placeholder))
+                            .child(status)
+                            .when(o.pending().is_none(), |d| {
+                                let entity = cx.entity().downgrade();
+                                d.child(
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("transcript-load-more-{}", id.0)
+                                        })
+                                        .child(
+                                            Link::new(
+                                                entry_element_id("transcript-load-more", id),
+                                                "Load more",
+                                            )
+                                            .on_click(move |window, cx| {
+                                                if let Some(e) = entity.upgrade() {
+                                                    e.update(cx, |t, cx| {
+                                                        t.load_more(id, window, cx)
+                                                    });
+                                                }
+                                            }),
+                                        ),
+                                )
+                            }),
+                    )
+                })
+                .into_any_element()
         });
 
         div()
@@ -1699,7 +1827,9 @@ impl TranscriptView {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .p(px(4.))
+            .px(px(4.))
+            // Folded, only the header line is left in the frame.
+            .py(px(if folded { 0. } else { 4. }))
             .rounded(px(style.frame_radius))
             .border_1()
             .border_color(line)
@@ -1708,6 +1838,7 @@ impl TranscriptView {
                 d.child(mono_box(args.to_string().into()).text_color(hsla(p.placeholder)))
             })
             .when_some(body, |d, b| d.child(b))
+            .children(pictures)
             .into_any_element()
     }
 
@@ -1756,6 +1887,27 @@ fn entry_element_id(prefix: &'static str, id: EntryId) -> ElementId {
 
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
+}
+
+/// When an entry happened, small and quiet.
+fn time_label(at: i64, style: &LaceStyle) -> AnyElement {
+    div()
+        .flex_none()
+        .text_size(px(style.small_font_size))
+        .text_color(hsla(style.active.placeholder))
+        .child(time_text(at, jiff::Timestamp::now(), &jiff::tz::TimeZone::system()))
+        .into_any_element()
+}
+
+/// `at` (seconds since the Unix epoch) as a clock in `zone` reads it: the time
+/// of day, with the date before it unless `now` is the same day.
+fn time_text(at: i64, now: jiff::Timestamp, zone: &jiff::tz::TimeZone) -> String {
+    let Ok(at) = jiff::Timestamp::from_second(at) else {
+        return String::new();
+    };
+    let at = at.to_zoned_datetime(zone.clone());
+    let today = at.date() == now.to_zoned_datetime(zone.clone()).date();
+    at.strftime(if today { "%H:%M" } else { "%Y-%m-%d %H:%M" }).to_string()
 }
 
 fn render_status(
@@ -1836,6 +1988,7 @@ fn plain_body(text: &str, style: &LaceStyle, mono: &SharedString) -> AnyElement 
 
 impl Render for TranscriptView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.pictures.begin();
         let style = cx.lace().clone();
         div()
             .id(self.id.clone())
@@ -1861,6 +2014,34 @@ impl Render for TranscriptView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_says_its_date_on_any_other_day() {
+        let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(2));
+        let now: jiff::Timestamp = "2026-12-31T10:00:00Z".parse().unwrap();
+        let at = |text: &str| text.parse::<jiff::Timestamp>().unwrap().as_second();
+        assert_eq!(time_text(at("2026-12-31T07:05:59Z"), now, &zone), "09:05");
+        assert_eq!(
+            time_text(at("2026-12-30T22:30:00Z"), now, &zone),
+            "00:30",
+            "the day is the reader's, not UTC's"
+        );
+        assert_eq!(time_text(at("2026-12-30T21:30:00Z"), now, &zone), "2026-12-30 23:30");
+        assert_eq!(time_text(i64::MAX, now, &zone), "", "no such time");
+    }
+
+    #[test]
+    fn an_entry_keeps_the_time_it_is_given() {
+        let mut m = TranscriptModel::new();
+        let kind = EntryKind::Status { kind: StatusKind::Info, label: "x".into() };
+        let id = m.push(kind.clone(), false);
+        assert_eq!(m.entry(id).unwrap().at, None);
+        m.set_time(id, Some(5)).unwrap();
+        let older = m.prepend(vec![kind])[0];
+        assert_eq!(m.entry(id).unwrap().at, Some(5));
+        assert_eq!(m.entry(older).unwrap().at, None);
+        assert_eq!(m.set_time(EntryId(99), None), Err(TranscriptError::UnknownEntry(EntryId(99))));
+    }
 
     fn message_text(m: &TranscriptModel, id: EntryId) -> &str {
         match &m.entry(id).unwrap().kind {

@@ -13,6 +13,8 @@
 //! The renderer is synchronous CPU work; the GPUI layer spawns it on a
 //! background executor and caches results.
 
+mod chains;
+
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -135,10 +137,12 @@ pub fn render_svg_with_options(
     // Mermaid colors and render the standalone SVG.
     let syntect_theme = palette_to_syntect(palette);
 
+    let source = chains::split_labelled_chains(source);
+
     // The renderer is pure Rust and should not panic on arbitrary source, but
     // treat untrusted input defensively and convert any panic into an error.
     let svg = catch_render(|| {
-        mordant::diagram::render_mermaid_svg(source, Some(&syntect_theme))
+        mordant::diagram::render_mermaid_svg(&source, Some(&syntect_theme))
     })?;
 
     let trimmed = svg.trim_start();

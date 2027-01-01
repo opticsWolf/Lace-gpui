@@ -17,6 +17,7 @@
 
 pub mod composer;
 pub mod decision;
+pub mod picture;
 pub mod transcript;
 
 #[cfg(test)]
@@ -30,6 +31,7 @@ pub use decision::{
     Decision, DecisionCard, DecisionPreview, DecisionRequest, DiffLine, decision_for_key,
     diff_line_kind,
 };
+pub use picture::{Picture, PictureInfo, read_picture, svg_is_self_contained};
 pub use transcript::{
     Block, CHUNK_BYTES, ChunkRequest, Citation, Entry, EntryId, EntryKind, PREVIEW_BYTES, Role,
     StatusKind, ToolOutput, ToolStatus, TranscriptError, TranscriptEvent, TranscriptModel,
