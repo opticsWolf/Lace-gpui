@@ -4,7 +4,7 @@ All notable changes to lace-gpui are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate uses
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## [0.5.16] - 2027-01-01
 
 ### Added
 
@@ -16,7 +16,8 @@ All notable changes to lace-gpui are recorded here. The format follows
 
 - `TranscriptView` leaves its background to the panel that hosts it.
 - `ComboBox`: a long list shows 12 rows and scrolls, and opens above the combo
-  when there is more room there. It used to run out of the window.
+  when there is more room there. It used to run out of the window. Its list
+  hangs next to the combo instead of covering it.
 
 ## [0.5.15] - 2027-01-01
 
